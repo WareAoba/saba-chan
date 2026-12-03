@@ -7,7 +7,7 @@
 //! - 게임 → 디스코드: `player_events`가 채팅 줄마다 [`to_discord`]의 채널을 `instance.chat`의 `links`에 싣는다 ([`chat_event`]).
 //!   인스턴스 설정 `game_chat`이 꺼져 있어도 간다.
 //! - 디스코드 → 게임: 릴레이가 하트비트 서버 항목의 `chatLinks`([`list`])로 채널을 알고 액션 `server.chat`으로 보낸다.
-//! - 상태는 메모리에만 둔다. 데몬이 다시 켜지면 콘솔을 처음부터 읽지 못해 접속자를 모르므로 연동도 없다.
+//! - 상태는 메모리에만 둔다. 데몬이 다시 켜지면 연동은 없고, 다시 켜야 한다 (접속자는 남긴 목록에서 이어 센다, `players::roster_resume`).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

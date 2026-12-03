@@ -85,33 +85,33 @@ impl Patterns {
 }
 
 /// 시작 결과를 받는다. 새로 띄운 managed 프로세스이고 문구가 있으면 프로세스가 끝날 때까지 콘솔을 본다
-pub fn after_start(rt: &super::runtime::Runtimes, instance_id: &str, instance: &str, result: &anyhow::Result<Value>, console: Option<Arc<ManagedProcess>>, join: &[String], leave: &[String], chat: &[String]) {
+pub fn after_start(rt: &super::runtime::Runtimes, instance_id: &str, instance: &str, result: &anyhow::Result<Value>, console: Option<Arc<ManagedProcess>>, join: &[String], leave: &[String], chat: &[String], roster_file: std::path::PathBuf) {
     let Ok(body) = result else { return };
     if body.get("success").and_then(Value::as_bool) != Some(true) || body.get("already_running").and_then(Value::as_bool) == Some(true) {
         return;
     }
     let (Some(proc), Some(patterns)) = (console, Patterns::with_chat(join, leave, chat)) else { return };
     let (rt, id, name) = (rt.clone(), instance_id.to_string(), instance.to_string());
-    tokio::spawn(async move { watch(rt, id, name, proc, patterns).await });
+    tokio::spawn(async move { watch_from(rt, id, name, proc, patterns, roster_file, false).await });
 }
 
 /// 데몬이 다시 켜져 아직 도는 서버(saba-runner)에 다시 붙었다. 붙기 전 줄은 알리지 않고, 그 줄에서 아직 들어와 있는
 /// 것으로 보이는 사람을 `instance.players_present {instanceId, instance, players}`로 한 번 알린 뒤 새 줄부터 알린다
-/// (조작 가능한 사람만 접속이 데몬이 꺼진 동안 들어온 사람도 본다). 접속자는 세지 않는다(모듈이 알려 준 수를 쓴다)
-pub fn after_reattach(rt: &super::runtime::Runtimes, instance_id: &str, instance: &str, console: Arc<ManagedProcess>, join: &[String], leave: &[String], chat: &[String]) {
+/// (조작 가능한 사람만 접속이 데몬이 꺼진 동안 들어온 사람도 본다). 접속자는 데몬이 꺼지기 전에 남긴 목록(`roster_file`)에서 이어 센다
+pub fn after_reattach(rt: &super::runtime::Runtimes, instance_id: &str, instance: &str, console: Arc<ManagedProcess>, join: &[String], leave: &[String], chat: &[String], roster_file: std::path::PathBuf) {
     let Some(patterns) = Patterns::with_chat(join, leave, chat) else { return };
     let (rt, id, name) = (rt.clone(), instance_id.to_string(), instance.to_string());
-    tokio::spawn(async move { watch_from(rt, id, name, console, patterns, true).await });
+    tokio::spawn(async move { watch_from(rt, id, name, console, patterns, roster_file, true).await });
 }
 
-async fn watch(rt: super::runtime::Runtimes, id: String, name: String, proc: Arc<ManagedProcess>, patterns: Patterns) {
-    watch_from(rt, id, name, proc, patterns, false).await
-}
-
-async fn watch_from(rt: super::runtime::Runtimes, id: String, name: String, proc: Arc<ManagedProcess>, patterns: Patterns, reattached: bool) {
-    // 다시 붙은 서버는 접속자를 세지 않는다: 되살린 콘솔은 끝부분만이라(러너 로그 꼬리) 센 수가 모자랄 수 있고,
-    // 센 수는 모듈이 알려 준 수보다 앞선다 (`players::get`)
-    let roster = (patterns.can_count() && !reattached).then(|| super::players::roster_start(&rt, &id));
+async fn watch_from(rt: super::runtime::Runtimes, id: String, name: String, proc: Arc<ManagedProcess>, patterns: Patterns, roster_file: std::path::PathBuf, reattached: bool) {
+    // 다시 붙은 서버는 이 프로세스에서 세던 목록을 남겼을 때만 이어 센다: 되살린 콘솔은 끝부분만이라(러너 로그 꼬리)
+    // 그것만으로 세면 모자랄 수 있고, 센 수는 모듈이 알려 준 수보다 앞선다 (`players::get`)
+    let roster = match (patterns.can_count(), reattached) {
+        (false, _) => None,
+        (true, false) => Some(super::players::roster_start_kept(&rt, &id, roster_file, proc.started_at)),
+        (true, true) => super::players::roster_resume(&rt, &id, roster_file, proc.started_at),
+    };
     let mut next_line = 0;
     if reattached {
         // 되살린 줄에서 아직 들어와 있는 것으로 보이는 사람 (알 수 있는 만큼만)
@@ -121,10 +121,14 @@ async fn watch_from(rt: super::runtime::Runtimes, id: String, name: String, proc
             if !line.source.is_server_output() || !patterns.can_count() {
                 continue;
             }
-            match patterns.parse(&line.content) {
-                Some((player, Change::Join)) => present.insert(player),
-                Some((player, Change::Leave)) => present.remove(&player),
-                None => false,
+            // 남긴 목록 위에 되살린 줄을 차례로 다시 적용한다: 남기기 전의 줄은 같은 결과가 되고, 데몬이 꺼진 사이의 줄이 반영된다
+            let Some((player, change)) = patterns.parse(&line.content) else { continue };
+            if let Some(roster) = roster {
+                super::players::roster_change(&rt, &id, roster, &player, change == Change::Join);
+            }
+            match change {
+                Change::Join => present.insert(player),
+                Change::Leave => present.remove(&player),
             };
         }
         if !present.is_empty() {
@@ -190,7 +194,8 @@ mod tests {
         let mut sub = crate::events::bus().subscribe(None);
         let (join, leave) = ([r"^(?P<name>\w+) joined$".to_string()], [r"^(?P<name>\w+) left$".to_string()]);
         let rt = crate::supervisor::runtime::Runtimes::default();
-        after_reattach(&rt, id, "Test", proc.clone(), &join, &leave, &[]);
+        let tmp = tempfile::tempdir().unwrap();
+        after_reattach(&rt, id, "Test", proc.clone(), &join, &leave, &[], tmp.path().join("roster.json"));
         tokio::time::sleep(Duration::from_millis(300)).await;
         proc.send_command("go").await.unwrap();
         let mut seen = Vec::new();
@@ -203,8 +208,44 @@ mod tests {
             }
         }
         assert_eq!(seen, [("instance.players_present".to_string(), json!(["Steve"])), ("instance.player".to_string(), json!("Alex"))]);
-        // 되살린 콘솔은 끝부분만일 수 있어 세지 않는다: 접속자 수는 모듈이 알려 준 수를 쓴다
+        // 남긴 목록이 없으면 세지 않는다 (되살린 콘솔은 끝부분만일 수 있다): 접속자 수는 모듈이 알려 준 수를 쓴다
         assert_eq!(super::super::players::counted(&rt, id), None);
+        let _ = proc.force_kill().await;
+    }
+
+    /// 데몬이 다시 켜져도(자동 업데이트 등) 이 프로세스에서 세던 접속자를 이어 센다: 수가 비거나 채팅 연동이 막히지 않는다
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reattaching_resumes_the_count_kept_for_the_same_process() {
+        use super::super::players;
+        let script = "echo 'Bob left'; echo 'Dana joined'; read go; echo 'Alex joined'; sleep 5";
+        let proc = Arc::new(ManagedProcess::spawn("/bin/sh", &["-c".into(), script.into()], ".", Vec::new(), None, None).await.unwrap());
+        for _ in 0..50 {
+            if proc.get_recent_console(10).await.iter().any(|l| l.content == "Dana joined") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let (join, leave) = ([r"^(?P<name>\w+) joined$".to_string()], [r"^(?P<name>\w+) left$".to_string()]);
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("state").join(players::ROSTER_FILE);
+        // 앞 데몬이 Steve·Bob까지 세고 꺼졌다. 꺼진 사이 Bob이 나가고 Dana가 들어왔다
+        let before = crate::supervisor::runtime::Runtimes::default();
+        let counted = players::roster_start_kept(&before, "resume-test", file.clone(), proc.started_at);
+        players::roster_change(&before, "resume-test", counted, "Steve", true);
+        players::roster_change(&before, "resume-test", counted, "Bob", true);
+
+        let rt = crate::supervisor::runtime::Runtimes::default();
+        after_reattach(&rt, "resume-test", "Test", proc.clone(), &join, &leave, &[], file.clone());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(players::counted(&rt, "resume-test"), Some(2), "Steve and Dana");
+        proc.send_command("go").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(players::counted(&rt, "resume-test"), Some(3));
+
+        // 다른 실행이 남긴 목록은 잇지 않는다
+        let other = crate::supervisor::runtime::Runtimes::default();
+        assert_eq!(players::roster_resume(&other, "resume-test", file, proc.started_at + 1), None);
         let _ = proc.force_kill().await;
     }
 

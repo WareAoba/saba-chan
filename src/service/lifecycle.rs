@@ -480,8 +480,8 @@ pub(crate) async fn stop_idle_servers_at(state: &IPCServer, now: u64) {
         (supervisor.runtime.clone(), due)
     };
     for (id, minutes, started) in due {
-        // 그사이 누가 들어왔으면 끄지 않는다
-        if players::get(&runtime, &id).map(|c| c.online) != Some(0) {
+        // 그사이 누가 들어왔거나, 접속 줄을 놓쳐 0명으로 센 것이면 끄지 않는다 (끄기 직전에 한 번 확인한다)
+        if players::get(&runtime, &id).map(|c| c.online) != Some(0) || players::fresh(&state.supervisor, &id).await != Some(0) {
             continue;
         }
         tracing::info!("Stopping '{}': no players for {} minutes", id, minutes);
@@ -784,6 +784,59 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1, "tried once, then left alone");
+    }
+
+    /// 접속 줄을 놓쳐 센 수가 0이어도, 끄기 직전에 모듈에 한 번 물어 사람이 있으면 끄지 않고 센 수를 더 믿지 않는다
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_idle_stop_asks_the_module_once_before_trusting_a_counted_zero() {
+        use crate::supervisor::players;
+        let tmp = tempfile::tempdir().unwrap();
+        let modules = tmp.path().join("modules");
+        let dir = modules.join("game");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("module.toml"),
+            "[module]\nschema_version = 1\nname = \"game\"\nversion = \"1.0.0\"\nentry = \"lifecycle.py\"\n\n[status]\nplayers = \"player_count\"\n",
+        )
+        .unwrap();
+        let calls = tmp.path().join("calls.log");
+        std::fs::write(
+            dir.join("lifecycle.py"),
+            format!(
+                "import json, sys\n\
+                 config = json.load(sys.stdin)\n\
+                 if sys.argv[1] == 'stop':\n    open({calls:?}, 'a').write('stop\\n')\n    print(json.dumps({{'success': True}}))\n\
+                 elif sys.argv[1] == 'player_count' and config.get('players_detail'):\n    \
+                 open({calls:?}, 'a').write('asked\\n')\n    print(json.dumps({{'success': True, 'online': 2, 'max': 8}}))\n\
+                 else:\n    print(json.dumps({{'success': True, 'max': 8}}))\n"
+            ),
+        )
+        .unwrap();
+        crate::sandbox::consent_test_component(&dir.join("lifecycle.py"));
+        let mut sup = crate::supervisor::Supervisor::new_with_instances_dir(modules.to_str().unwrap(), tmp.path().join("instances").to_str().unwrap());
+        sup.initialize().await.unwrap();
+        let mut inst = crate::instance::ServerInstance::new("srv", "game");
+        inst.id = "idle-missed-join".into();
+        for (key, value) in [("idle_stop", json!(true)), ("idle_stop_minutes", json!(10)), ("idle_stop_grace_minutes", json!(0))] {
+            inst.module_settings.insert(key.into(), value);
+        }
+        sup.instance_store.add(inst).unwrap();
+        let state = IPCServer::new(Arc::new(RwLock::new(sup)), "127.0.0.1:0", crate::daemon_log::DaemonLogBuffer::new());
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        state.supervisor.read().await.tracker.track("idle-missed-join", child.id());
+        let rt = state.supervisor.read().await.runtime.clone();
+        let generation = players::roster_start(&rt, "idle-missed-join");
+        let now = saba_runner::now();
+        for minutes in [0, 10, 11, 12] {
+            stop_idle_servers_at(&state, now + minutes * 60).await;
+        }
+        let counted = players::counted(&rt, "idle-missed-join");
+        players::roster_end(&rt, "idle-missed-join", generation);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(std::fs::read_to_string(&calls).unwrap(), "asked\n", "asked once, never stopped");
+        assert_eq!(counted, None, "the count that missed a join is no longer used");
     }
 
     /// 작업 잠금(백업 등)을 기다리는 재시작은 풀릴 때까지 시작 전체(모듈 점검·진행 표시·작업 기록)를 되풀이하지 않는다

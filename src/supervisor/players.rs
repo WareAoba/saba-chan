@@ -3,7 +3,7 @@
 //! 함수는 `{"success": true, "online": <정수>, "max": <정수>?}`를 돌려준다 (02-modules §2.3)
 //!
 //! 모듈이 접속·퇴장 문구를 주면 그 문구로 센 수(`player_events`)가 먼저다. 모듈 함수는 최대 인원과,
-//! 콘솔을 처음부터 읽지 못한 서버에만 쓴다. 센 수는 데몬이 콘솔을 처음부터 읽은 프로세스에서만 세고, 프로세스가 끝나면 지운다
+//! 센 수가 없는 서버에만 쓴다. 센 수는 데몬이 콘솔을 처음부터 읽은 프로세스에서 세고(다시 붙으면 남긴 목록에서 잇는다), 프로세스가 끝나면 지운다
 
 use serde::{Deserialize, Serialize};
 use futures_util::StreamExt;
@@ -66,36 +66,79 @@ pub fn counted(rt: &Runtimes, instance_id: &str) -> Option<u32> {
 struct Roster {
     generation: u64,
     names: std::collections::HashSet<String>,
+    /// 센 목록을 남기는 파일과 그 프로세스를 켠 시각 (`roster_start_kept`). 데몬이 다시 켜져도 이어 센다
+    keep: Option<(std::path::PathBuf, u64)>,
 }
 
 impl Roster {
     fn online(&self) -> u32 {
         u32::try_from(self.names.len()).unwrap_or(u32::MAX)
     }
+
+    fn save(&self) {
+        let Some((file, started_at)) = &self.keep else { return };
+        let mut names: Vec<&String> = self.names.iter().collect();
+        names.sort();
+        let body = json!({ "started_at": started_at, "names": names }).to_string();
+        let wrote = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| saba_atomic_file::write(file, body.as_bytes(), saba_atomic_file::Mode::Plain));
+        if let Err(e) = wrote {
+            tracing::debug!("Could not save the counted players to {}: {}", file.display(), e);
+        }
+    }
+
+    fn forget_file(&self) {
+        if let Some((file, _)) = &self.keep {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
+/// 센 목록을 남기는 파일 이름 (인스턴스의 데몬 전용 기록 폴더 아래)
+pub const ROSTER_FILE: &str = "roster.json";
+
+fn roster_install(rt: &Runtimes, instance_id: &str, names: std::collections::HashSet<String>, keep: Option<(std::path::PathBuf, u64)>) -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let generation = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let roster = Roster { generation, names, keep };
+    roster.save();
+    rt.with(instance_id, |r| r.players.roster = Some(roster));
+    generation
 }
 
 /// 새 프로세스의 콘솔을 처음부터 보기 시작한다: 0명에서 센다. 돌려준 값을 `roster_change`·`roster_end`에 넘긴다
 pub fn roster_start(rt: &Runtimes, instance_id: &str) -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let generation = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    rt.with(instance_id, |r| r.players.roster = Some(Roster { generation, names: Default::default() }));
-    generation
+    roster_install(rt, instance_id, Default::default(), None)
+}
+
+/// `roster_start`와 같되, 센 목록을 바뀔 때마다 `file`에 남긴다 (`started_at`은 그 프로세스를 켠 시각)
+pub fn roster_start_kept(rt: &Runtimes, instance_id: &str, file: std::path::PathBuf, started_at: u64) -> u64 {
+    roster_install(rt, instance_id, Default::default(), Some((file, started_at)))
+}
+
+/// 데몬이 다시 켜져 도는 서버에 다시 붙었다: `file`이 같은 프로세스(`started_at`)가 남긴 목록이면 거기서 이어 센다.
+/// 파일이 없거나 다른 실행의 것이면 세지 않는다 (None)
+pub fn roster_resume(rt: &Runtimes, instance_id: &str, file: std::path::PathBuf, started_at: u64) -> Option<u64> {
+    let saved: Value = serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
+    if saved.get("started_at").and_then(Value::as_u64) != Some(started_at) {
+        return None;
+    }
+    let names = saved.get("names")?.as_array()?.iter().filter_map(|n| n.as_str().map(str::to_string)).collect();
+    Some(roster_install(rt, instance_id, names, Some((file, started_at))))
 }
 
 /// 접속(`joined`)·퇴장 한 줄. 모르는 이름의 퇴장은 무시한다. 다른 프로세스의 것이면 무시한다
 pub fn roster_change(rt: &Runtimes, instance_id: &str, generation: u64, name: &str, joined: bool) {
     rt.existing(instance_id, |r| {
         let Some(roster) = r.players.roster.as_mut().filter(|r| r.generation == generation) else { return };
-        if joined {
-            roster.names.insert(name.to_string());
-        } else {
-            roster.names.remove(name);
+        let changed = if joined { roster.names.insert(name.to_string()) } else { roster.names.remove(name) };
+        if changed {
+            roster.save();
         }
     });
 }
 
 /// 접속·퇴장 줄로 센 지금 접속자: (인스턴스 ID, 이름). `instance_id`가 없으면 세는 모든 서버.
-/// 다시 붙은 서버는 세지 않으므로 빠진다 (`player_events::after_reattach`)
+/// 남긴 목록 없이 다시 붙은 서버는 세지 않으므로 빠진다 (`player_events::after_reattach`)
 pub fn present(rt: &Runtimes, instance_id: Option<&str>) -> Vec<(String, String)> {
     rt.all(|map| {
         map.iter()
@@ -114,8 +157,8 @@ pub fn is_current(rt: &Runtimes, instance_id: &str, generation: u64) -> bool {
 /// 프로세스가 끝났다. 그 사이 새 프로세스가 세기 시작했으면 그대로 둔다
 pub fn roster_end(rt: &Runtimes, instance_id: &str, generation: u64) {
     rt.existing(instance_id, |r| {
-        if r.players.roster.as_ref().is_some_and(|r| r.generation == generation) {
-            r.players.roster = None;
+        if let Some(roster) = r.players.roster.take_if(|r| r.generation == generation) {
+            roster.forget_file();
         }
     });
 }
@@ -144,6 +187,11 @@ fn record(rt: &Runtimes, instance_id: &str, pid: Option<u32>, result: Result<&Va
         Ok(value) => value.get("message").and_then(Value::as_str).unwrap_or("no answer").to_string(),
         Err(e) => e,
     };
+    // 준비 문구를 기다리는 동안(부팅 중)의 무응답은 세지 않는다: 준비된 뒤나 준비 시간이 지난 뒤부터 센다
+    if super::ready::is_waiting(rt, instance_id) {
+        forget(rt, instance_id);
+        return;
+    }
     rt.with(instance_id, |r| {
         let entry = r.players.failure.get_or_insert((pid, now, String::new(), false));
         if entry.0 != pid {
@@ -197,20 +245,43 @@ pub fn parse(result: &Value) -> Option<PlayerCount> {
     Some(PlayerCount { online, max: max_of(result) })
 }
 
-/// 지금 접속자 수 — 끄기 직전 판단(자동 업데이트)용. 접속·퇴장 줄로 세는 서버는 그 수(실시간),
-/// 아니면 모듈 접속자 함수를 한 번 불러 묻는다(기억한 값은 최대 1분 전이다). 묻지 못하면 None. 주기 호출이 아니다
+/// 지금 접속자 수 — 끄기 직전 판단(자동 정지·자동 업데이트)용. 접속·퇴장 줄로 세는 서버는 그 수(실시간),
+/// 아니면 모듈 접속자 함수를 한 번 불러 묻는다(기억한 값은 최대 1분 전이다). 묻지 못하면 None. 주기 호출이 아니다.
+/// 센 수가 0이면 접속 줄을 놓쳤을 수 있으니 모듈에 목록을 한 번 물어 확인한다(`players_detail`). 사람이 있다고 답하면
+/// 그 수를 돌려주고, 이 프로세스에서는 센 수를 더 쓰지 않는다 (모듈이 알려 주는 수로 돌아간다)
 pub async fn fresh(sup: &tokio::sync::RwLock<Supervisor>, instance_id: &str) -> Option<u32> {
-    let call = {
+    let (rt, counted, call) = {
         let s = sup.read().await;
-        if let Some(n) = counted(&s.runtime, instance_id) {
-            return Some(n);
+        let counted = counted(&s.runtime, instance_id);
+        if counted.is_some_and(|n| n > 0) {
+            return counted;
         }
-        let module_name = s.instance_store.get(instance_id)?.module_name.clone();
-        let function = s.module_loader.get_module(&module_name).ok()?.metadata.players_function.clone()?;
-        s.instance_call(instance_id, &function).ok()?
+        let module_name = s.instance_store.get(instance_id).map(|i| i.module_name.clone());
+        let function = module_name.and_then(|m| s.module_loader.get_module(&m).ok()?.metadata.players_function.clone());
+        (s.runtime.clone(), counted, function.and_then(|f| s.instance_call(instance_id, &f).ok()))
     };
-    let value = call.timeout(CALL_TIMEOUT_SECS).try_run().await.ok()??;
-    parse(&value).map(|c| c.online)
+    let asked = match call {
+        Some(mut call) => {
+            if counted.is_some() {
+                if let Value::Object(cfg) = call.config_mut() {
+                    cfg.insert("players_detail".to_string(), json!(true));
+                }
+            }
+            call.timeout(CALL_TIMEOUT_SECS).try_run().await.ok().flatten().and_then(|v| parse(&v)).map(|c| c.online)
+        }
+        None => None,
+    };
+    match (counted, asked) {
+        (Some(0), Some(n)) if n > 0 => {
+            tracing::warn!("Server {} has {} player(s) but none were counted from its console; no longer counting join and leave lines for this run", instance_id, n);
+            if let Some(roster) = rt.existing(instance_id, |r| r.players.roster.take()).flatten() {
+                roster.forget_file();
+            }
+            Some(n)
+        }
+        (Some(n), _) => Some(n),
+        (None, asked) => asked,
+    }
 }
 
 /// 답의 `max`. 0이거나 정수가 아니면 모른다
@@ -493,6 +564,27 @@ mod tests {
         record(&rt, id, pid, Ok(&refused), later);
         forget(&rt, id);
         assert_eq!(unresponsive(&rt, id, pid, later + UNRESPONSIVE_AFTER * 2), None);
+    }
+
+    // 부팅이 10분 넘게 걸리는 서버(큰 모드팩)가 켜지는 중에 응답 없음으로 알려지고 다시 시작됐다
+    #[test]
+    fn a_server_still_starting_is_not_counted_as_silent() {
+        let id = "starting-not-silent-test";
+        let rt = Runtimes::default();
+        let pid = Some(100);
+        let start = std::time::Instant::now();
+        super::super::ready::wait_for_test(&rt, id, true);
+        record(&rt, id, pid, Err("connection refused".into()), start);
+        record(&rt, id, pid, Err("connection refused".into()), start + UNRESPONSIVE_AFTER);
+        assert_eq!(unresponsive(&rt, id, pid, start + UNRESPONSIVE_AFTER), None, "still waiting for the ready line");
+
+        // 준비된 뒤(또는 준비 시간이 지난 뒤)부터 센다
+        super::super::ready::wait_for_test(&rt, id, false);
+        let ready = start + UNRESPONSIVE_AFTER;
+        record(&rt, id, pid, Err("connection refused".into()), ready);
+        assert_eq!(unresponsive(&rt, id, pid, ready + std::time::Duration::from_secs(60)), None);
+        record(&rt, id, pid, Err("connection refused".into()), ready + UNRESPONSIVE_AFTER);
+        assert_eq!(unresponsive(&rt, id, pid, ready + UNRESPONSIVE_AFTER).as_deref(), Some("connection refused"));
     }
 
     // 마인크래프트 enable-status=false면 핑이 늘 실패해 서버가 꺼질 때까지 거짓 경보가 떴다.

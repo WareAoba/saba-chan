@@ -8,6 +8,7 @@
 //! 주기 작업은 앞 실행에서 세던 데부터 이어 세고(꺼져 있던 사이 지난 차례는 켠 뒤 한 번만),
 //! 시각 작업은 지나간 시각을 따라잡지 않는다 (밀린 재시작이 한꺼번에 돌지 않게).
 //! 데몬이 켜진 뒤 더하거나 고친 작업은 그때부터 세고, 밀린 차례(PC 절전 등)는 가장 최근 것 한 번만 실행한다.
+//! 시각 작업의 재시작·정지·업데이트는 10분 넘게 밀렸으면 하지 않는다 (`ScheduledTask::too_late`: 깨어나자마자 예고 없이 끄지 않게).
 //! 재시작·업데이트는 `warn_minutes`만큼 먼저 깨어나 게임 안에 예고한 뒤 정한 시각에 실행한다.
 
 use chrono::{Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
@@ -42,6 +43,9 @@ pub enum TaskAction {
 pub const WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 /// `every_days`의 상한 (1년)
 pub const MAX_EVERY_DAYS: u32 = 365;
+
+/// 시각 작업의 재시작·정지·업데이트가 이만큼 넘게 밀리면 그 차례를 건너뛴다 (`ScheduledTask::too_late`)
+pub const LATE_LIMIT_MINUTES: i64 = 10;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScheduledTask {
@@ -163,6 +167,15 @@ impl ScheduledTask {
             return false;
         };
         day.and_time(at) <= now
+    }
+
+    /// 이 차례(`fire`)를 하기에 `now`가 너무 늦었는가: 시각 작업(`at`)의 재시작·정지·업데이트가 `LATE_LIMIT_MINUTES` 넘게
+    /// 밀렸으면(PC 절전 등) 그 차례는 하지 않는다. 예고 시각이 다 지나 깨어나자마자 예고 없이 끄게 된다.
+    /// 백업·시작과 주기 작업은 밀려도 한 번 한다
+    pub fn too_late(&self, fire: NaiveDateTime, now: NaiveDateTime) -> bool {
+        self.at.is_some()
+            && matches!(self.action, TaskAction::Restart | TaskAction::Stop | TaskAction::Update)
+            && now - fire > Duration::minutes(LATE_LIMIT_MINUTES)
     }
 
     fn lead(&self) -> Duration {
@@ -466,6 +479,20 @@ mod tests {
         c.finish("k", fire);
         assert_eq!(c.due("k", &job, start, t("2026-10-18 04:05")), None);
         assert_eq!(c.due("k", &job, start, t("2026-10-19 03:50")), Some(t("2026-10-19 04:00")));
+    }
+
+    // PC가 절전에서 깨어나면 새벽 4시 재시작이 저녁에 예고 없이 돌았다
+    #[test]
+    fn a_restart_stop_or_update_slot_that_is_long_past_is_too_late_but_a_backup_is_not() {
+        let fire = t("2026-10-18 04:00");
+        for action in ["restart", "stop", "update"] {
+            let job = task(serde_json::json!({"action": action, "at": "04:00", "warn_minutes": [10, 1]}));
+            assert!(!job.too_late(fire, t("2026-10-18 03:50")), "{action}: woke early for the warnings");
+            assert!(!job.too_late(fire, t("2026-10-18 04:10")), "{action}: a little late still runs");
+            assert!(job.too_late(fire, t("2026-10-18 19:00")), "{action}: hours late");
+        }
+        assert!(!task(serde_json::json!({"action": "backup", "at": "04:00"})).too_late(fire, t("2026-10-18 19:00")));
+        assert!(!task(serde_json::json!({"action": "restart", "every_minutes": 60})).too_late(fire, t("2026-10-18 19:00")));
     }
 
     #[test]

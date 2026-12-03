@@ -106,6 +106,12 @@ export function installFailureText(t: TFunction, result: ApiBody | undefined, tr
     return `${text} ${t('server_settings.install_kept_backups', { files: list })}`;
 }
 
+/** 실패 결과의 문구: 코드에 번역 문구(`errors.<error_code>`)가 있으면 그것, 없으면 데몬이 보낸 문장 */
+export function codedErrorText(t: TFunction, result: ApiBody | null | undefined) {
+    const raw = result?.error || result?.message || '';
+    return typeof result?.error_code === 'string' ? t(`errors.${result.error_code}`, { defaultValue: raw }) : raw;
+}
+
 export function moduleFailureText(t: TFunction, result: ApiBody | undefined) {
     const known = t(`common:module_errors.${result?.error_code}`, { defaultValue: '' });
     return (known && result?.error) || result?.message || result?.error || '';
