@@ -1,6 +1,6 @@
 import type { TFunction } from 'i18next';
 import type { Notice } from '../types/global';
-import { safeShowToast } from './helpers';
+import { codedErrorText, safeShowToast } from './helpers';
 import { removeNotice } from './noticeInbox';
 
 /**
@@ -11,7 +11,7 @@ import { removeNotice } from './noticeInbox';
 export async function applyServerUpdate(instanceId: string, name: string, t: TFunction): Promise<boolean> {
     const result = await window.api.instanceApplyUpdate(instanceId);
     if (!result?.success) {
-        safeShowToast(t('events.server_update_apply_failed', { name, error: result?.error || '' }).trim(), 'error', 5000);
+        safeShowToast(t('events.server_update_apply_failed', { name, error: codedErrorText(t, result) }).trim(), 'error', 5000);
         return false;
     }
     if (result.scheduled && result.warn_minutes > 0) {

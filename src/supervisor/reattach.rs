@@ -41,7 +41,8 @@ impl Supervisor {
                         .map(|m| (m.player_join_patterns.clone(), m.player_leave_patterns.clone(), m.chat_patterns.clone()))
                         .unwrap_or_default();
                     game_chat::remember(&instance.id, &instance.game_chat());
-                    player_events::after_reattach(&self.runtime, &instance.id, &instance.name, console, &join, &leave, &chat);
+                    let roster_file = self.instance_store.state_dir(&instance.id).join(players::ROSTER_FILE);
+                    player_events::after_reattach(&self.runtime, &instance.id, &instance.name, console, &join, &leave, &chat, roster_file);
                 }
                 continue;
             }

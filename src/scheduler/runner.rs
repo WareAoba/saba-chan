@@ -437,6 +437,10 @@ async fn run_task(state: &IPCServer, id: &str, task: &ScheduledTask, fire: chron
 
 /// 작업을 하고 결과를 돌려준다. 예고 중에 작업이 지워지거나 꺼졌으면 None
 async fn run_task_now(state: &IPCServer, id: &str, task: &ScheduledTask, fire: chrono::NaiveDateTime, key: &str) -> Option<TaskOutcome> {
+    if task.too_late(fire, chrono::Local::now().naive_local()) {
+        tracing::info!("Scheduled {:?} of '{}' skipped: its time passed long ago (the PC was asleep)", task.action, id);
+        return skipped("daemon_off");
+    }
     let running = is_running(state, id).await;
     match task.action {
         TaskAction::Backup => {

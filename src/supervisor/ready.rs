@@ -141,6 +141,12 @@ pub fn is_waiting(rt: &Runtimes, instance_id: &str) -> bool {
     rt.existing(instance_id, |r| r.ready.pending.is_some()).unwrap_or(false)
 }
 
+/// 시험이 준비 문구를 기다리는 시작을 만든다
+#[cfg(test)]
+pub(crate) fn wait_for_test(rt: &Runtimes, instance_id: &str, waiting: bool) {
+    rt.with(instance_id, |r| r.ready.pending = waiting.then(next_token));
+}
+
 /// managed 프로세스의 종료를 판정했을 때: 준비 전이었으면 닫는다
 pub fn exited(rt: &Runtimes, instance_id: &str, instance: &str, stop_requested: bool) {
     finish(rt, instance_id, instance, None, Some(if stop_requested { "stopped_while_starting" } else { "start_failed" }));

@@ -41,3 +41,15 @@ describe('서버 삭제: 답을 기다리다 시간이 다 됐을 때', () => {
         expect(modal.message).toBe("Could not confirm whether 'A' was deleted. Check the server list once the daemon responds.");
     });
 });
+
+describe('서버 삭제: 켜진 서버', () => {
+    it('목록의 삭제 메뉴도 켜진 서버는 지우지 않고 먼저 정지하라고 알린다', async () => {
+        window.api = { instanceDelete: vi.fn() } as unknown as typeof window.api;
+        const { result, setModal } = setup();
+        await act(async () => result.current.deleteServer({ ...srv, status: 'running' } as never));
+        const modal = setModal.mock.calls.at(-1)![0];
+        expect(modal.type).toBe('notification');
+        expect(modal.onConfirm).toBeUndefined();
+        expect(window.api.instanceDelete).not.toHaveBeenCalled();
+    });
+});

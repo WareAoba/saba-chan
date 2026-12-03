@@ -483,7 +483,7 @@ impl Supervisor {
 
     /// 시작 결과로 준비 알림(`ready.rs`)과 접속·퇴장 알림·게임 채팅 전달(`player_events.rs`)을 시작한다. 콘솔을 읽는 managed 프로세스면 준비 문구를 기다린다
     async fn announce_ready(sup: &tokio::sync::RwLock<Self>, instance_id: &str, result: &Result<Value>) {
-        let (rt, id, name, console, patterns, timeout, join, leave, chat) = {
+        let (rt, id, name, console, patterns, timeout, join, leave, chat, roster_file) = {
             let s = sup.read().await;
             let Some(instance) = s.instance_store.get(instance_id) else { return };
             let module = s.module_loader.get_module(&instance.module_name).ok();
@@ -494,10 +494,11 @@ impl Supervisor {
             let chat = meta.map(|m| m.chat_patterns.clone()).unwrap_or_default();
             game_chat::remember(&instance.id, &instance.game_chat());
             let console = s.managed_store.get(&instance.id).await.filter(|p| !p.log_follower);
-            (s.runtime.clone(), instance.id.clone(), instance.name.clone(), console, patterns, Duration::from_secs(timeout), join, leave, chat)
+            let roster_file = s.instance_store.state_dir(&instance.id).join(players::ROSTER_FILE);
+            (s.runtime.clone(), instance.id.clone(), instance.name.clone(), console, patterns, Duration::from_secs(timeout), join, leave, chat, roster_file)
         };
         // 접속·퇴장 알림과 게임 채팅도 같은 콘솔을 본다
-        player_events::after_start(&rt, &id, &name, result, console.clone(), &join, &leave, &chat);
+        player_events::after_start(&rt, &id, &name, result, console.clone(), &join, &leave, &chat, roster_file);
         ready::after_start(&rt, &id, &name, result, console, &patterns, timeout);
     }
 

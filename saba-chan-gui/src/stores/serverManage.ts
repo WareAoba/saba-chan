@@ -226,6 +226,15 @@ export function serverManageActions(get: () => ServerState, fetchServers: () => 
 
     // ── deleteServer ──
     const deleteServer = async (server: Server) => {
+        // 켜진 서버는 지우지 않는다 (상세 화면의 삭제 버튼과 같다): 데몬은 켜진 서버를 저장 없이 강제 종료하고 지운다
+        if (server.status === 'running' || server.status === 'starting' || server.status === 'stopping') {
+            setModal({
+                type: 'notification',
+                title: t(server.linked_folder ? 'server_actions.unlink_confirm_title' : 'server_actions.delete_confirm_title'),
+                message: t('shell.delete_stop_first'),
+            });
+            return;
+        }
         // 가져온 서버(인스턴스 폴더 밖의 서버 폴더): 연결만 끊고 폴더는 남긴다. 보관한 원래 설정으로 되돌릴지 고른다
         if (server.linked_folder) {
             const remove = (keepSettings: boolean) => () => performDeleteServer(server, { keepSettings });
