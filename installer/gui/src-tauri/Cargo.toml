@@ -40,7 +40,7 @@ saba-chan-installer-core = { path = "../../core" }
 gtk = { version = "0.18", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_System_Console",
     "Win32_System_Threading",
     "Win32_Security",
