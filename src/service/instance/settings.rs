@@ -169,6 +169,18 @@ pub(crate) fn settings_rejection(supervisor: &crate::supervisor::Supervisor, ins
     None
 }
 
+pub(in crate::service) fn checked_revision(
+    instance: &crate::instance::ServerInstance,
+    revision: Option<&str>,
+) -> Result<String, Failure> {
+    let now = instance.settings_revision();
+    if revision.is_some_and(|seen| seen != now) {
+        let error = json!({ "success": false, "error": "The server settings were changed elsewhere; read them again", "error_code": "settings_changed", "revision": now });
+        return Err(Failure::new(StatusCode::CONFLICT, error));
+    }
+    Ok(now)
+}
+
 fn check_save<'a>(
     supervisor: &'a crate::supervisor::Supervisor,
     id: &str,
@@ -179,11 +191,7 @@ fn check_save<'a>(
     let Some(instance) = supervisor.instance_store.get(id) else {
         return Err(Failure::instance_not_found(id));
     };
-    let now = instance.settings_revision();
-    if revision.is_some_and(|seen| seen != now) {
-        let error = json!({ "success": false, "error": "The server settings were changed elsewhere; read them again", "error_code": "settings_changed", "revision": now });
-        return Err(Failure::new(StatusCode::CONFLICT, error));
-    }
+    let now = checked_revision(instance, revision)?;
 
     // 잠근 뒤 다시 본다: 폴더를 옮기는 다른 저장·작업은 위 잠금을 지나야 한다
     let folder = changed_folder(instance, settings);

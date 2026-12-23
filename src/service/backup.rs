@@ -1042,7 +1042,7 @@ pub(crate) async fn restore_held(
             let refreshed = match super::settings::refresh_from_files(state, id).await {
                 Ok(r) => r.get("success").and_then(Value::as_bool) == Some(true),
                 Err(e) => {
-                    tracing::warn!("Settings refresh after restore failed for {}: {}", id, e);
+                    tracing::warn!("Settings refresh after restore failed for {}: {}", id, e.reason().unwrap_or("unknown error"));
                     false
                 }
             };

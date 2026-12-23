@@ -158,9 +158,17 @@ data_roots = ["{storage}"]
         r#"import json, os, sys
 action = sys.argv[1]
 if action == "functions":
-    print(json.dumps({"success": True, "functions":["backup_paths", "reset_preview", "reset_server"]}))
+    print(json.dumps({"success": True, "functions":["backup_paths", "reset_preview", "reset_server", "configure", "import_settings"]}))
     sys.exit()
 cfg = json.load(sys.stdin)
+if action in ("configure", "import_settings"):
+    path = os.path.join(cfg["working_dir"], "settings.ini")
+    if action == "configure":
+        with open(path, "w") as f:
+            f.write(cfg["settings"]["slot"])
+    with open(path) as f:
+        print(json.dumps({"success": True, "settings": {"slot": f.read()}}))
+    sys.exit()
 world = os.path.join(cfg["storage"], cfg["slot"] + ".dat")
 result = {"success": True}
 if action == "backup_paths":
@@ -1200,6 +1208,9 @@ async fn e2e_shared_external_world_reset_respects_the_chosen_scope() {
     };
     let mut own = make("a");
     let mut other = make("b");
+    let work = instances.join("other-files");
+    fs::create_dir_all(&work).unwrap();
+    other.working_dir = Some(work.to_string_lossy().into_owned());
     let endpoint = format!("{base}/api/instance/{}/server/reset", own.id);
     let reset = |scope: &str| client.post(&endpoint).json(&json!({ "scope": scope }));
     {
@@ -1213,12 +1224,20 @@ async fn e2e_shared_external_world_reset_respects_the_chosen_scope() {
     assert_eq!(rejected.json::<Value>().await.unwrap()["error_code"], "server_running");
     let local = reset("settings").send().await.unwrap().json::<Value>().await.unwrap();
     assert_eq!(local["selected"], "settings", "{local}");
-    other.module_settings.insert("slot".into(), json!("two"));
-    sup.write()
+    let written = client
+        .put(format!("{base}/api/instance/{}/properties", other.id))
+        .json(&json!({"settings":{"slot":"two"}}))
+        .send()
         .await
-        .instance_store
-        .update(&other.id, other.clone())
         .unwrap();
+    assert!(written.status().is_success(), "{}", written.text().await.unwrap());
+    {
+        let s = sup.read().await;
+        other = s.instance_store.get(&other.id).unwrap().clone();
+        assert_eq!(other.module_settings["slot"], "two");
+    }
+    assert_eq!(reset("world").send().await.unwrap().status(), 409);
+    sup.read().await.tracker.track(&other.id, 4_000_001);
     let separate = reset("world").send().await.unwrap().json::<Value>().await.unwrap();
     assert_eq!(separate["selected"], "world", "{separate}");
 

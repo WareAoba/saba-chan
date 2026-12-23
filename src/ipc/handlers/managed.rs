@@ -369,7 +369,7 @@ pub async fn read_live_settings_handler(
             }
             (StatusCode::OK, Json(result)).into_response()
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(crate::plugin::error_response(&e))).into_response(),
+        Err(e) => e.into_response(),
     }
 }
 
@@ -406,7 +406,7 @@ async fn sync_after_file_change(state: &IPCServer, id: &str, result: &Value) {
         return;
     }
     if let Err(e) = crate::service::settings::refresh_from_files(state, id).await {
-        tracing::warn!("Settings refresh after a game file change failed for {}: {}", id, e);
+        tracing::warn!("Settings refresh after a game file change failed for {}: {}", id, e.reason().unwrap_or("unknown error"));
     }
 }
 
