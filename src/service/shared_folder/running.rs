@@ -145,12 +145,12 @@ pub(in crate::service) async fn check_running_backup(
 }
 
 /// 새 설정 경로를 먼저 확인한 뒤 호출한다. 그사이 설정이 바뀌었어도 앞선 기록을 놓치지 않는다.
-pub(super) async fn targets(state: &IPCServer, except: &str) -> Result<Vec<PathBuf>, Failure> {
+pub(super) async fn targets(state: &IPCServer, except: Option<&str>) -> Result<Vec<PathBuf>, Failure> {
     let mut running = Vec::new();
     {
         let sup = state.supervisor.read().await;
         for other in sup.instance_store.list() {
-            if other.id != except
+            if Some(other.id.as_str()) != except
                 && let Some(run) = Run::current(&sup, &other.id).await
             {
                 running.push((sup.instance_store.state_dir(&other.id).join(RECORD), run));

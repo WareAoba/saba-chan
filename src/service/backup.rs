@@ -1030,7 +1030,7 @@ pub(crate) async fn restore_held(
     if targets.iter().any(|t| stale(t) || boundary.resolve(t).is_none() || !crate::module_paths::is_inside(t, &roots)) {
         return Err(outside());
     }
-    let _shared = super::shared_folder::hold_data_users(state, id, &targets, others).await?;
+    let _shared = super::shared_folder::hold_data_users(state, Some(id), &targets, others).await?;
     // 지금 상태를 먼저 남긴다: 잘못 고른 백업도 되돌릴 수 있게. 지금 설정이 가리키지 않아도 복원이 덮을 경로는 함께 담는다
     // 복원할 백업은 이 안전 백업의 정리 대상에서 뺀다
     let safety = if safety { take_backup_locked(state, id, BackupKind::PreRestore, Some(name.to_string()), &targets).await?.map(|b| b.name) } else { None };

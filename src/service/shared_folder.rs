@@ -79,14 +79,14 @@ async fn hold_stopped(state: &IPCServer, others: Vec<String>) -> Result<Vec<Inst
 
 fn data_peers<'a>(
     sup: &'a Supervisor,
-    id: &'a str,
+    except: Option<&'a str>,
     held: &'a [InstanceLock],
 ) -> impl Iterator<Item = (&'a str, Boundary, bool)> {
     let store = &sup.instance_store;
     store
         .list()
         .iter()
-        .filter(move |other| other.id != id && !held.iter().any(|guard| guard.is_for(&other.id)))
+        .filter(move |other| Some(other.id.as_str()) != except && !held.iter().any(|guard| guard.is_for(&other.id)))
         .map(move |other| {
             let module = sup.module_loader.get_module(&other.module_name).ok();
             let meta = module.as_ref().map(|m| m.metadata.as_ref());
@@ -99,13 +99,13 @@ fn data_peers<'a>(
 /// 모듈에 경로를 묻고, 백업에 담는 파일·폴더가 이번 작업에 닿는 서버만 잠근다.
 pub(crate) async fn hold_data_users(
     state: &IPCServer,
-    id: &str,
+    except: Option<&str>,
     targets: &[PathBuf],
     held: &[InstanceLock],
 ) -> Result<Vec<InstanceLock>, Failure> {
     let candidates = {
         let sup = state.supervisor.read().await;
-        data_peers(&sup, id, held)
+        data_peers(&sup, except, held)
             .filter(|(_, boundary, _)| boundary.overlaps(targets))
             .map(|(other, _, has_backup)| (other.to_owned(), has_backup))
             .collect::<Vec<_>>()
@@ -117,7 +117,7 @@ pub(crate) async fn hold_data_users(
             users.push(other);
         }
     }
-    if running::targets(state, id).await?.iter().any(overlaps) {
+    if running::targets(state, except).await?.iter().any(overlaps) {
         return Err(server_running());
     }
     hold_stopped(state, users).await
@@ -141,10 +141,10 @@ pub(crate) async fn hold_reset_users(
             &store.instance_dir(id),
             module.as_ref().map(|m| m.metadata.as_ref()),
         );
-        let shared = data_peers(&sup, id, &guards).any(|(_, peer, _)| own.may_share_files(&peer));
+        let shared = data_peers(&sup, Some(id), &guards).any(|(_, peer, _)| own.may_share_files(&peer));
         (own, shared)
     };
-    if !shared && !boundary.overlaps(&running::targets(state, id).await?) {
+    if !shared && !boundary.overlaps(&running::targets(state, Some(id)).await?) {
         return Ok(guards);
     }
     let selected = if let Some(scope) = scope
@@ -167,6 +167,6 @@ pub(crate) async fn hold_reset_users(
         Some(paths) => paths,
         None => super::backup::checked_targets(state, id).await?,
     };
-    guards.extend(hold_data_users(state, id, &targets, &guards).await?);
+    guards.extend(hold_data_users(state, Some(id), &targets, &guards).await?);
     Ok(guards)
 }

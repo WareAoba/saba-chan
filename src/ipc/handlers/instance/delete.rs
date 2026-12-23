@@ -133,7 +133,7 @@ async fn delete_instance_held(state: IPCServer, id: String, keep_settings: bool)
     let mut targets = vec![home];
     targets.extend(moved_out.iter().cloned());
     targets.extend(restore.iter().flatten().cloned());
-    match shared_folder::hold_data_users(&state, &id, &targets, &guards).await {
+    match shared_folder::hold_data_users(&state, Some(&id), &targets, &guards).await {
         Ok(users) => guards.extend(users),
         Err(e) => return e.into_response(),
     }
