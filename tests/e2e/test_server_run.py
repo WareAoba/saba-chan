@@ -307,6 +307,8 @@ def test_launch_preview_matches_actual_command(mc):
     preview = daemon.api.ok("POST", f"/api/instance/{iid}/launch-preview", {})
     text = str(preview)
     assert "-Xmx300M" in text, preview
+    # 가져올 때 JRE를 다시 받지 않고 서버의 포터블 Java를 계속 사용한다.
+    assert Path(preview["program"]).parent == folder / "java" / "bin", preview
     daemon.start_instance(iid)
     daemon.wait_console(iid, DONE)
     java = [cmd for _, cmd in procs.processes_mentioning(str(folder)) if "java" in cmd]
