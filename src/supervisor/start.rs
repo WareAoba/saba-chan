@@ -23,6 +23,10 @@ impl StartGuard {
         fresh.then(|| Self { runtime: runtime.clone(), id: id.to_string(), generation })
     }
 
+    fn begin_runner_handoff(&self) {
+        self.runtime.existing(&self.id, |r| r.runner_handoff = runtime::RunnerHandoff::Pending);
+    }
+
     /// 시작 준비 중에 정지(또는 삭제)가 들어왔는가
     fn stop_requested(&self, s: &Supervisor) -> bool {
         s.run_generation_of(&self.id) != self.generation || s.instance_store.get(&self.id).is_none()
@@ -51,7 +55,12 @@ fn refusal(code: &str, message: String) -> Value {
 
 impl Drop for StartGuard {
     fn drop(&mut self) {
-        self.runtime.existing(&self.id, |r| r.starting = false);
+        self.runtime.existing(&self.id, |r| {
+            r.starting = false;
+            if matches!(r.runner_handoff, runtime::RunnerHandoff::Pending) {
+                r.runner_handoff = runtime::RunnerHandoff::Finished(crate::utils::now_secs());
+            }
+        });
     }
 }
 
@@ -932,6 +941,7 @@ impl Supervisor {
                     .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
                     .map(|n| n.max(1) as usize)
                     .unwrap_or(managed_process::DEFAULT_LOG_SESSIONS);
+                starting.begin_runner_handoff();
                 let spawned = ManagedProcess::spawn_with_runner(
                     &runner, program, &args, working_dir, env_vars, log_pattern, &inst_dir, &state_dir, keep,
                     managed_process::RunnerLaunch {
@@ -1017,6 +1027,41 @@ pub(super) fn announce_started(runtime: &runtime::Runtimes, instance_id: &str, n
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn a_failed_runner_start_is_not_adopted_from_an_in_flight_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut sup = Supervisor::new_with_instances_dir(
+            tmp.path().join("modules").to_str().unwrap(),
+            tmp.path().join("instances").to_str().unwrap(),
+        );
+        let mut inst = crate::instance::ServerInstance::new("srv", "game");
+        let id = inst.id.clone();
+        inst.auto_detect = true;
+        inst.process_name = Some("fakegame".into());
+        sup.instance_store.add(inst).unwrap();
+        sup.skip_port_check.store(true, Ordering::Relaxed);
+        let server = crate::process_monitor::RunningProcess {
+            pid: 4_000_002,
+            name: "fakegame".into(),
+            cwd: Some(sup.instance_store.instance_dir(&id).to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let snapshot = std::slice::from_ref(&server);
+        let start = StartGuard::claim(&sup.runtime, &id, 0).unwrap();
+        start.begin_runner_handoff();
+        let taken = crate::utils::now_secs();
+        sup.monitor_processes_taken_at(snapshot, taken).await.unwrap();
+        assert_eq!(sup.tracker.get_pid(&id), None, "the runner still owns this start");
+        drop(start);
+        sup.monitor_processes_taken_at(snapshot, taken).await.unwrap();
+        assert_eq!(sup.tracker.get_pid(&id), None, "a late snapshot must not revive a failed start");
+
+        // 익스텐션이 직접 시작하면 러너에 넘기지 않는다. 새 목록으로 찾은 PID는 추적한다.
+        let _hook = StartGuard::claim(&sup.runtime, &id, 0).unwrap();
+        sup.monitor_processes_taken_at(snapshot, u64::MAX).await.unwrap();
+        assert_eq!(sup.tracker.get_pid(&id), Some(server.pid));
+    }
 
     /// 모듈이 `rest_credentials`로 준 REST 비밀번호는 모듈이 선언한 설정(`[protocols.rest] password_setting`)에만 적는다
     #[test]
