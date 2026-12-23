@@ -415,21 +415,6 @@ jobs:
       - name: Install SteamCMD system libraries
         if: runner.os == 'Linux'
         run: bash .github/scripts/apt-install.sh lib32gcc-s1 lib32stdc++6 libsdl2-2.0-0
-      # 공개 카탈로그가 이번 빌드보다 오래되면 이전 데몬으로 설치한 뒤 이번 빌드로 검사한다.
-      - uses: actions/checkout@v7
-        if: matrix.file == 'test_official_catalog.py'
-        with:
-          ref: 20324cc5b339daf5267182cc30e6847ff70a7697 # v0.1.14-rc.1
-          path: .e2e-deps/previous
-          persist-credentials: false
-      - name: Build the previous release for catalog upgrades
-        if: matrix.file == 'test_official_catalog.py'
-        working-directory: .e2e-deps/previous
-        env:
-          CARGO_PROFILE_DEV_DEBUG: '0'
-        run: |
-          cargo build --locked -q -p saba-core --bin saba-core
-          echo "SABA_E2E_PREVIOUS_CORE=$PWD/target/debug/saba-core" >> "$GITHUB_ENV"
       - name: Build the daemon, CLI and runner
         shell: bash
         env:
@@ -437,6 +422,23 @@ jobs:
         run: |
           python -m pip install -q -r tests/e2e/requirements.txt
           cargo build --locked -q --bins -p saba-core -p saba-runner -p saba-chan-cli
+      # 이전 공개판은 서명과 버전, 패키지 해시를 확인한 뒤에만 시험 폴더에서 실행한다.
+      - name: Verify the previous public release for catalog upgrades
+        if: matrix.file == 'test_official_catalog.py'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          PREVIOUS: 0.1.14-rc.1
+        run: |
+          prior="$RUNNER_TEMP/previous"
+          mkdir -p "$prior"
+          curl -fsSL --retry 3 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$PREVIOUS/release-manifest.json" -o "$prior/manifest.json"
+          cargo run --locked -q -p saba-chan-updater-lib --example release_signing -- verify "$prior/manifest.json"
+          jq -e --arg version "$PREVIOUS" '.manifest.version == $version' "$prior/manifest.json"
+          python scripts/versions.py assemble --manifest "$prior/manifest.json" --platform linux-x64 \
+            --assets "$prior" --keys saba-core --out "$prior/assets"
+          unzip -p "$prior"/assets/*.zip saba-core > "$prior/saba-core"
+          chmod +x "$prior/saba-core"
+          echo "SABA_E2E_PREVIOUS_CORE=$prior/saba-core" >> "$GITHUB_ENV"
       - name: Install and exercise game servers
         env: *e2e-env
         working-directory: tests/e2e
