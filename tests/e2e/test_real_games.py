@@ -1,7 +1,7 @@
 """L5 실기: 진짜 게임 서버를 진짜로 받아서 켜고 끈다. 외부망과 시간이 든다 (PC: run-pc.ps1 -Network / -Steam).
 
 - network: 마인크래프트 바닐라·Paper·Fabric (Mojang·PaperMC·Fabric, 필요하면 Adoptium JRE)
-- steam: Palworld(약 5.5GB)·Project Zomboid(약 3GB) — SteamCMD 익명 로그인
+- steam: Palworld·Project Zomboid(Windows) — SteamCMD 익명 로그인, 각각 수 GB
 받은 파일은 모두 시험 폴더 안(인스턴스 폴더, HOME 아래 SteamCMD)에 남고 실행이 끝나면 함께 지울 수 있다.
 """
 
@@ -75,6 +75,7 @@ def test_palworld_real_install_run_stop(daemon, game_ports):
     daemon.wait_status(iid, "stopped", timeout=180)
 
 
+@pytest.mark.windows
 @pytest.mark.steam
 def test_zomboid_real_install_run_stop(daemon, game_ports):
     _enable_extensions(daemon, "steamcmd")

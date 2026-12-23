@@ -129,55 +129,6 @@ jobs:
       # 데몬이 모듈·익스텐션에 넣어 주는 공용 파일(daemon_rcon.py, i18n.py, saba_audit.py)
       - name: Shared runtime tests
         run: python3 -m unittest discover -s tests -p 'test_*.py'
-      - name: Check the unsigned RC2 candidate in a temporary copy
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          CANDIDATE: e577785fc9ddf8d9785228687e440dec68d46e30
-        run: |
-          set -euo pipefail
-          VERSION=$(python -c "import tomllib;print(tomllib.load(open('versions.toml','rb'))['release']['version'])")
-          MODULES_REF=main; EXTENSIONS_REF=main
-          source .github/release-addons.env
-          test "$MODULES_REF" = main
-          mkdir -p "$RUNNER_TEMP/rc2"/{modules,extensions,assets}
-          probe="$RUNNER_TEMP/rc2"
-          for kind in modules extensions; do
-            folder="$probe/$kind"
-            ref="$CANDIDATE"
-            if [[ "$kind" == extensions ]]; then ref="$EXTENSIONS_REF"; fi
-            git -C "$folder" init -q
-            git -C "$folder" fetch -q --depth=1 https://github.com/WareAoba/saba-chan-"$kind".git "$ref"
-            git -C "$folder" checkout -q --detach FETCH_HEAD
-          done
-          curl --retry 3 -fsS -H 'X-Saba-Client: 1' https://saba-chan.online/v1/updates/manifest/0.1.14-rc.1 > "$probe/rc1.json"
-          cd "$probe"
-          python - <<'PY'
-          from pathlib import Path
-          import tomllib
-          src = Path('modules/minecraft/module.toml')
-          raw = src.read_text()
-          assert tomllib.loads(raw)['module']['version'] == '0.1.16'
-          src.write_text(raw.replace('version = "0.1.16"', 'version = "0.1.17"', 1))
-          PY
-          python "$GITHUB_WORKSPACE/scripts/versions.py" manifest --assets "$probe/assets" --modules-repo "$probe/modules" \
-            --extensions-repo "$probe/extensions" --base-url https://example.invalid --platform windows-x64 \
-            --addons-ref "$CANDIDATE" --extensions-ref "$EXTENSIONS_REF" --previous "$probe/rc1.json" --out candidate.json
-          python - <<'PY'
-          import json, zipfile, tomllib
-          old = json.load(open('rc1.json'))
-          old = old.get('manifest', old)['components']
-          addons = {k: c for k, c in json.load(open('candidate.json'))['components'].items() if k.startswith(('module-', 'ext-'))}
-          assert len(addons) == 8
-          for key, value in sorted(addons.items()):
-              if key == 'module-minecraft':
-                  assert value['version'] == '0.1.17' and old[key]['version'] == '0.1.16'
-                  with zipfile.ZipFile('assets/' + value['asset']) as z:
-                      config = tomllib.loads(z.read('module.toml').decode())
-                      assert config['module']['version'] == value['version'] and not config.get('agreements')
-              else:
-                  assert value['sha256'] == old[key]['sha256']
-              print(key, value['version'], 'candidate' if key == 'module-minecraft' else 'same as RC1')
-          PY
 
   # ─────────────────────────────────────────
   # Rust — Windows (PR) / Ubuntu (전체만)
@@ -377,7 +328,6 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: WareAoba/saba-chan-modules
-          ref: e577785fc9ddf8d9785228687e440dec68d46e30
           path: .e2e-deps/saba-chan-modules
           persist-credentials: false
       - &e2e-extensions
@@ -404,7 +354,7 @@ jobs:
         run: |
           bash .github/scripts/apt-install.sh libglib2.0-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev librsvg2-dev libasound2-dev patchelf \
-            webkit2gtk-driver xvfb dbus-daemon fonts-noto-cjk
+            webkitgtk-webdriver xvfb dbus-daemon fonts-noto-cjk
           npm --prefix saba-chan-gui ci --no-audit --no-fund
 
       - name: Cargo cache
@@ -433,23 +383,26 @@ jobs:
             ${{ runner.temp }}/saba-e2e/*.xml
           if-no-files-found: ignore
 
-  # 게임 파일은 임시 러너에만 받는다. 게임마다 디스크와 설치 시간이 달라 작업을 나눈다.
+  # 게임 파일은 임시 러너에만 받는다. 운영체제와 모듈 출처별로 나눠 설치한다.
   real-games:
     name: Game servers (${{ matrix.suite }})
     needs: changes
     if: github.event_name == 'workflow_dispatch' && inputs.real_games
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 115
     strategy:
       fail-fast: false
       matrix:
         include:
-          - suite: Minecraft and catalog
-            select: not steam
-          - suite: Palworld
-            select: palworld
+          - suite: Minecraft and Palworld
+            os: ubuntu-latest
+            file: test_real_games.py
+          - suite: Official catalog
+            os: ubuntu-latest
+            file: test_official_catalog.py
           - suite: Project Zomboid
-            select: zomboid
+            os: windows-latest
+            file: test_real_games.py
     steps:
       - uses: actions/checkout@v7
         with:
@@ -460,9 +413,25 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install SteamCMD system libraries
-        if: matrix.select != 'not steam'
+        if: runner.os == 'Linux'
         run: bash .github/scripts/apt-install.sh lib32gcc-s1 lib32stdc++6 libsdl2-2.0-0
+      # 공개 카탈로그가 이번 빌드보다 오래되면 이전 데몬으로 설치한 뒤 이번 빌드로 검사한다.
+      - uses: actions/checkout@v7
+        if: matrix.file == 'test_official_catalog.py'
+        with:
+          ref: 20324cc5b339daf5267182cc30e6847ff70a7697 # v0.1.14-rc.1
+          path: .e2e-deps/previous
+          persist-credentials: false
+      - name: Build the previous release for catalog upgrades
+        if: matrix.file == 'test_official_catalog.py'
+        working-directory: .e2e-deps/previous
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          cargo build --locked -q -p saba-core --bin saba-core
+          echo "SABA_E2E_PREVIOUS_CORE=$PWD/target/debug/saba-core" >> "$GITHUB_ENV"
       - name: Build the daemon, CLI and runner
+        shell: bash
         env:
           CARGO_PROFILE_DEV_DEBUG: '0'
         run: |
@@ -471,7 +440,7 @@ jobs:
       - name: Install and exercise game servers
         env: *e2e-env
         working-directory: tests/e2e
-        run: python -m pytest -q -p no:cacheprovider -m network -k '${{ matrix.select }}' test_real_games.py test_official_catalog.py
+        run: python -m pytest -q -p no:cacheprovider -m 'network and ${{ runner.os == 'Windows' && 'windows' || 'not windows' }}' ${{ matrix.file }}
 
   # 전체 검사에서만 발행과 같은 실행 파일을 만든다. 서명과 업로드는 하지 않는다.
   windows-package:
@@ -525,7 +494,7 @@ jobs:
           $env:SABA_E2E_BIN_DIR = "$env:GITHUB_WORKSPACE\target\release"
           $env:JAVA_HOME = $env:JAVA_HOME_17_X64
           $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
-          python -m pytest -q -p no:cacheprovider -m windows
+          python -m pytest -q -p no:cacheprovider -m 'windows and not network'
       - name: Start an isolated Minecraft server on Windows
         if: inputs.real_games && !cancelled() && hashFiles('target/release/saba-core.exe') != ''
         env: *e2e-env

@@ -13,7 +13,9 @@
 | | `... -Network -Steam` | + Palworld·Zomboid (SteamCMD, 수 GB) |
 | | `... -InstalledLayout` | 같은 시험을 설치본과 같은 폴더 구성으로 (아래 "설치본 구성") |
 
-수동 실행에서 `real_games`를 선택하면 임시 러너에서 Minecraft, Palworld, Project Zomboid와 공식 카탈로그를 검사한다. SteamCMD는 수 GB를 받는다. 서버와 저장 데이터는 작업이 끝나면 폐기한다. `SABA_E2E_REQUIRE_ALL=1`이면 선택된 시험을 하나라도 건너뛸 때 실패한다.
+수동 실행에서 `real_games`를 선택하면 Ubuntu에서 Minecraft와 Palworld를, Windows에서 Project Zomboid와 격리한 Minecraft를 검사한다. SteamCMD는 수 GB를 받는다. 서버와 저장 데이터는 작업이 끝나면 폐기한다. `SABA_E2E_REQUIRE_ALL=1`이면 선택한 시험을 하나라도 건너뛸 때 실패한다.
+
+공식 카탈로그 시험은 Ubuntu에서 공개된 모듈과 익스텐션을 설치한다. 현재 데몬이 공개판의 버전이 낮아 설치를 거부하면 `SABA_E2E_PREVIOUS_CORE`에 지정한 이전 공개판으로 설치한다. 같은 시험 폴더에서 현재 데몬을 다시 시작하고 신뢰 표시와 게임 실행을 확인한다. 통신 오류와 서명 오류가 발생하면 시험은 실패한다.
 
 결과는 `<루트>/report-<시각>.md`, 시험마다 데몬 로그·콘솔·CLI 출력·GUI 스크린샷은 `<루트>/run-<시각>/<시험>/artifacts/`에 남는다. 루트는 `SABA_E2E_ROOT`(PC 기본 `C:\SabaE2E`, 리눅스 기본 `/tmp/saba-e2e`).
 
