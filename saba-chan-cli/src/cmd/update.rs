@@ -914,6 +914,10 @@ mod tests {
         assert_eq!(component_state(&c(true, false, "0.1.13", "0.1.13")), ComponentState::Latest);
         assert_eq!(local_time("not a time"), "not a time");
         assert!(!local_time("2026-11-08T09:03:53Z").contains('T'));
+        assert_eq!(local_time("2026-11-08T18:03:53+09:00"), local_time("2026-11-08T09:03:53Z"));
+        for invalid in ["2026-11-08T09:03:53", "2026-11-08T09:03:53Z[UTC]", "2026-02-29T09:03:53Z"] {
+            assert_eq!(local_time(invalid), invalid);
+        }
     }
 
     #[test]

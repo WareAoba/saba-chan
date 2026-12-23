@@ -2599,6 +2599,16 @@ mod tests {
         assert_eq!(fs::read(w.join("level.dat")).unwrap(), b"level");
     }
 
+    #[test]
+    fn old_backup_names_use_local_seconds_within_the_signed_nanosecond_range() {
+        let first = name_time_ns("20240229-120000-001-scheduled.zip").unwrap();
+        let later = name_time_ns("20240229-120001-999-manual.zip").unwrap();
+        assert_eq!(later - first, 1_000_000_000);
+        for invalid in ["20260229-120000", "19691230-120000", "23000101-120000", "short"] {
+            assert_eq!(name_time_ns(invalid), None, "{invalid}");
+        }
+    }
+
     /// 판 1은 모두 0.1.8까지 만든 것이다. 수정 시각이 새로 찍힌 사본도 이름의 시각보다 새것으로 보지 않는다
     #[test]
     fn a_copied_back_old_backup_does_not_push_out_newer_ones() {

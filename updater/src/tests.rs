@@ -3,6 +3,18 @@
 use crate::{Component, UpdateConfig, UpdateManager};
 
 #[test]
+fn update_timestamps_keep_the_utc_offset_and_fractional_precision() {
+    for (input, expected) in [
+        ("2026-01-01T00:15:00+09:00", "2025-12-31T15:15:00+00:00"),
+        ("2026-01-01T00:00:00.1Z", "2026-01-01T00:00:00.100+00:00"),
+        ("2026-01-01T00:00:00.1234Z", "2026-01-01T00:00:00.123400+00:00"),
+        ("2026-01-01T00:00:00.1234567Z", "2026-01-01T00:00:00.123456700+00:00"),
+    ] {
+        assert_eq!(crate::timestamp::utc_rfc3339(input.parse().unwrap()), expected);
+    }
+}
+
+#[test]
 fn test_component_manifest_key() {
     assert_eq!(Component::CoreDaemon.manifest_key(), "saba-core");
     assert_eq!(Component::Cli.manifest_key(), "cli");

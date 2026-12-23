@@ -500,6 +500,20 @@ mod tests {
         assert_eq!(phase.visible(now).state, PhaseState::Ready);
     }
 
+    #[test]
+    fn done_uses_the_stored_offset_and_expires_at_exactly_24_hours() {
+        let mut phase = Phase::new(PhaseState::Done, None, None);
+        assert!(phase.since.as_deref().unwrap().ends_with("+00:00"));
+        phase.since = Some("2026-01-01T00:00:00.001+09:00".into());
+        let before = "2026-01-01T15:00:00Z".parse().unwrap();
+        assert_eq!(phase.visible(before).state, PhaseState::Done);
+        assert_eq!(phase.visible("2026-01-01T15:00:00.001Z".parse().unwrap()), Phase::default());
+        for bad in ["2026-01-01T15:00:00", "2026-01-01T15:00:00Z[UTC]", "2026-02-29T15:00:00Z"] {
+            phase.since = Some(bad.into());
+            assert_eq!(phase.visible(before), Phase::default(), "{bad}");
+        }
+    }
+
     /// 상태 응답의 모양 (GUI가 읽는다)
     #[test]
     fn the_phase_serializes_as_the_gui_reads_it() {

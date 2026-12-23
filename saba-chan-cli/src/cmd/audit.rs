@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn a_wrong_date_is_refused() {
-        for bad in ["", "2026-13-01", "yesterday", "0d", "26-10-01"] {
+        for bad in ["", "2026-13-01", "yesterday", "0d", "26-10-01", "2026-2-01", "18446744073709551615d"] {
             assert!(day(bad, false).is_err(), "{bad}");
         }
     }

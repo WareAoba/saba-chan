@@ -516,6 +516,24 @@ mod tests {
         assert!(read_runs(&dir.path().join("missing.json")).is_empty());
     }
 
+    #[test]
+    fn saved_runs_keep_local_seconds_and_skip_only_invalid_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(RUNS_FILE);
+        let old = serde_json::json!({
+            "good": "2024-02-29T23:59:58",
+            "bad_date": "2026-02-29T23:59:58",
+            "not_local": "2024-02-29T23:59:58Z",
+            "bad_hour": "2024-02-29T24:00:00",
+        });
+        std::fs::write(&file, old.to_string()).unwrap();
+        let runs = read_runs(&file);
+        assert_eq!(runs.len(), 1);
+        write_runs(&file, &runs).unwrap();
+        let saved: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(saved, serde_json::json!({"good": "2024-02-29T23:59:58"}));
+    }
+
     /// 꺼져 있던 PC에서 지나간 시각 작업은 돌지 않는다: 이력에 "건너뜀"으로 남길 수 있게 그 차례를 알려 준다
     #[test]
     fn a_time_task_that_passed_while_the_daemon_was_off_is_reported_as_missed() {
