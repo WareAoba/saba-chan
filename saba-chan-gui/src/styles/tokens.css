@@ -417,6 +417,7 @@
     --console-font-scale: 1;
 }
 
+/* biome-ignore-start lint/complexity/noImportantStyles: 전환 끄기와 모션 줄이기는 드래그 및 익스텐션의 인라인 스타일보다 우선한다. */
 [data-no-transitions="true"],
 [data-no-transitions="true"] *,
 [data-no-transitions="true"] *::before,
@@ -434,6 +435,7 @@
         animation-iteration-count: 1 !important;
     }
 }
+/* biome-ignore-end lint/complexity/noImportantStyles: 모션 설정 외에는 일반 우선순위를 쓴다. */
 
 /* 사용자가 콘솔 바탕을 밝게 고르면 (themeManager가 밝기로 정한다) 조각 색도 진하게 */
 :root[data-console-tone="light"] {

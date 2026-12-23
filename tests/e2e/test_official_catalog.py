@@ -54,7 +54,10 @@ def test_catalog_minecraft_runs_with_daemon_found_java(official, game_ports):
     """사용자처럼 java 경로를 주지 않는다: 모듈·데몬이 찾거나 받은 Java로 떠야 한다"""
     _install_module(official, "minecraft")
     assert _trust(official, "modules")["minecraft"] == "verified"  # 격리 없이 도는 상태에서 본다
-    iid = _provision(official, "mc-official", "minecraft", game_ports[0], 1800, server_type="vanilla", ram="1G")
+    # 출시 전 카탈로그에는 EULA를 별도 약관으로 선언하는 기존 판이 남아 있을 수 있다.
+    agreements = ["eula"] if "eula" in official.agreement_ids("minecraft") else []
+    iid = _provision(official, "mc-official", "minecraft", game_ports[0], 1800,
+                     accept_agreements=agreements, server_type="vanilla", ram="1G")
     official.start_instance(iid)
     official.wait_console(iid, MC_DONE, timeout=600)
     official.stop_instance(iid, timeout=180)

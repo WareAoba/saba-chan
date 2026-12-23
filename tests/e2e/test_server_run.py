@@ -1,8 +1,9 @@
-"""L1 게임 서버 수명: 가져오기 → EULA → 시작 → 명령 → 정지, 크래시·자동 재시작, 멈춤, 동시 실행, 데몬 재시작 뒤 재연결.
+"""L1 게임 서버 수명: 가져오기 → 시작 → 명령 → 정지, 크래시·자동 재시작, 멈춤, 동시 실행, 데몬 재시작 뒤 재연결.
 
 가짜 마인크래프트 서버(fixtures/fake-minecraft)를 실제 minecraft 모듈·saba-runner로 돌린다.
 """
 
+import json
 import os
 import re
 import socket
@@ -33,20 +34,16 @@ def test_import_detects_folder_and_port(mc):
     assert daemon.server_status(iid) == "stopped"
 
 
-def test_eula_not_accepted_blocks_start_until_accepted(daemon, fake_server):
+def test_imported_minecraft_prepares_eula_only_on_first_start(daemon, fake_server):
     folder, _ = fake_server("noeula", eula=False)
-    iid = daemon.import_server("noeula", folder, module_settings={"ram": "256M"}, agree=False)
-    r = daemon.api.post(f"/api/instance/{iid}/start")
-    assert r.status_code == 409, r.text
-    body = r.json()
-    assert body["error_code"] == "agreement_required" and body["agreements"][0]["id"] == "eula"
-    assert body["agreements"][0]["url"].startswith("https://")
-    assert daemon.server_status(iid) == "stopped"
-
-    daemon.api.ok("POST", f"/api/instance/{iid}/agreements", {"accept": ["eula"]})
-    assert "eula=true" in (folder / "eula.txt").read_text()
+    iid = daemon.import_server("noeula", folder, module_settings={"ram": "256M"})
+    assert not (folder / "eula.txt").exists()
+    assert not daemon.api.ok("GET", f"/api/instance/{iid}").get("agreements")
     daemon.start_instance(iid)
     daemon.wait_console(iid, DONE)
+    assert "eula=true" in (folder / "eula.txt").read_text().splitlines()
+    saved = daemon.sb.data / "instances" / iid / "instance.json"
+    assert not json.loads(saved.read_text(encoding="utf-8")).get("accepted_agreements")
 
 
 def test_start_command_stop_roundtrip(mc):
