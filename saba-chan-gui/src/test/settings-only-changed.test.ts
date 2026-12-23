@@ -1,6 +1,7 @@
 import { act } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { setupSettingsStore } from './serverStore';
+import { required } from './assertions';
+import { lastModal, setupSettingsStore } from './serverStore';
 
 // 창이 열린 동안 CLI·디스코드·익스텐션이 바꾼 값을, 손대지 않은 칸이 연 때의 값으로 되돌리지 않는다.
 // 인스턴스 설정 저장도 앱 설정처럼 바뀐 것만 보낸다
@@ -92,7 +93,7 @@ describe('서버 설정 저장은 바뀐 것만 보낸다', () => {
         expect(vi.mocked(window.api.instanceUpdateSettings).mock.calls[0][1]).not.toHaveProperty('auto_update');
         act(() => result.current.handleSettingChange('auto_update', true));
         await act(async () => result.current.handleSaveSettings());
-        expect(vi.mocked(window.api.instanceUpdateSettings).mock.calls.at(-1)![1].auto_update).toBe(true);
+        expect(required(vi.mocked(window.api.instanceUpdateSettings).mock.lastCall)[1].auto_update).toBe(true);
     });
 
     it('서버를 초기화한 뒤 저장하면 보이는 값을 게임 설정 파일에 다시 쓴다', async () => {
@@ -102,7 +103,7 @@ describe('서버 설정 저장은 바뀐 것만 보낸다', () => {
         const { result } = setupSettingsStore({ servers: [srv] as never, modules: modules as never, setModal, setProgressBar: vi.fn(), fetchServers: vi.fn() });
         await act(async () => result.current.handleOpenSettings(srv as never));
         await act(async () => result.current.handleResetServer());
-        await act(async () => setModal.mock.calls.at(-1)![0].buttons[1].action());
+        await act(async () => lastModal(setModal).buttons[1].action());
         expect(window.api.instanceResetServer).toHaveBeenCalled();
         await act(async () => result.current.handleSaveSettings());
         const sent = vi.mocked(window.api.instanceUpdateSettings).mock.calls[0][1];

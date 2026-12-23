@@ -1,4 +1,4 @@
-import { type MouseEventHandler, useEffect, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ApiBody } from '../../types/daemon';
 import { Icon } from '../Icon';
@@ -69,17 +69,20 @@ const RINGS: Record<string, string[]> = {
 interface VersionCardProps {
     appVersion?: string | null;
     componentInfo?: ApiBody | null;
-    onLogoClick?: MouseEventHandler<HTMLImageElement>;
+    onLogoClick?: () => void;
     lastUpdated?: string | null;
 }
 
 function VersionCard({ appVersion, componentInfo, onLogoClick, lastUpdated }: VersionCardProps) {
     const { t } = useTranslation('gui');
+    const logo = <img src="./title.png" alt="Saba-chan" className="about-app-logo" />;
     return (
         <section className="about-card about-app-card">
             <div className="about-app-ring">
                 {appVersion && <span className="about-version-badge">v{appVersion}</span>}
-                <img src="./title.png" alt="Saba-chan" className="about-app-logo" onClick={onLogoClick} />
+                {onLogoClick ? (
+                    <button type="button" className="about-app-logo-button" onClick={onLogoClick}>{logo}</button>
+                ) : logo}
             </div>
             <div className="about-app-info">
                 <div className="about-app-name">
@@ -212,9 +215,9 @@ function DevCard({ active }: { active: boolean }) {
     const stars = useRef<HTMLCanvasElement>(null);
     const aurora = useRef<HTMLCanvasElement>(null);
     useEffect(() => {
-        if (!active) return undefined;
-        const stopStars = startStars(stars.current!);
-        const stopAurora = startAurora(aurora.current!);
+        if (!active || !stars.current || !aurora.current) return undefined;
+        const stopStars = startStars(stars.current);
+        const stopAurora = startAurora(aurora.current);
         return () => { stopStars(); stopAurora(); };
     }, [active]);
     return (
@@ -236,7 +239,7 @@ function DevCard({ active }: { active: boolean }) {
                 <span className="about-dev-id">@WareAoba</span>
                 <span className="about-dev-bio">{t('settings_modal.dev_bio')}</span>
             </div>
-            <button className="about-dev-github-btn" onClick={() => openExternal('https://github.com/WareAoba/saba-chan')}>
+            <button type="button" className="about-dev-github-btn" onClick={() => openExternal('https://github.com/WareAoba/saba-chan')}>
                 <Icon name="github" size="sm" />
                 <span>{t('settings_modal.github_repo')}</span>
             </button>

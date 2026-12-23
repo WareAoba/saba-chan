@@ -46,7 +46,7 @@ export function serverManageActions(get: () => ServerState, fetchServers: () => 
         const serverName = payload.name;
         const moduleName = payload.module_name;
 
-        if (!serverName || !serverName.trim()) {
+        if (!serverName?.trim()) {
             setModal({
                 type: 'failure',
                 title: t('servers.add_server_name_empty_title'),
@@ -204,7 +204,7 @@ export function serverManageActions(get: () => ServerState, fetchServers: () => 
                         : '';
                     // 가져온 폴더에서 미리 알릴 것 (데몬 `notices`: 쓸 수 없는 폴더, 밖에서 켜 둔 서버)
                     const noticeLines = (result.notices || [])
-                        .map((code: string) => '\n' + t(`server_actions.migrate_notice_${code}`, { defaultValue: '' }))
+                        .map((code: string) => `\n${t(`server_actions.migrate_notice_${code}`, { defaultValue: '' })}`)
                         .filter((line: string) => line.trim())
                         .join('');
                     setModal({
@@ -311,11 +311,10 @@ export function serverManageActions(get: () => ServerState, fetchServers: () => 
                 const errorMsg = translateError(result.error);
                 setModal({ type: 'failure', title: t('servers.delete_failed_title'), message: errorMsg });
             } else {
-                const message = result.linked_folder
-                    ? t('server_actions.server_unlinked', { name: server.name, path: result.linked_folder }) +
-                      (result.settings_restore_failed ? '\n' + unrestoredNote(result) : '')
-                    : t('server_actions.server_deleted', { name: server.name }) +
-                      (result.settings_restore_failed ? '\n' + unrestoredNote(result) : '');
+                const summary = result.linked_folder
+                    ? t('server_actions.server_unlinked', { name: server.name, path: result.linked_folder })
+                    : t('server_actions.server_deleted', { name: server.name });
+                const message = result.settings_restore_failed ? `${summary}\n${unrestoredNote(result)}` : summary;
                 setModal({ type: 'success', title: t('command_modal.success'), message });
                 fetchServers();
             }

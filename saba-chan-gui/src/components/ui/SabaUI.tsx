@@ -90,8 +90,8 @@ export function SabaCheckbox({
                 disabled={disabled}
                 {...rest}
             />
-            <span className="saba-checkbox-box" aria-hidden="true">
-                <svg viewBox="0 0 16 16" focusable="false">
+            <span className="saba-checkbox-box">
+                <svg viewBox="0 0 16 16" focusable="false" aria-hidden="true">
                     <path d="M4 8.2 6.8 11 12 5" />
                 </svg>
             </span>

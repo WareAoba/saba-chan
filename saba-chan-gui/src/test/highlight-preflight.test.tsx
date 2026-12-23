@@ -4,6 +4,7 @@ import { HighlightedContent } from '../components/ConsoleView';
 import { RuntimePreflight } from '../components/shell/RuntimePreflight';
 import type { HighlightRule } from '../types/daemon';
 import { getCachedRules, type HighlightSegment, highlightLine, spanSegments } from '../utils/syntaxHighlight';
+import { required } from './assertions';
 
 let n = 0;
 const compile = (rules: Partial<HighlightRule>[]) => getCachedRules(`test-${n++}`, rules as HighlightRule[]);
@@ -37,7 +38,7 @@ describe('콘솔 하이라이트 규칙 (C12)', () => {
         });
         // 옛 모듈의 #hex는 그대로 칠한다
         expect(styleAt(segs, 'hex')).toMatchObject({ color: '#fff', backgroundColor: '#123456' });
-        expect(styleAt(segs, 'hex')!.textDecoration).toBeUndefined();
+        expect(required(styleAt(segs, 'hex')).textDecoration).toBeUndefined();
     });
 
     it('맨 앞 (?i) 단독 플래그는 JS 플래그로 바꿔 대소문자를 무시한다', () => {
@@ -51,8 +52,8 @@ describe('콘솔 줄 그리기', () => {
         const rules = compile([{ name: 'all', pattern: 'ERROR here', color: 'error', underline: true }]);
         render(<HighlightedContent text="ERROR here" compiledRules={rules} />);
         const span = [...document.querySelectorAll('span')].find((e) => e.textContent === 'ERROR here');
-        expect(span!.style.textDecoration).toBe('underline');
-        expect(span!.className).toBe('tok-error');
+        expect(required(span).style.textDecoration).toBe('underline');
+        expect(required(span).className).toBe('tok-error');
     });
 
     it('데몬 spans가 있으면 규칙 대신 그것으로 칠한다 (UTF-16 오프셋, 모르는 토큰은 건너뜀)', () => {
@@ -108,8 +109,8 @@ describe('실행 환경 준비 표시 (C5)', () => {
         window.api = { runtimePreflight: vi.fn(() => Promise.resolve(steps.shift())) } as unknown as typeof window.api;
         await act(async () => render(<RuntimePreflight daemonStatus="running" />));
         const chip = document.querySelector('.appbar-preflight');
-        expect(chip!.getAttribute('data-tooltip')).toContain('40%');
-        expect(chip!.textContent).toContain('40%');
+        expect(required(chip).getAttribute('data-tooltip')).toContain('40%');
+        expect(required(chip).textContent).toContain('40%');
         await act(async () => vi.advanceTimersByTimeAsync(1000));
         expect(document.querySelector('.appbar-preflight')).toBeNull();
         await act(async () => vi.advanceTimersByTimeAsync(10000));
@@ -124,11 +125,11 @@ describe('실행 환경 준비 표시 (C5)', () => {
         window.api = { runtimePreflight: vi.fn(() => Promise.resolve(steps.shift())) } as unknown as typeof window.api;
         await act(async () => render(<RuntimePreflight daemonStatus="running" />));
         const chip = document.querySelector<HTMLElement>('.appbar-preflight.failed');
-        expect(chip!.getAttribute('data-tooltip')).toContain('pip timeout');
+        expect(required(chip).getAttribute('data-tooltip')).toContain('pip timeout');
         // 키보드로 닿고, 누르면 이유 전문을 알림으로 보여 준다
-        expect(chip!.tagName).toBe('BUTTON');
+        expect(required(chip).tagName).toBe('BUTTON');
         window.showToast = vi.fn();
-        act(() => chip!.click());
+        act(() => required(chip).click());
         expect(window.showToast).toHaveBeenCalledWith(expect.stringContaining('pip timeout'), 'error', 8000, undefined);
         await act(async () => vi.advanceTimersByTimeAsync(5000));
         expect(document.querySelector('.appbar-preflight')).toBeNull();
@@ -144,7 +145,7 @@ describe('실행 환경 준비 표시 (C5)', () => {
         expect(document.querySelector('.appbar-preflight')).toBeNull();
         await act(async () => view.rerender(<RuntimePreflight daemonStatus="stopped" />));
         await act(async () => view.rerender(<RuntimePreflight daemonStatus="running" />));
-        expect(document.querySelector('.appbar-preflight')!.getAttribute('data-tooltip')).toContain('10%');
+        expect(required(document.querySelector('.appbar-preflight')).getAttribute('data-tooltip')).toContain('10%');
     });
 
     it('IPC가 없으면 아무것도 그리지 않는다', async () => {

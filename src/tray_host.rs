@@ -70,8 +70,8 @@ fn windows_interactive() -> bool {
     String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case("WinSta0")
 }
 
-/// 테스트 하네스가 데몬만 띄울 때 끈다 (`SABA_NO_TRAY`가 비어 있지 않으면)
-fn disabled_by_env() -> bool {
+/// 테스트 하네스에서 트레이와 알림 등록을 함께 끈다.
+pub fn disabled_by_env() -> bool {
     std::env::var_os("SABA_NO_TRAY").is_some_and(|v| !v.is_empty())
 }
 
@@ -156,7 +156,7 @@ pub(crate) fn configured_gui_port() -> u16 {
 
 /// 감독 루프. 화면이 없거나 GUI 실행 파일이 없으면 바로 끝난다
 pub async fn run(server: crate::ipc::IPCServer) {
-    if disabled_by_env() || !has_desktop() {
+    if !has_desktop() {
         tracing::info!("[Tray] No desktop session; the tray is not shown");
         return;
     }

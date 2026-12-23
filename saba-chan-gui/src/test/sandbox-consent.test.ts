@@ -1,6 +1,7 @@
 import { act } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { setupServerStore } from './serverStore';
+import { toastCalls } from './assertions';
+import { lastModal, setupServerStore } from './serverStore';
 import i18n from '../i18n';
 import { blockedText, showTrustWarnings } from '../utils/trustNotice';
 
@@ -32,7 +33,7 @@ describe('격리를 준비하지 못했을 때 (sandbox_unavailable)', () => {
         window.api.sandboxAllowUnisolated = vi.fn();
         const { result, setModal } = setup();
         await act(async () => result.current.startServer('p1'));
-        const modal = setModal.mock.calls.at(-1)![0];
+        const modal = lastModal(setModal);
         expect(modal.title).toBe('Run without isolation?');
         expect(modal.message).toContain(guidance);
         expect(modal.message).not.toContain('unsupported platform');
@@ -43,7 +44,7 @@ describe('격리를 준비하지 못했을 때 (sandbox_unavailable)', () => {
         window.api.sandboxAllowUnisolated = vi.fn().mockResolvedValue({ success: true, component: 'module-palworld' });
         const { result, setModal } = setup();
         await act(async () => result.current.startServer('p1'));
-        const modal = setModal.mock.calls.at(-1)![0];
+        const modal = lastModal(setModal);
         expect(modal.type).toBe('question');
         expect(modal.title).toBe('Run without isolation?');
         expect(modal.message).toContain('module-palworld');
@@ -59,8 +60,8 @@ describe('격리를 준비하지 못했을 때 (sandbox_unavailable)', () => {
         window.api.sandboxAllowUnisolated = vi.fn().mockResolvedValue({ success: false, error_code: 'canceled' });
         const { result, setModal } = setup();
         await act(async () => result.current.startServer('p1'));
-        await act(async () => setModal.mock.calls.at(-1)![0].buttons[0].action());
-        expect(vi.mocked(window.showToast!).mock.calls.filter((c) => c[1] === 'error')).toEqual([]);
+        await act(async () => lastModal(setModal).buttons[0].action());
+        expect(toastCalls().filter((c) => c[1] === 'error')).toEqual([]);
         expect(window.api.instanceStart).toHaveBeenCalledTimes(1);
     });
 
@@ -69,7 +70,7 @@ describe('격리를 준비하지 못했을 때 (sandbox_unavailable)', () => {
         window.api.sandboxAllowUnisolated = vi.fn();
         const { result, setModal } = setup();
         await act(async () => result.current.startServer('p1'));
-        act(() => setModal.mock.calls.at(-1)![0].buttons[1].action());
+        act(() => lastModal(setModal).buttons[1].action());
         expect(window.api.sandboxAllowUnisolated).not.toHaveBeenCalled();
         expect(window.api.instanceStart).toHaveBeenCalledTimes(1);
     });
@@ -83,10 +84,10 @@ describe('격리·검사 문구', () => {
     it('isolated=true인 경고에만 격리 안내 한 줄을 붙인다', () => {
         showTrustWarnings({ warnings: [{ code: 'module_unverified', module: 'm', isolated: true }] }, t);
         showTrustWarnings({ warnings: [{ code: 'module_unverified', module: 'm', isolated: false }] }, t);
-        expect(vi.mocked(window.showToast!).mock.calls[0][0]).toMatch(
+        expect(toastCalls()[0][0]).toMatch(
             /\nThis component's Python scripts run in an isolated environment.*The game server process is not isolated\./,
         );
-        expect(vi.mocked(window.showToast!).mock.calls[1][0]).not.toMatch(/isolated environment/);
+        expect(toastCalls()[1][0]).not.toMatch(/isolated environment/);
     });
 
     it('백신 검사를 뺀 뒤로 검사 관련 막힘 코드는 따로 알리지 않는다 (데몬이 보내지 않는다)', () => {

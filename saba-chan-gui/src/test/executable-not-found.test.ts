@@ -27,13 +27,14 @@ async function pickPath(modal: { buttons: { action: () => unknown }[] }) {
 }
 
 describe('서버 실행 파일을 찾지 못했을 때', () => {
-    it('범용 코드도 예전 코드처럼 경로 다시 고르기·새로 설치를 묻는다', async () => {
-        for (const code of ['executable_not_found', 'server_jar_not_found']) {
+    it.each(['executable_not_found', 'server_jar_not_found'])(
+        '%s이면 경로 다시 고르기·새로 설치를 묻는다',
+        async (code) => {
             const modal = await start({ success: false, action_required: code, configured_path: 'C:/s/x.jar' });
-            expect(modal?.type, code).toBe('question');
+            expect(modal?.type).toBe('question');
             expect(modal.message).toContain('C:/s/x.jar');
-        }
-    });
+        },
+    );
 
     it('파일 고르기 필터는 설정된 경로의 확장자를 따른다', async () => {
         const modal = await start({

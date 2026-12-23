@@ -80,6 +80,19 @@ describe('설정 > 저장 공간', () => {
         expect(window.api.systemStorage).toHaveBeenLastCalledWith(true);
     });
 
+    it('다른 PC로 전환하면 이전 PC의 파일과 디스크를 남기지 않는다', async () => {
+        const tab = render(<StorageTab daemonTarget={null} />);
+        expect(await screen.findByText('Survival')).toBeInTheDocument();
+        const remote = storage();
+        remote.items = [];
+        remote.volumes = [remote.volumes[1]];
+        vi.mocked(window.api.systemStorage).mockResolvedValueOnce(remote);
+        await act(async () => tab.rerender(<StorageTab daemonTarget="remote" />));
+        expect(screen.queryByText('Survival')).not.toBeInTheDocument();
+        expect(screen.queryByRole('group', { name: /\(C:\)/ })).not.toBeInTheDocument();
+        expect(screen.getByRole('group', { name: /\(D:\)/ })).toBeInTheDocument();
+    });
+
     it('파일 이동: 고른 드라이브의 자리를 데몬에 물어 보이고, 옮기는 동안 진행을 보인 뒤 다시 읽는다', async () => {
         vi.mocked(window.api.systemStorageMove).mockImplementation(async (body) =>
             body.dryRun

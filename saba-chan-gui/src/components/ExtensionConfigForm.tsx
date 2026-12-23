@@ -64,10 +64,11 @@ export function ExtensionConfigForm({ ext, inline = false }: { ext: ExtensionLis
     };
 
     const save = async () => {
+        if (!values) return;
         setBusy(true);
         setMessage(null);
         try {
-            const config = Object.fromEntries(fields.map(([k, def]) => [k, coerce(def, values![k])]));
+            const config = Object.fromEntries(fields.map(([k, def]) => [k, coerce(def, values[k])]));
             const res = await window.api.extensionConfigSet(ext.id, config);
             if (res?.error) throw new Error(res.error);
             setMessage({ tone: 'ok', text: t('extension_config.saved') });

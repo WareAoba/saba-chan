@@ -50,6 +50,8 @@ def paired(sandbox, relay, daemon_factory):
     d.host_id = _pair_via_daemon(d, relay)
     d.api.ok("POST", "/api/relay/agent/start")
     wait_until(lambda: d.api.ok("GET", "/api/relay/agent").get("lastHeartbeatAt"), 60, "relay heartbeat")
+    # 이전 릴레이 하네스에는 대기 목록이 없다. 목록을 보내면 이 길드의 확인이 끝나야 명령을 보낸다.
+    wait_until(lambda: GUILD not in relay.host(d.host_id).get("pendingGuilds", []), 60, "relay link acknowledgement")
     return d
 
 
@@ -73,12 +75,31 @@ def test_crash_alert_reaches_real_relay(paired, relay, fake_server):
     folder, _ = fake_server("mc1")
     iid = paired.import_server("mc1", folder, module_settings={"ram": "256M"})
     paired.api.ok("PATCH", f"/api/instance/{iid}", {"auto_restart": False})
+    paired.api.ok("PATCH", "/api/config/bot", {"dmNotice": {"enabled": True, "crash": True}})
+    paired.api.ok("PUT", f"/api/instance/{iid}/start-notice/{GUILD}", {"enabled": True})
     paired.start_instance(iid)
     paired.wait_console(iid, DONE)
+    paired.api.ok("POST", "/api/relay/agent/stop")
+    paired.api.ok("POST", "/api/relay/agent/start")
+
+    def configured():
+        meta = (relay.host(paired.host_id).get("host") or {}).get("metadata") or {}
+        return "all" in (meta.get("dmOn") or []) and iid in (meta.get("startNotice") or {}).get(GUILD, [])
+
+    wait_until(configured, 45, "릴레이에 DM과 서버 알림 설정 반영")
+    before = len(relay.notices())
     paired.stdin(iid, "e2e-crash")
-    # 데몬 /events → relay → 알림 채널. 자동 재시작이 꺼져 있으니 [재시작] 버튼이 붙는다
-    notices = wait_until(lambda: relay.notices(), 60, "알림 채널에 크래시 알림")
-    assert any("mc1" in n["content"] and n["components"] for n in notices), notices
+
+    def delivered():
+        notices = [n for n in relay.notices()[before:] if "mc1" in n["content"]]
+        dm = next((n for n in notices if n["channelId"] == f"dm:{OWNER}"), None)
+        channel = next((n for n in notices if not n["channelId"].startswith("dm:")), None)
+        return (dm, channel) if dm and channel else None
+
+    dm, channel = wait_until(delivered, 60, "주인 DM과 알림 채널에 크래시 알림")
+    buttons = [button for row in dm["components"] for button in row["components"]]
+    assert any(b.get("custom_id") == f"saba-notify:restart:{GUILD}:{iid}" for b in buttons), dm
+    assert not channel["components"], channel
 
 
 def test_relay_rejects_agent_after_token_rotation(paired, relay, sandbox):
@@ -97,7 +118,7 @@ def test_relay_rejects_agent_after_token_rotation(paired, relay, sandbox):
 def test_owner_discord_setting_runs_without_confirm_button(paired, relay):
     """서버 주인이 직접 친 디스코드 설정 명령(caution 관리 액션)은 확인 버튼 없이 바로 실행된다 (프리뷰 P1, 데몬 #74·relay #44)."""
     reply = relay.action(GUILD, OWNER, {"action": "plan", "id": "discord.settings.set", "input": {"guild": GUILD, "sleeping": True}})
-    assert reply.get("ok"), reply
+    assert reply.get("ok") and reply["reply"].get("ok"), reply
     data = reply["reply"]["data"]
     assert data.get("needsConfirm") is False, f"주인이 직접 친 설정 명령에 확인을 요구함: {reply}"
     ran = relay.action(GUILD, OWNER, {"action": "run_plan", "planId": data["planId"]})
@@ -116,8 +137,8 @@ def test_heartbeat_cpu_ram_is_stored_by_real_relay(paired, relay, fake_server):
     paired.api.ok("POST", "/api/relay/agent/start")
 
     def mc1():
-        servers = (relay.host(paired.host_id).get("host") or {}).get("metadata", {}).get("servers") or []
-        return next((s for s in servers if s.get("name") == "mc1" and s.get("usage")), None)
+        servers = (relay.host(paired.host_id).get("host") or {}).get("servers") or []
+        return next((s for s in servers if s.get("id") == iid and s.get("usage")), None)
 
     entry = wait_until(mc1, 60, "relay 호스트 기록에 mc1의 CPU·RAM")
     usage = entry["usage"]

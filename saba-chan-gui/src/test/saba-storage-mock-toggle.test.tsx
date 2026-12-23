@@ -8,6 +8,7 @@
  */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { required } from './assertions';
 
 // Stub for ExtensionContext (SabaStorage imports useExtensions)
 vi.mock('../contexts/ExtensionContext', () => ({
@@ -84,16 +85,16 @@ describe('SabaStorage MOCK/REAL toggle (Relay refactor)', () => {
         await waitFor(() => expect(screen.getByText('REAL')).toBeTruthy());
 
         const mockToggleLabel = document.querySelector('.update-mock-toggle');
-        const toggle = mockToggleLabel!.querySelector('input[type="checkbox"]');
+        const toggle = required(mockToggleLabel).querySelector('input[type="checkbox"]');
         await act(async () => {
-            fireEvent.click(toggle!);
+            fireEvent.click(required(toggle));
         });
 
         await waitFor(() => expect(setConfigSpy).toHaveBeenCalled());
 
         const lastCall = setConfigSpy.mock.calls.find((c) => c[0] && Object.hasOwn(c[0], 'relay_url'));
         expect(lastCall, 'relay_url 을 포함한 호출이 있어야 함').toBeTruthy();
-        const payload = lastCall![0];
+        const payload = required(lastCall)[0];
 
         expect(payload.relay_url).toMatch(/^http:\/\/127\.0\.0\.1/);
         expect(payload).not.toHaveProperty('api_base_url');
@@ -118,16 +119,16 @@ describe('SabaStorage MOCK/REAL toggle (Relay refactor)', () => {
         await waitFor(() => expect(screen.getByText('MOCK')).toBeTruthy());
 
         const mockToggleLabel = document.querySelector('.update-mock-toggle');
-        const toggle = mockToggleLabel!.querySelector('input[type="checkbox"]');
+        const toggle = required(mockToggleLabel).querySelector('input[type="checkbox"]');
         await act(async () => {
-            fireEvent.click(toggle!);
+            fireEvent.click(required(toggle));
         });
 
         await waitFor(() => expect(setConfigSpy).toHaveBeenCalled());
 
         const lastCall = setConfigSpy.mock.calls.find((c) => c[0] && Object.hasOwn(c[0], 'relay_url'));
         expect(lastCall, 'relay_url 을 포함한 호출이 있어야 함').toBeTruthy();
-        const payload = lastCall![0];
+        const payload = required(lastCall)[0];
 
         expect(payload.relay_url).toBe('');
         expect(payload).not.toHaveProperty('api_base_url');
@@ -140,7 +141,7 @@ describe('SabaStorage MOCK/REAL toggle (Relay refactor)', () => {
         await waitFor(() => expect(screen.getByText('REAL')).toBeTruthy());
         setConfigSpy.mockResolvedValueOnce({ ok: false, error: 'daemon down' });
         const toggle = document.querySelector('.update-mock-toggle input[type="checkbox"]');
-        await act(async () => fireEvent.click(toggle!));
+        await act(async () => fireEvent.click(required(toggle)));
         expect(screen.getByText('REAL')).toBeTruthy();
         expect(screen.getByText(/daemon down/)).toBeTruthy();
     });
@@ -151,10 +152,10 @@ describe('SabaStorage MOCK/REAL toggle (Relay refactor)', () => {
         await act(async () => {});
         const row = [...document.querySelectorAll('.update-panel-setting-row')][0];
         const toggle = row.querySelector<HTMLInputElement>('input[type="checkbox"]');
-        const before = toggle!.checked;
+        const before = required(toggle).checked;
         setConfigSpy.mockResolvedValueOnce({ ok: false, error: 'daemon down' });
-        await act(async () => fireEvent.click(toggle!));
-        expect(row.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(before);
+        await act(async () => fireEvent.click(required(toggle)));
+        expect(required(row.querySelector<HTMLInputElement>('input[type="checkbox"]')).checked).toBe(before);
         expect(screen.getByText(/daemon down/)).toBeTruthy();
     });
 

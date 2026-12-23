@@ -5,6 +5,7 @@
 import i18n from 'i18next';
 import { describe, expect, it, vi } from 'vitest';
 import { createApi } from '../api/createApi';
+import { required } from './assertions';
 
 describe('설정 저장·삭제 브리지', () => {
     it('설정 저장은 CLI처럼 60초 이상 기다린다', async () => {
@@ -12,7 +13,7 @@ describe('설정 저장·삭제 브리지', () => {
         const { api } = createApi({ invoke, hub: { dispatch: vi.fn() } as never });
         await api.instanceUpdateSettings('a', { motd: 'hi' });
         const call = invoke.mock.calls.find(([, args]) => args?.method === 'PATCH');
-        expect(call![1].timeoutMs).toBeGreaterThanOrEqual(60_000);
+        expect(required(call)[1].timeoutMs).toBeGreaterThanOrEqual(60_000);
     });
 
     it('삭제가 작업 중이라 거절되면 이유를 넘기고 정지하라고 하지 않는다', async () => {

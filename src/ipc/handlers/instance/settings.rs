@@ -16,6 +16,64 @@ pub async fn update_instance_settings(
 mod tests {
     use crate::service::instance::settings::{memory_limit_from, stop_timeout_from};
 
+    #[tokio::test]
+    async fn inferred_server_folder_uses_the_same_lock_and_conflict_check_as_an_explicit_folder() {
+        use axum::{extract::{Path, State}, Json};
+        let tmp = tempfile::tempdir().unwrap();
+        let occupied = tmp.path().join("other-server");
+        let mut sup = crate::supervisor::Supervisor::new_with_instances_dir(
+            tmp.path().join("modules").to_str().unwrap(),
+            tmp.path().join("instances").to_str().unwrap(),
+        );
+        let first = crate::instance::ServerInstance::new("first", "game");
+        let id = first.id.clone();
+        sup.instance_store.add(first).unwrap();
+        let mut other = crate::instance::ServerInstance::new("other", "game");
+        other.working_dir = Some(occupied.to_string_lossy().into_owned());
+        sup.instance_store.add(other).unwrap();
+        let state = crate::ipc::IPCServer::new(
+            std::sync::Arc::new(tokio::sync::RwLock::new(sup)), "127.0.0.1:0", crate::daemon_log::DaemonLogBuffer::new(),
+        );
+        let save = |body| super::update_instance_settings(State(state.clone()), Path(id.clone()), Json(body));
+        let exe = occupied.join("bin").join("game");
+        let busy = crate::instance::lock::InstanceLock::take(&id).unwrap();
+        let locked = crate::ipc::internal::into_internal(save(json!({ "executable_path": exe })).await).await;
+        assert_eq!(locked.status, 409);
+        assert_eq!(locked.body["error_code"], "instance_busy");
+        drop(busy);
+
+        let inferred = crate::ipc::internal::into_internal(save(json!({ "executable_path": exe })).await).await;
+        assert_eq!(inferred.status, 409);
+        assert_eq!(inferred.body["error_code"], "working_dir_in_use");
+        // 아직 만들지 않은 bin도 실제 부모 폴더의 일부다.
+        let sibling = tmp.path().join("sibling");
+        std::fs::create_dir(&sibling).unwrap();
+        let alias = sibling.join("..").join("other-server").join("bin").join("game");
+        let inferred = crate::ipc::internal::into_internal(save(json!({ "executable_path": alias })).await).await;
+        assert_eq!(inferred.status, 409, "{}", inferred.body);
+        assert_eq!(inferred.body["error_code"], "working_dir_in_use");
+        {
+            let supervisor = state.supervisor.read().await;
+            let after = supervisor.instance_store.get(&id).unwrap();
+            assert_eq!((&after.working_dir, &after.executable_path), (&None, &None));
+        }
+        // 이전 저장한 실행 파일과 이번에 보낸 실행 파일이 다르면 새 경로가 우선이다.
+        {
+            let mut sup = state.supervisor.write().await;
+            let mut legacy = sup.instance_store.get(&id).unwrap().clone();
+            legacy.executable_path = Some(exe.to_string_lossy().into_owned());
+            sup.instance_store.update(&id, legacy).unwrap();
+        }
+        let inferred = crate::ipc::internal::into_internal(save(json!({ "port": 12345 })).await).await;
+        assert_eq!(inferred.body["error_code"], "working_dir_in_use");
+        let free = tmp.path().join("free");
+        let saved = crate::ipc::internal::into_internal(save(json!({ "executable_path": free.join("game") })).await).await;
+        assert_eq!(saved.status, 200, "{}", saved.body);
+        let sup = state.supervisor.read().await;
+        let after = sup.instance_store.get(&id).unwrap();
+        assert_eq!(after.working_dir.as_deref(), free.to_str());
+    }
+
     /// 설정 저장의 거절과 답 본문을 고정한다 (본체를 서비스로 옮기며 한 글자도 바뀌지 않게)
     #[tokio::test]
     async fn a_settings_save_answers_with_the_same_bodies() {
@@ -676,7 +734,8 @@ mod tests {
         // 그 폴더의 안이나 바깥도 같다: 한쪽의 복원·삭제가 다른 쪽 서버 파일까지 치운다
         let inside = tmp.path().join("theirs").join("sub").to_string_lossy().into_owned();
         let outside = tmp.path().to_string_lossy().into_owned();
-        for dir in [&theirs, &their_instance_dir, &inside, &outside] {
+        let alias = modules.join("..").join("theirs").to_string_lossy().into_owned();
+        for dir in [&theirs, &their_instance_dir, &inside, &outside, &alias] {
             let taken = crate::ipc::internal::into_internal(super::update_instance_settings(State(state.clone()), Path(id.clone()), Json(json!({ "working_dir": dir }))).await).await;
             assert_eq!(taken.status, 409, "{dir}: {}", taken.body);
             assert_eq!(taken.body["error_code"], "working_dir_in_use");

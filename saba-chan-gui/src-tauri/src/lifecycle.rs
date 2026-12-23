@@ -2,6 +2,7 @@
 
 use crate::events::{self, Feed, SseEvent};
 use crate::{emit_main, settings, sounds, tray, AppState};
+use saba_chan_updater_lib::constants::daemon_stop_timeout;
 use serde_json::{json, Value};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -15,8 +16,6 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
-/// 데몬의 종료 hook 한도(30초, src/main.rs)보다 길게 기다린다: hook이 끝나기 전에 강제 종료하지 않는다 (CLI와 같다)
-const STOP_TIMEOUT: Duration = Duration::from_secs(40);
 /// 데몬만 업데이트할 때 다시 뜬 데몬을 기다리는 상한 (데몬 종료 대기 30초 + 적용 + 다시 띄움에 넉넉히)
 const DAEMON_UPDATE_LIMIT: Duration = Duration::from_secs(300);
 
@@ -339,6 +338,10 @@ impl Lifecycle {
     fn launched_daemon(&self) -> bool {
         self.launched_daemon.load(Ordering::SeqCst)
     }
+
+    fn take_stopped_child(&self, pid: Option<u32>) -> Option<Child> {
+        self.child.lock().unwrap().take_if(|child| Some(child.id()) == pid)
+    }
 }
 
 /// 트레이만 든 GUI가 데몬을 따라 끝날 때: 데몬이 없고, 창이 없고, 트레이에서 끈 것이 아니다
@@ -612,13 +615,40 @@ fn force_kill(child: &mut Child) {
     let _ = child.try_wait();
 }
 
-/// API로 정상 종료를 요청하고, 시간 안에 안 끝나면 이 GUI가 띄운 PID만 강제 종료한다.
-/// 이름 기반 kill은 다른 사용자의 데몬까지 죽일 수 있어 쓰지 않는다
-/// 데몬이 종료 요청을 받아들였으면 true
+#[derive(Debug, PartialEq, Eq)]
+enum StopDeadline {
+    ForceOwn,
+    Release,
+    Watch,
+    Recheck,
+}
+
+fn stop_deadline(timeout: Duration, restarting: bool, quitting: bool) -> StopDeadline {
+    if timeout <= daemon_stop_timeout(None) {
+        StopDeadline::ForceOwn
+    } else if quitting {
+        StopDeadline::Release
+    } else if restarting {
+        StopDeadline::Recheck
+    } else {
+        StopDeadline::Watch
+    }
+}
+
+/// 종료 요청을 받아들였으면 true. 백업을 마치고 있는 데몬은 강제 종료하지 않는다.
 pub async fn stop_daemon(app: &AppHandle) -> bool {
+    stop_and_wait(app, false).await
+}
+
+async fn stop_and_wait(app: &AppHandle, restarting: bool) -> bool {
     let state = app.state::<AppState>();
     state.life.daemon_stop_asked.store(true, Ordering::SeqCst);
-    let accepted = match state.client.post("/api/daemon/shutdown", &json!({}), 2000).await {
+    let pid = state.life.child.lock().unwrap().as_ref().map(Child::id);
+    let owned = pid.is_some();
+    let request = || async { state.client.post("/api/daemon/shutdown", &json!({}), 2000).await };
+    let shutdown = request().await;
+    let mut timeout = daemon_stop_timeout(shutdown.as_ref().ok());
+    let accepted = match shutdown {
         Ok(_) => {
             tracing::info!("Daemon shutdown requested via API");
             state.life.attached_daemon.store(false, Ordering::SeqCst);
@@ -629,28 +659,60 @@ pub async fn stop_daemon(app: &AppHandle) -> bool {
             false
         }
     };
-    if state.life.child.lock().unwrap().is_none() {
-        return accepted;
-    }
-    let start = Instant::now();
-    while own_daemon_alive(app) {
-        if start.elapsed() >= STOP_TIMEOUT {
-            let mut guard = state.life.child.lock().unwrap();
-            if let Some(child) = guard.as_mut() {
-                tracing::warn!(
-                    "Daemon did not exit in {:?}, force killing PID {}",
-                    STOP_TIMEOUT,
-                    child.id()
-                );
-                force_kill(child);
-            }
-            *guard = None;
-            break;
+    if !owned {
+        if !restarting {
+            return accepted;
         }
-        sleep(200).await;
+        if timeout == daemon_stop_timeout(None) {
+            timeout = Duration::from_secs(15);
+        }
     }
-    tracing::info!("Daemon stopped");
-    true
+    let mut start = Instant::now();
+    loop {
+        // 붙은 데몬은 프로세스를 볼 수 없다. 바쁜 것과 종료를 구분한다.
+        let alive = if owned {
+            own_daemon_alive(app)
+        } else {
+            heartbeat_reached(&state.client.get("/health", 500).await)
+        };
+        if !alive {
+            return true;
+        }
+        if start.elapsed() < timeout {
+            sleep(if owned { 200 } else { 500 }).await;
+            continue;
+        }
+        match stop_deadline(timeout, restarting, state.life.quitting.load(Ordering::SeqCst)) {
+            StopDeadline::Release => {
+                // on_exit에서도 강제로 끝내지 않도록 핸들만 놓는다.
+                drop(state.life.take_stopped_child(pid));
+                return accepted;
+            }
+            StopDeadline::Watch => return accepted, // 트레이는 watch_daemon_exit가 갱신한다.
+            StopDeadline::Recheck => {
+                // 재시작은 보류한 채 종료 요청에 백업이 아직 표시되는 동안만 대기를 연장한다.
+                if state.life.child.lock().unwrap().as_ref().is_some_and(|child| Some(child.id()) != pid) {
+                    return false;
+                }
+                let Ok(reply) = request().await else {
+                    return !own_daemon_alive(app) && !health_ok(app, 500).await;
+                };
+                timeout = daemon_stop_timeout(Some(&reply));
+                start = Instant::now();
+            }
+            StopDeadline::ForceOwn => {
+                if !owned {
+                    return false;
+                }
+                let Some(mut child) = state.life.take_stopped_child(pid) else {
+                    return !own_daemon_alive(app);
+                };
+                tracing::warn!("Daemon did not exit in {:?}, force killing PID {}", timeout, child.id());
+                force_kill(&mut child);
+                return true;
+            }
+        }
+    }
 }
 
 async fn health_ok(app: &AppHandle, timeout_ms: u64) -> bool {
@@ -1184,13 +1246,8 @@ fn plugin_notification(app: &AppHandle, title: &str, body: &str) {
 pub async fn daemon_restart(app: &AppHandle) -> Value {
     let state = app.state::<AppState>();
     let _turn = state.life.restart_lock.lock().await;
-    stop_daemon(app).await;
-    // 이 GUI가 띄우지 않은 데몬이면 프로세스를 기다릴 수 없으니, 응답이 멎을 때까지 기다린다
-    for _ in 0..30 {
-        if !health_ok(app, 500).await {
-            break;
-        }
-        sleep(500).await;
+    if !stop_and_wait(app, true).await || state.life.quitting.load(Ordering::SeqCst) {
+        return json!({ "success": false, "error": state.t("daemon.failed_to_start", &[]) });
     }
     tracing::info!("Starting daemon...");
     state.refresh_ipc_base(); // 포트 변경 반영
@@ -1298,6 +1355,33 @@ pub fn on_exit(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_backup_can_finish_after_the_gui_deadline() {
+        let pending = daemon_stop_timeout(Some(&json!({ "backup_in_progress": true })));
+        assert_eq!(stop_deadline(pending, false, true), StopDeadline::Release);
+        assert_eq!(stop_deadline(pending, false, false), StopDeadline::Watch);
+        assert_eq!(stop_deadline(pending, true, false), StopDeadline::Recheck);
+        assert_eq!(stop_deadline(pending, true, true), StopDeadline::Release);
+        assert_eq!(stop_deadline(daemon_stop_timeout(None), true, false), StopDeadline::ForceOwn);
+    }
+
+    #[test]
+    fn a_late_stop_releases_only_its_own_child_handle() {
+        // 게임이나 데몬을 띄우지 않고 이 시험 프로그램의 종료된 자식 핸들만 쓴다.
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        let life = Lifecycle::default();
+        *life.child.lock().unwrap() = Some(child);
+        assert!(life.take_stopped_child(Some(pid + 1)).is_none());
+        assert!(life.take_stopped_child(Some(pid)).is_some());
+        assert!(life.child.lock().unwrap().is_none());
+    }
 
     /// 이 GUI가 뜬 뒤 처음 읽은 업데이트(이미 있던 것)는 소리·OS 알림 없이 기억만 하고, 그 뒤 새로 생긴 목록만 알린다
     #[test]

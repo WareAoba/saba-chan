@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import type { ApiBody } from '../../types/daemon';
@@ -17,6 +17,7 @@ const ACCESS = ['ok', 'needs_grant', 'needs_relogin'];
  */
 export function NetTraceSetting() {
     const { t } = useTranslation('gui');
+    const toggleId = useId();
     const enabled = useSettingsStore((s) => s.systemMonitorNetTrace);
     const [access, setAccess] = useState<string | null>(null);
     // 사바쨩이 준 권한이 남아 있어 되돌릴 수 있다 (밖에서 받은 권한은 되돌리지 않는다)
@@ -71,13 +72,15 @@ export function NetTraceSetting() {
     return (
         <div className="setting-item setting-item-group">
             <div className="setting-item-row">
-                <label className="setting-label">
+                <label className="setting-label" htmlFor={toggleId}>
                     <span className="setting-title">
                         {t('net_trace.label')}
                     </span>
-                    <span className="setting-description">{t('net_trace.description')}</span>
+                    <span className="setting-description" id={`${toggleId}-description`}>{t('net_trace.description')}</span>
                 </label>
                 <SabaToggle
+                    id={toggleId}
+                    aria-describedby={`${toggleId}-description`}
                     checked={enabled}
                     aria-label={t('net_trace.label')}
                     onChange={(checked) => useSettingsStore.getState().update({ systemMonitorNetTrace: checked })}

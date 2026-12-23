@@ -330,17 +330,15 @@ impl Form {
                 }
             }
             KeyCode::Enter => match self.rows().get(self.cursor).cloned() {
-                Some(Row::Group(g)) => {
-                    if !self.open.remove(&g) {
-                        self.open.insert(g);
-                    }
+                Some(Row::Group(g)) if !self.open.remove(&g) => {
+                    self.open.insert(g);
                 }
                 Some(Row::Field(i)) => match self.fields[i].kind {
                     Kind::Text { .. } | Kind::Number { .. } => self.editing = Some(self.fields[i].value.clone()),
                     Kind::Bool | Kind::Choice(_) => self.step(true),
                     Kind::ReadOnly => {}
                 },
-                None => {}
+                None | Some(Row::Group(_)) => {}
             },
             KeyCode::Backspace | KeyCode::Delete => {
                 // 정한 값을 지워 기본값으로

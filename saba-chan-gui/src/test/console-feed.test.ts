@@ -9,7 +9,7 @@ const step = (feed: ConsoleFeed, res: object, rules = APP, how = { pidChanged: f
 
 describe('콘솔 읽기 규칙', () => {
     it('조회가 다른 세대를 받으면 줄을 버리고 처음부터 다시 묻고, 같은 프로세스면 그 버퍼로 바꾼다', () => {
-        let feed = step(newConsoleFeed(), { epoch: 1, lines: run(['a', 'b']) }).feed;
+        const feed = step(newConsoleFeed(), { epoch: 1, lines: run(['a', 'b']) }).feed;
         expect(feed.since).toBe(2);
 
         const stale = step(feed, { epoch: 2, lines: run(['x']) });

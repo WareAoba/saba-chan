@@ -5,6 +5,7 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../i18n';
+import { required } from './assertions';
 
 vi.mock('../contexts/ExtensionContext', () => ({
     useExtensions: () => ({ extensions: [], loading: false, refresh: vi.fn() }),
@@ -49,9 +50,9 @@ describe('업데이트가 일부만 적용됐을 때', () => {
     it('실패와 함께 적용된 것도 알린다', async () => {
         render(<SabaStorage />);
         await waitFor(() => expect(document.querySelector('.ss-update-btn')).not.toBeNull());
-        await act(async () => fireEvent.click(document.querySelector('.ss-update-btn')!));
+        await act(async () => fireEvent.click(required(document.querySelector('.ss-update-btn'))));
         await waitFor(() => expect(document.querySelector('.update-modal-status-bar.error')).not.toBeNull());
-        expect(document.querySelector('.update-modal-status-bar.error')!.textContent).toContain(
+        expect(required(document.querySelector('.update-modal-status-bar.error')).textContent).toContain(
             'discord_bot: disk full',
         );
         const done = i18n.t('gui:saba_storage.apply_completed', { names: 'cli' });

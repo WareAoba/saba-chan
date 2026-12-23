@@ -338,7 +338,7 @@ describe('디스코드 봇 설정 탭', () => {
         fireEvent.keyDown(input, { key: 'Enter' });
         fireEvent.change(input, { target: { value: 'b' } });
         fireEvent.keyDown(input, { key: 'Enter' });
-        await act(async () => answers[0]!());
+        await act(async () => answers[0]());
         expect(screen.getByRole('button', { name: 'b ×' })).toBeTruthy();
         await act(async () => answers[1]?.());
         expect(screen.getByRole('button', { name: 'a ×' })).toBeTruthy();

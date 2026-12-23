@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import BackgroundModal from '../components/Modals/BackgroundModal';
 import { daemonStateOf } from '../components/servers/DaemonDown';
@@ -17,7 +17,10 @@ const ConnectionRail = ConnectionRailImpl as unknown as ComponentType<Record<str
 const TOKEN_TEXT = /rejects this app's connection key/;
 
 describe('데몬이 이 앱의 토큰을 받지 않을 때', () => {
-    afterEach(() => useUIStore.setState({ backgroundDaemonStatus: 'checking' }));
+    afterEach(() => {
+        cleanup();
+        useUIStore.setState({ backgroundDaemonStatus: 'checking' });
+    });
 
     it('daemonStatus 답을 token_invalid 상태로 읽는다', () => {
         expect(daemonStateOf({ running: true })).toBe('running');
@@ -33,9 +36,11 @@ describe('데몬이 이 앱의 토큰을 받지 않을 때', () => {
         expect(node.getAttribute('data-tooltip')).toMatch(TOKEN_TEXT);
     });
 
-    it('서버 화면은 깨우기 버튼 없이 이유를 알린다', () => {
+    it('서버 화면은 깨우기 버튼 없이 이유를 알린다', async () => {
         useUIStore.setState({ backgroundDaemonStatus: 'token_invalid' });
-        render(<ServersPage servers={[]} modules={[]} onAddServer={vi.fn()} drag={{ cardRefs: { current: {} } }} />);
+        await act(async () =>
+            render(<ServersPage servers={[]} modules={[]} onAddServer={vi.fn()} drag={{ cardRefs: { current: {} } }} />),
+        );
         expect(screen.getByText(TOKEN_TEXT)).toBeTruthy();
         expect(screen.queryByRole('button', { name: /Wake up/ })).toBeNull();
     });

@@ -186,7 +186,7 @@ async fn restart_unrecorded(state: &IPCServer, id: &str, mode: StopMode) -> Outc
         // 꺼져 있던 일반 인스턴스는 정지가 아무것도 하지 않고 was_running=false를 준다
         running = stopped?.get("was_running").and_then(Value::as_bool) != Some(false);
         // 정지 응답이 프로세스가 끝나기 전에 올 수 있다: 끝날 때까지 기다린다 (정지 대기 시간만큼, 적어도 2분).
-        // non-managed 정지는 모듈이 성공이라고 답하면 추적을 바로 놓으므로, 정지 전에 알던 PID가 살아 있는지도 본다
+        // 이전 프로세스의 종료와 현재 추적 상태를 함께 확인한다.
         let deadline = tokio::time::Instant::now() + RESTART_EXIT_WAIT_FLOOR.max(std::time::Duration::from_secs(stop_timeout));
         loop {
             let alive = old_pid.is_some_and(crate::supervisor::process::is_process_alive) || {
@@ -557,22 +557,7 @@ async fn stop_unrecorded(state: &IPCServer, key: &str, force: bool) -> Outcome {
     if let Some(inst) = instance {
         // 락은 stop_server가 단계마다 짧게 잡는다
         match crate::supervisor::Supervisor::stop_server(&state.supervisor, &inst.id, &inst.module_name, force).await {
-            Ok(result) => {
-                // 실제 종료 성공 시에만 tracker에서 제거
-                let success = result
-                    .get("success")
-                    .and_then(|s| s.as_bool())
-                    .unwrap_or(false);
-                if success {
-                    // tracker는 id로만 찾는다: 이름이 다른 인스턴스의 id와 같아도 그쪽을 건드리지 않는다
-                    let supervisor = state.supervisor.read().await;
-                    // managed 정지는 stop_server 안에서 이미 tracker를 비운다: 없어도 정상이다
-                    if supervisor.tracker.untrack(&inst.id) {
-                        tracing::info!("Server '{}' untracked from process tracker", name);
-                    }
-                }
-                settled(result)
-            }
+            Ok(result) => settled(result),
             Err(e) => Err(lifecycle_failure(&e, "stop", "stop_failed")),
         }
     } else {
@@ -628,6 +613,34 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use tokio::sync::RwLock;
+
+    #[tokio::test]
+    async fn nonmanaged_stop_keeps_file_operations_blocked_until_exit() {
+        use crate::service::backup::tests::{server_with, NO_BACKUP};
+        // 모듈은 성공을 먼저 반환한다. 시험 프로세스를 종료하지 않고 살아 있는 서버로 추적한다.
+        let hook = "import json, sys\nif sys.argv[1] == 'stop':\n    cfg = json.load(sys.stdin)\n    assert not cfg['managed'] and not cfg['force']\nprint(json.dumps({'success': True, 'issues': []}))\n";
+        let (state, id, _tmp) = server_with(NO_BACKUP, Some(hook)).await;
+        state.supervisor.read().await.tracker.track(&id, std::process::id());
+        let mut events = crate::events::bus().subscribe(None);
+        let mut stop_events = || {
+            std::iter::from_fn(|| events.rx.try_recv().ok())
+                .filter(|e| e.kind == "instance.stopped" && e.data["instanceId"] == id)
+                .count()
+        };
+        let reply = crate::audit::quietly(stop(&state, &id, false)).await.unwrap();
+        assert_eq!(reply["success"], true);
+        let failure = crate::service::backup::restore(&state, &id, "missing.zip".into())
+            .await
+            .unwrap_err();
+        assert_eq!(failure.status, StatusCode::CONFLICT);
+        assert_eq!(failure.code().as_deref(), Some("server_running"));
+        assert_eq!(stop_events(), 0, "종료가 확인되기 전에는 알리지 않는다");
+        let mut sup = state.supervisor.write().await;
+        sup.monitor_processes_taken_at(&[], u64::MAX).await.unwrap();
+        sup.monitor_processes_taken_at(&[], u64::MAX).await.unwrap();
+        assert_eq!(stop_events(), 1);
+        assert!(sup.tracker.get_pid(&id).is_none());
+    }
 
     /// 켜려는 서버의 모듈에 새 버전이 있으면 시작 답과 알림에 싣는다 (받아 둔 업데이트 확인 결과, 다른 모듈·없는 새 버전은 아니다)
     #[test]

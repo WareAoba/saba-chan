@@ -126,7 +126,7 @@ export function serverListActions(set: StoreApi<ServerState>['setState'], get: (
                         );
                     }
                 }
-            } else if (data && data.error) {
+            } else if (data?.error) {
                 console.error('Server list error:', data.error);
                 const translatedErr = translateError(data.error);
                 const now = Date.now();

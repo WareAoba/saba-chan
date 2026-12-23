@@ -195,8 +195,8 @@ async fn hand_off_to_updater(state: UpdateState, body: LaunchUpdaterRequest, tar
         return crate::ipc::handlers::error(axum::http::StatusCode::NOT_FOUND, "updater_not_started", "saba-chan-installer not found next to the daemon");
     };
     use std::sync::atomic::Ordering;
-    if state.updater_launched.swap(true, Ordering::SeqCst) {
-        return crate::ipc::handlers::error(axum::http::StatusCode::CONFLICT, "updater_already_launched", "The updater is already launching");
+    if let Err(e) = state.reserve_updater() {
+        return e.into_response();
     }
 
     // 이번 적용에만 쓰는 실행 표 (업데이터는 표 없이 --apply를 거절한다)

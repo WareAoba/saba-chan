@@ -51,10 +51,10 @@ export function TooltipProvider({ children }: { children?: ReactNode }) {
         const show = (e: Event, delay: number) => {
             const target = targetOf(e);
             const text = target?.getAttribute('data-tooltip');
-            if (!text || target === current.current) return;
+            if (!target || !text || target === current.current) return;
             clearTimeout(timer.current);
             current.current = target;
-            timer.current = setTimeout(() => setTip({ text, target: target! }), delay);
+            timer.current = setTimeout(() => setTip({ text, target }), delay);
         };
         const leave = (e: MouseEvent | FocusEvent) => {
             const target = targetOf(e);

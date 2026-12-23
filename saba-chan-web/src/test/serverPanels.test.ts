@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { useUptime } from '@gui/hooks/useUptime';
+import { renderHook } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 import { resultText } from '../components/CommandsPanel';
 import { commandArgs, mergeCommands } from '../components/commands';
 import { sabaPatch, sabaValues } from '../components/SabaSettings';
-import { uptimeText } from '../components/ServerDetail';
 
 describe('사바쨩 설정', () => {
     const server = {
@@ -102,8 +103,16 @@ describe('명령 결과', () => {
 
 describe('켜진 시간', () => {
     it('시작 시각(초) → 시:분:초', () => {
-        expect(uptimeText(1000, (1000 + 3600 * 2 + 14 * 60 + 5) * 1000)).toBe('2:14:05');
-        expect(uptimeText(null, 0)).toBeNull();
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime((1000 + 3600 * 2 + 14 * 60 + 5) * 1000);
+            const clock = renderHook((time: number | null) => useUptime(time), { initialProps: 1000 as number | null });
+            expect(clock.result.current).toBe('2:14:05');
+            clock.rerender(null);
+            expect(clock.result.current).toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
 

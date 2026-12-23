@@ -1,6 +1,6 @@
 import { act } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { setupSettingsStore } from './serverStore';
+import { lastModal, setupSettingsStore } from './serverStore';
 
 const modules = [{ name: 'game', settings: { fields: [{ name: 'title', field_type: 'text' }] } }];
 
@@ -58,7 +58,7 @@ describe('설정 저장 결과 (PATCH /api/instance/:id)', () => {
         const { result, setModal } = setup();
         await act(async () => result.current.handleOpenSettings({ id: 's', name: 'S', module: 'game' } as never));
         await act(async () => result.current.handleSaveSettings());
-        expect(setModal.mock.calls.at(-1)![0].message).toContain('bogus');
+        expect(lastModal(setModal).message).toContain('bogus');
     });
 
     it('저장 응답을 기다리는 동안 다시 누르면 한 번만 보내고, 저장 중임을 알린다', async () => {

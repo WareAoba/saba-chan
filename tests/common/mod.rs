@@ -1,6 +1,8 @@
 //! 통합 테스트가 함께 쓰는 준비 코드 (`mod common;`)
 #![allow(dead_code)]
 
+pub mod daemon;
+
 use saba_core::ipc::IPCServer;
 use saba_core::supervisor::Supervisor;
 use serde_json::Value;

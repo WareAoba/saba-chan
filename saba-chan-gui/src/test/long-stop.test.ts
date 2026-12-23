@@ -1,6 +1,7 @@
 import { act } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { setupServerStore } from './serverStore';
+import { toastCalls } from './assertions';
+import { lastModal, setupServerStore } from './serverStore';
 import type { Server } from '../stores/useServerStore';
 
 // 데몬은 정지 요청에 stop_timeout(최대 3600초)까지 기다린 뒤 답한다. 그동안 목록은 running으로 온다.
@@ -31,7 +32,7 @@ describe('오래 걸리는 정지', () => {
         tick(40_000); // 데몬이 막 켜진 뒤의 유예(30초)를 넘긴다
         await act(async () => result.current.stopServer('a'));
         act(() => {
-            setModal.mock.calls.at(-1)![0].onConfirm();
+            lastModal(setModal).onConfirm();
         });
         tick(61_000);
         await act(async () => result.current.fetchServers());
@@ -42,9 +43,7 @@ describe('오래 걸리는 정지', () => {
         list = [{ ...list[0], status: 'stopped', pid: null }];
         await act(async () => result.current.fetchServers());
         expect(result.current.servers[0].status).toBe('stopped');
-        const unexpected = vi
-            .mocked(window.showToast!)
-            .mock.calls.filter(([, level]) => level === 'error' || level === 'info');
+        const unexpected = toastCalls().filter(([, level]) => level === 'error' || level === 'info');
         expect(unexpected).toEqual([]);
         await act(async () => release({ success: true }));
     });

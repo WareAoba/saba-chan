@@ -60,6 +60,14 @@ describe('usePopoutLifecycle (PIP 기억)', () => {
         expect(popout).toHaveBeenCalledTimes(1);
     });
 
+    it('메인 창을 닫은 뒤 도착한 기억 목록으로 PIP를 열지 않는다', async () => {
+        saved = ['a'];
+        const h = run([{ id: 'a', name: 'A', status: 'running' }], []);
+        h.unmount();
+        await Promise.resolve();
+        expect(popout).not.toHaveBeenCalled();
+    });
+
     it('이미 떠 있는 PIP는 다시 띄우지 않는다', async () => {
         saved = ['a'];
         run([{ id: 'a', name: 'A', status: 'running' }], ['a']);

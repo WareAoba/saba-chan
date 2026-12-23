@@ -11,7 +11,7 @@
 //! 이벤트는 세션을 가리지 않고 한 번 보내고, 릴레이가 그 PC의 세션들에 나눠 준다.
 
 use super::exec;
-use crate::ipc::IPCServer;
+use crate::ipc::{handlers::logs::EXPORT_MAX_BYTES, IPCServer};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -32,13 +32,13 @@ const IDLE: Duration = if cfg!(test) {
 /// 한 세션이 함께 여는 콘솔 스트림 수
 const STREAMS_PER_SESSION: usize = 8;
 /// 열려 있는 콘솔 스트림: (세션, 요청 id) → 멈추는 토큰
-type Streams = Arc<Mutex<HashMap<(String, String), CancellationToken>>>;
+#[derive(Default)]
+struct Streams(HashMap<(String, String), CancellationToken>);
 
 /// 스트림을 멈춘다. `id`가 없으면 그 세션의 것 모두
-fn cancel_streams(streams: &Streams, sid: &str, id: Option<&Value>) {
+fn cancel_streams(streams: &mut Streams, sid: &str, id: Option<&Value>) {
     let id = id.map(Value::to_string);
-    let mut open = streams.lock().unwrap_or_else(|e| e.into_inner());
-    open.retain(|(s, i), token| {
+    streams.0.retain(|(s, i), token| {
         let hit = s == sid && id.as_deref().is_none_or(|id| i == id);
         if hit {
             token.cancel();
@@ -48,12 +48,18 @@ fn cancel_streams(streams: &Streams, sid: &str, id: Option<&Value>) {
 }
 
 /// 연결을 살려 두는 ping 간격 (nginx·릴레이 유휴 끊김보다 짧게)
-const PING: Duration = Duration::from_secs(25);
+const PING: Duration = if cfg!(test) {
+    Duration::from_millis(150)
+} else {
+    Duration::from_secs(25)
+};
+/// 릴레이 연결과 작은 프레임 송신의 제한 시간
+const IO_TIMEOUT: Duration = Duration::from_secs(15);
 /// 동시에 실행하는 원격 요청 수
 const IN_FLIGHT: usize = 8;
 /// 실행 중과 기다리는 요청을 합한 상한. 넘치면 쌓지 않고 바로 `remote_busy`로 답한다
 const QUEUED: usize = 32;
-/// 한 메시지 상한: 로그 내보내기(본문 8 MiB 남짓)가 들어간다
+/// 한 메시지 상한. 로그 내보내기 본문과 JSON 필드를 함께 담을 수 있다
 const MAX_MESSAGE: usize = 16 << 20;
 /// 세션이 남은 채 끊기면 다시 붙어 보는 시간: 릴레이가 끊긴 PC의 웹 세션을 쥐고 기다리는 시간(`WEB_GRACE_MS`)과 같다
 const RECONNECT_FOR: Duration = Duration::from_secs(30);
@@ -146,6 +152,27 @@ enum Ended {
     Dropped,
 }
 
+/// 한 프레임을 다 쓸 때까지의 제한이다. 큰 응답은 크기에 비례해 웹 로그 내보내기의 60초까지 허용한다
+fn send_timeout(bytes: usize) -> Duration {
+    let seconds = (bytes.min(EXPORT_MAX_BYTES) * 60).div_ceil(EXPORT_MAX_BYTES);
+    IO_TIMEOUT.max(Duration::from_secs(seconds as u64))
+}
+
+/// 연결 중이거나 송신이 막힌 동안에도 중단할 수 있다
+async fn socket_io<T, E: std::fmt::Display>(
+    cancel: &CancellationToken,
+    timeout: Duration,
+    operation: impl Future<Output = Result<T, E>>,
+) -> Result<Option<T>, String> {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Ok(None),
+        result = tokio::time::timeout(timeout, operation) => {
+            result.map_err(|e| e.to_string())?.map(Some).map_err(|e| e.to_string())
+        }
+    }
+}
+
 async fn connect_once(
     server: &IPCServer,
     url: &str,
@@ -163,47 +190,49 @@ async fn connect_once(
     let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE)).max_frame_size(Some(MAX_MESSAGE));
     let tls = saba_chan_updater_lib::tls::client_config().map_err(|e| e.to_string())?;
     let connector = tokio_tungstenite::Connector::Rustls(tls);
-    let (socket, _) = tokio_tungstenite::connect_async_tls_with_config(request, Some(config), false, Some(connector))
-        .await
-        .map_err(|e| e.to_string())?;
+    let connect = tokio_tungstenite::connect_async_tls_with_config(request, Some(config), false, Some(connector));
+    let Some((socket, _)) = socket_io(cancel, IO_TIMEOUT, connect).await? else {
+        return Ok(Ended::Cancelled);
+    };
     let (mut sink, mut stream) = socket.split();
 
     let hello = json!({ "t": "hello", "version": crate::relay_agent::AGENT_VERSION, "protocol": PROTOCOL });
-    sink.send(Message::Text(hello.to_string().into()))
-        .await
-        .map_err(|e| e.to_string())?;
+    if socket_io(cancel, IO_TIMEOUT, sink.send(Message::Text(hello.to_string().into()))).await?.is_none() {
+        return Ok(Ended::Cancelled);
+    }
     // 붙었으니 다시 붙기 횟수를 새로 센다 (몇 시간 붙어 있던 연결이 예전 끊김 때문에 포기하지 않게)
     *failures = 0;
 
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
-    let sessions: Arc<Mutex<HashMap<String, Option<String>>>> = Arc::default();
+    let (out_tx, mut out_rx) = replies();
+    let mut sessions = HashMap::new();
     let queue = Arc::new(Semaphore::new(QUEUED));
     let slots = Arc::new(Semaphore::new(IN_FLIGHT));
-    let streams = Streams::default();
-    // 연결이 끝나면 (어떤 까닭이든) 열린 스트림을 모두 멈춘다
-    let _streams_end = StreamsEnd(streams.clone());
+    let mut streams = Streams::default();
     let mut events = crate::events::bus().subscribe(None).rx;
-    let mut ping = tokio::time::interval(PING);
-    ping.tick().await;
+    let ping = tokio::time::sleep(PING);
+    tokio::pin!(ping);
+    let mut awaiting_pong = false;
     let idle = tokio::time::sleep(IDLE);
     tokio::pin!(idle);
 
     loop {
-        tokio::select! {
+        let message = tokio::select! {
             _ = cancel.cancelled() => {
-                let _ = sink.send(Message::Close(None)).await;
+                let _ = tokio::time::timeout(Duration::from_secs(1), sink.send(Message::Close(None))).await;
                 return Ok(Ended::Cancelled);
             }
-            () = &mut idle, if sessions.lock().unwrap_or_else(|e| e.into_inner()).is_empty() => {
-                let _ = sink.send(Message::Close(None)).await;
+            () = &mut idle, if sessions.is_empty() => {
+                let _ = socket_io(cancel, IO_TIMEOUT, sink.send(Message::Close(None))).await;
                 return Ok(Ended::Idle);
             }
-            _ = ping.tick() => {
-                sink.send(Message::Ping(Default::default())).await.map_err(|e| e.to_string())?;
+            () = &mut ping => {
+                // 절전으로 다음 틱까지 놓쳤다면, 밀린 틱을 소진하지 말고 한 번 새로 묻는다.
+                if awaiting_pong && !sessions.is_empty() && ping.deadline().elapsed() < PING {
+                    return Ok(Ended::Dropped);
+                }
+                Message::Ping(Default::default())
             }
-            Some(out) = out_rx.recv() => {
-                sink.send(Message::Text(out.to_string().into())).await.map_err(|e| e.to_string())?;
-            }
+            Some(out) = next_reply(&mut out_rx, &mut streams) => Message::Text(out.to_string().into()),
             event = events.recv() => {
                 let frame = match event {
                     Ok(e) => match web_event(&e) {
@@ -214,13 +243,17 @@ async fn connect_once(
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => json!({ "t": "event", "kind": "resync", "data": {} }),
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => continue,
                 };
-                sink.send(Message::Text(frame.to_string().into())).await.map_err(|e| e.to_string())?;
+                Message::Text(frame.to_string().into())
             }
             msg = stream.next() => {
                 let text = match msg {
                     Some(Ok(Message::Text(t))) => t,
+                    Some(Ok(Message::Pong(_))) => {
+                        awaiting_pong = false;
+                        continue;
+                    }
                     Some(Ok(Message::Close(_))) | None => {
-                        let live = !sessions.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+                        let live = !sessions.is_empty();
                         return Ok(if live { Ended::Dropped } else { Ended::Idle });
                     }
                     Some(Ok(_)) => continue,
@@ -231,40 +264,83 @@ async fn connect_once(
                 match frame.get("t").and_then(Value::as_str) {
                     Some("open") if !sid.is_empty() => {
                         let user = frame.get("user").and_then(Value::as_str).map(str::to_string);
-                        sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(sid, user);
+                        sessions.insert(sid, user);
+                        continue;
                     }
-                    Some("cancel") => cancel_streams(&streams, &sid, frame.get("id")),
+                    Some("cancel") => {
+                        cancel_streams(&mut streams, &sid, frame.get("id"));
+                        continue;
+                    }
                     Some("close") => {
-                        cancel_streams(&streams, &sid, None);
-                        let mut s = sessions.lock().unwrap_or_else(|e| e.into_inner());
-                        s.remove(&sid);
-                        if s.is_empty() {
+                        cancel_streams(&mut streams, &sid, None);
+                        sessions.remove(&sid);
+                        if sessions.is_empty() {
                             idle.as_mut().reset(tokio::time::Instant::now() + IDLE);
                         }
+                        continue;
                     }
                     Some("req") => {
                         // 열지 않은 세션의 요청은 받지 않는다 (릴레이가 세션을 연 뒤에만 보낸다)
-                        let user = match sessions.lock().unwrap_or_else(|e| e.into_inner()).get(&sid) {
-                            Some(user) => user.clone(),
-                            None => continue,
-                        };
-                        dispatch(server, &frame, sid, user, &out_tx, &queue, &slots, &streams);
+                        let Some(user) = sessions.get(&sid) else { continue };
+                        let Some(busy) = dispatch(server, &frame, sid, user.clone(), &out_tx, &queue, &slots, &mut streams) else { continue };
+                        Message::Text(busy.to_string().into())
                     }
-                    _ => {}
+                    _ => continue,
                 }
             }
+        };
+        let is_ping = message.is_ping();
+        let write_started = awaiting_pong.then(tokio::time::Instant::now);
+        if socket_io(cancel, send_timeout(message.len()), sink.send(message))
+            .await?
+            .is_none()
+        {
+            return Ok(Ended::Cancelled);
+        }
+        if is_ping {
+            // Ping을 다 보낸 뒤부터 한 주기 동안만 Pong을 기다린다.
+            awaiting_pong = true;
+            ping.as_mut().reset(tokio::time::Instant::now() + PING);
+        } else if write_started.is_some_and(|start| start.elapsed() >= PING) {
+            // 큰 로그를 쓰느라 한 주기 내내 수신을 못 했다. 바로 끊지 않고 새 Ping으로 확인한다.
+            awaiting_pong = false;
         }
     }
 }
 
-struct StreamsEnd(Streams);
-
-impl Drop for StreamsEnd {
+impl Drop for Streams {
     fn drop(&mut self) {
-        for token in self.0.lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(_, t)| t) {
+        for token in self.0.values() {
             token.cancel();
         }
     }
+}
+
+enum Reply {
+    Response(Value),
+    Chunk(Value, CancellationToken),
+    End(Value, CancellationToken, (String, String)),
+}
+
+/// 송신 큐가 차면 요청 작업과 스트림이 기다린다. 소켓보다 빨리 답을 쌓지 않는다
+fn replies() -> (mpsc::Sender<Reply>, mpsc::Receiver<Reply>) {
+    mpsc::channel(IN_FLIGHT)
+}
+
+/// 거둔 스트림의 대기 중인 조각과 끝 답은 같은 id의 새 스트림으로 보내지 않는다
+async fn next_reply(rx: &mut mpsc::Receiver<Reply>, streams: &mut Streams) -> Option<Value> {
+    while let Some(reply) = rx.recv().await {
+        match reply {
+            Reply::Response(frame) => return Some(frame),
+            Reply::Chunk(frame, token) if !token.is_cancelled() => return Some(frame),
+            Reply::End(frame, token, key) if !token.is_cancelled() => {
+                streams.0.remove(&key);
+                return Some(frame);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// 요청 한 건을 대기열에 넣는다. 자리가 없으면 바로 바쁘다고 답한다. 콘솔 스트림은 대기열 밖에서 연다
@@ -274,47 +350,66 @@ fn dispatch(
     frame: &Value,
     sid: String,
     user: Option<String>,
-    out: &mpsc::UnboundedSender<Value>,
+    out: &mpsc::Sender<Reply>,
     queue: &Arc<Semaphore>,
     slots: &Arc<Semaphore>,
-    streams: &Streams,
-) {
+    streams: &mut Streams,
+) -> Option<Value> {
     let id = frame.get("id").cloned().unwrap_or(Value::Null);
-    let busy = || json!({ "success": false, "error": "Too many requests", "error_code": "remote_busy" });
+    // 이 호출자가 송신 큐를 비운다. 429까지 같은 큐에서 자리를 기다리면 교착된다
+    let busy = || json!({
+        "t": "res", "sid": sid, "id": id, "status": 429,
+        "body": { "success": false, "error": "Too many requests", "error_code": "remote_busy" }
+    });
     let req = request_of(frame);
     if exec::is_stream(&req) {
         let token = CancellationToken::new();
-        {
-            let mut open = streams.lock().unwrap_or_else(|e| e.into_inner());
-            if open.keys().filter(|(s, _)| *s == sid).count() >= STREAMS_PER_SESSION {
-                let _ = out.send(json!({ "t": "res", "sid": sid, "id": id, "status": 429, "body": busy() }));
-                return;
-            }
-            open.insert((sid.clone(), id.to_string()), token.clone());
+        let key = (sid.clone(), id.to_string());
+        if let Some(previous) = streams.0.get(&key) {
+            previous.cancel();
+        } else if streams.0.keys().filter(|(s, _)| *s == sid).count() >= STREAMS_PER_SESSION {
+            return Some(busy());
         }
-        let (server, out, streams) = (server.clone(), out.clone(), streams.clone());
+        streams.0.insert(key.clone(), token.clone());
+        let (server, out) = (server.clone(), out.clone());
         tokio::spawn(async move {
-            let chunk = |body: Value| out.send(json!({ "t": "chunk", "sid": sid, "id": id, "body": body })).is_ok();
-            let end = exec::stream(&server, req, user, &token, chunk).await;
-            streams.lock().unwrap_or_else(|e| e.into_inner()).remove(&(sid.clone(), id.to_string()));
-            // 거둔 스트림은 릴레이가 이미 잊었다: 끝 답을 보내지 않는다
-            if let Some(res) = end {
-                let _ = out.send(json!({ "t": "res", "sid": sid, "id": id, "status": res.status, "body": res.body }));
+            let chunk = |body: Value| async {
+                let mut frame = json!({ "t": "chunk", "sid": sid, "id": id });
+                frame["body"] = body;
+                out.send(Reply::Chunk(frame, token.clone())).await.is_ok()
+            };
+            // 라우터를 기다리거나 송신 큐가 꽉 찼을 때도 취소가 먼저다
+            tokio::select! {
+                biased;
+                _ = token.cancelled() => {}
+                _ = async {
+                    if let Some(res) = exec::stream(&server, req, user, chunk).await {
+                        let mut frame = json!({ "t": "res", "sid": sid, "id": id, "status": res.status });
+                        frame["body"] = res.body;
+                        let _ = out.send(Reply::End(frame, token.clone(), key)).await;
+                    }
+                } => {}
             }
         });
-        return;
+        return None;
     }
     let Ok(place) = queue.clone().try_acquire_owned() else {
-        let _ = out.send(json!({ "t": "res", "sid": sid, "id": id, "status": 429, "body": busy() }));
-        return;
+        return Some(busy());
     };
     let (server, out, slots) = (server.clone(), out.clone(), slots.clone());
     tokio::spawn(async move {
         let _place = place;
-        let Ok(_slot) = slots.acquire_owned().await else { return };
+        let Ok(_slot) = (tokio::select! {
+            biased;
+            _ = out.closed() => return,
+            slot = slots.acquire_owned() => slot,
+        }) else { return };
         let res = exec::run(&server, req, user).await;
-        let _ = out.send(json!({ "t": "res", "sid": sid, "id": id, "status": res.status, "body": res.body }));
+        let mut frame = json!({ "t": "res", "sid": sid, "id": id, "status": res.status });
+        frame["body"] = res.body;
+        let _ = out.send(Reply::Response(frame)).await;
     });
+    None
 }
 
 fn request_of(frame: &Value) -> exec::Request {
@@ -385,6 +480,14 @@ mod tests {
         }
         assert!(waited >= Duration::from_secs(30) && failures > 3, "{failures} tries over {waited:?}");
         assert_eq!(reconnect_wait(failures + 1, Duration::from_secs(31)), None);
+    }
+
+    #[test]
+    fn large_log_exports_get_the_web_clients_send_window() {
+        assert_eq!(send_timeout(1024), Duration::from_secs(15));
+        assert_eq!(send_timeout(EXPORT_MAX_BYTES / 2), Duration::from_secs(30));
+        assert_eq!(send_timeout(EXPORT_MAX_BYTES), Duration::from_secs(60));
+        assert_eq!(send_timeout(MAX_MESSAGE), Duration::from_secs(60));
     }
 
     #[test]
@@ -516,22 +619,18 @@ mod tests {
     async fn requests_beyond_the_queue_are_answered_busy() {
         let tmp = tempfile::tempdir().unwrap();
         let server = server(tmp.path()).await;
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
+        let (out_tx, _out_rx) = replies();
         let queue = Arc::new(Semaphore::new(0));
         let slots = Arc::new(Semaphore::new(IN_FLIGHT));
         let frame = json!({ "t": "req", "sid": "s1", "id": 7, "method": "GET", "path": "/health" });
-        dispatch(&server, &frame, "s1".into(), None, &out_tx, &queue, &slots, &Streams::default());
-        let res = tokio::time::timeout(Duration::from_secs(1), out_rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        let res = dispatch(&server, &frame, "s1".into(), None, &out_tx, &queue, &slots, &mut Streams::default()).unwrap();
         assert_eq!(res["id"], 7);
         assert_eq!(res["status"], 429);
         assert_eq!(res["body"]["error_code"], "remote_busy");
     }
 
-    async fn recv(rx: &mut mpsc::UnboundedReceiver<Value>, ms: u64) -> Option<Value> {
-        tokio::time::timeout(Duration::from_millis(ms), rx.recv()).await.ok().flatten()
+    async fn recv(rx: &mut mpsc::Receiver<Reply>, streams: &mut Streams, ms: u64) -> Option<Value> {
+        tokio::time::timeout(Duration::from_millis(ms), next_reply(rx, streams)).await.ok().flatten()
     }
 
     /// 콘솔 스트림은 답을 조각(chunk)으로 흘려보내고, 대기열·실행 자리를 붙잡지 않으며, 거두면(cancel) 멈춘다
@@ -540,25 +639,91 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let server = server(tmp.path()).await;
         server.daemon_log_buffer.push("INFO".into(), "t".into(), "hello stream".into());
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
+        let (out_tx, mut out_rx) = replies();
         // 대기열이 꽉 차 있어도 스트림은 연다
         let queue = Arc::new(Semaphore::new(0));
         let slots = Arc::new(Semaphore::new(0));
-        let streams = Streams::default();
+        let mut streams = Streams::default();
         let frame = json!({ "t": "req", "sid": "s1", "id": 4, "method": "GET", "path": "/api/daemon/console/stream" });
-        dispatch(&server, &frame, "s1".into(), None, &out_tx, &queue, &slots, &streams);
-        let first = recv(&mut out_rx, 2000).await.expect("first chunk");
+        assert!(dispatch(&server, &frame, "s1".into(), None, &out_tx, &queue, &slots, &mut streams).is_none());
+        let first = recv(&mut out_rx, &mut streams, 2000).await.expect("first chunk");
         assert_eq!((first["t"].as_str(), first["sid"].as_str(), first["id"].as_i64()), (Some("chunk"), Some("s1"), Some(4)));
         assert!(first["body"]["lines"].to_string().contains("hello stream"), "{first}");
 
         server.daemon_log_buffer.push("INFO".into(), "t".into(), "second".into());
-        let next = recv(&mut out_rx, 2000).await.expect("next chunk");
+        let next = recv(&mut out_rx, &mut streams, 2000).await.expect("next chunk");
         assert!(next["body"]["lines"].to_string().contains("second") && !next["body"]["lines"].to_string().contains("hello stream"));
 
-        cancel_streams(&streams, "s1", Some(&json!(4)));
+        cancel_streams(&mut streams, "s1", Some(&json!(4)));
         tokio::time::sleep(Duration::from_millis(50)).await;
         server.daemon_log_buffer.push("INFO".into(), "t".into(), "after cancel".into());
-        assert!(recv(&mut out_rx, 300).await.is_none(), "a cancelled stream sends nothing more");
+        assert!(recv(&mut out_rx, &mut streams, 300).await.is_none(), "a cancelled stream sends nothing more");
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_repeated_stream_id_stops_all_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let server = server(tmp.path()).await;
+        let (out_tx, mut out_rx) = replies();
+        let (queue, slots) = (Arc::new(Semaphore::new(QUEUED)), Arc::new(Semaphore::new(IN_FLIGHT)));
+        let mut streams = Streams::default();
+        let frame = json!({ "t": "req", "sid": "s1", "id": 4, "method": "GET", "path": "/api/daemon/console/stream" });
+        let open = |streams: &mut Streams| dispatch(&server, &frame, "s1".into(), None, &out_tx, &queue, &slots, streams);
+        assert!(open(&mut streams).is_none());
+        assert_eq!(recv(&mut out_rx, &mut streams, 2000).await.unwrap()["t"], "chunk");
+        server.daemon_log_buffer.push("INFO".into(), "t".into(), "queued before cancel".into());
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while out_rx.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("queued chunk");
+        assert!(open(&mut streams).is_none());
+        cancel_streams(&mut streams, "s1", Some(&json!(4)));
+        server.daemon_log_buffer.push("INFO".into(), "t".into(), "after duplicate cancel".into());
+        drop(out_tx);
+        let reply = tokio::time::timeout(Duration::from_secs(1), next_reply(&mut out_rx, &mut streams))
+            .await
+            .expect("both subscriptions must exit");
+        assert!(reply.is_none(), "a cancelled subscription still sent output");
+    }
+
+    #[tokio::test]
+    async fn a_disconnected_relay_releases_waiting_requests_without_a_slot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let server = server(tmp.path()).await;
+        let (out_tx, out_rx) = replies();
+        let queue = Arc::new(Semaphore::new(1));
+        let slots = Arc::new(Semaphore::new(0));
+        let frame = json!({ "id": 1, "method": "GET", "path": "/health" });
+        assert!(dispatch(&server, &frame, "s1".into(), None, &out_tx, &queue, &slots, &mut Streams::default()).is_none());
+        assert_eq!(queue.available_permits(), 0);
+        drop(out_rx);
+        let _released = tokio::time::timeout(Duration::from_secs(1), queue.acquire())
+            .await
+            .expect("a queued request must exit when the relay disconnects")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_slow_relay_limits_pending_responses_without_losing_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let server = server(tmp.path()).await;
+        let (out_tx, mut out_rx) = replies();
+        let (queue, slots) = (Arc::new(Semaphore::new(QUEUED)), Arc::new(Semaphore::new(IN_FLIGHT)));
+        let mut streams = Streams::default();
+        for id in 0..QUEUED {
+            let frame = json!({ "id": id, "method": "GET", "path": "/api/config/node-token" });
+            assert!(dispatch(&server, &frame, "s1".into(), None, &out_tx, &queue, &slots, &mut streams).is_none());
+        }
+        tokio::task::yield_now().await;
+        assert!(out_rx.len() <= IN_FLIGHT, "pending replies: {}", out_rx.len());
+        let mut answers = Vec::new();
+        for _ in 0..QUEUED {
+            let reply = recv(&mut out_rx, &mut streams, 1000).await.expect("each accepted request gets a reply");
+            answers.push(reply["id"].as_u64().unwrap() as usize);
+        }
+        answers.sort_unstable();
+        assert_eq!(answers, (0..QUEUED).collect::<Vec<_>>());
     }
 
     /// 세션이 닫히면 그 세션의 스트림도 멈춘다
@@ -566,16 +731,96 @@ mod tests {
     async fn closing_a_session_stops_its_streams() {
         let tmp = tempfile::tempdir().unwrap();
         let server = server(tmp.path()).await;
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
+        let (out_tx, mut out_rx) = replies();
         let (queue, slots) = (Arc::new(Semaphore::new(QUEUED)), Arc::new(Semaphore::new(IN_FLIGHT)));
-        let streams = Streams::default();
+        let mut streams = Streams::default();
         let frame = json!({ "t": "req", "sid": "s1", "id": 1, "method": "GET", "path": "/api/daemon/console/stream" });
-        dispatch(&server, &frame, "s1".into(), None, &out_tx, &queue, &slots, &streams);
+        assert!(dispatch(&server, &frame, "s1".into(), None, &out_tx, &queue, &slots, &mut streams).is_none());
         tokio::time::timeout(Duration::from_secs(2), out_rx.recv()).await.unwrap().unwrap();
-        cancel_streams(&streams, "s1", None);
+        cancel_streams(&mut streams, "s1", None);
         tokio::time::sleep(Duration::from_millis(50)).await;
         server.daemon_log_buffer.push("INFO".into(), "t".into(), "after close".into());
         assert!(tokio::time::timeout(Duration::from_millis(300), out_rx.recv()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn stopping_interrupts_an_unanswered_websocket_handshake() {
+        let tmp = tempfile::tempdir().unwrap();
+        let server = server(tmp.path()).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/node/ws", listener.local_addr().unwrap());
+        let cancel = CancellationToken::new();
+        let mut failures = 0;
+        let connect = connect_once(&server, &url, "test", &cancel, &mut failures);
+        tokio::pin!(connect);
+        let (_tcp, _) = tokio::select! {
+            accepted = listener.accept() => accepted.unwrap(),
+            result = &mut connect => panic!("unexpected handshake result: {result:?}"),
+        };
+        cancel.cancel();
+        let result = tokio::time::timeout(Duration::from_secs(1), connect).await.expect("stop must interrupt connect");
+        assert_eq!(result, Ok(Ended::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn an_open_session_stays_connected_until_the_relay_stops_answering_pings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let server = server(tmp.path()).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/node/ws", listener.local_addr().unwrap());
+        let cancel = CancellationToken::new();
+        let mut failures = 0;
+        let link = connect_once(&server, &url, "test", &cancel, &mut failures);
+        tokio::pin!(link);
+        let open = async {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut relay = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            assert_eq!(next_frame(&mut relay).await["t"], "hello");
+            relay
+                .send(Message::Text(json!({ "t": "open", "sid": "s1" }).to_string().into()))
+                .await
+                .unwrap();
+            relay
+        };
+        let mut relay = tokio::select! {
+            result = &mut link => panic!("unexpected disconnect: {result:?}"),
+            relay = tokio::time::timeout(Duration::from_secs(3), open) => relay.unwrap(),
+        };
+
+        for round in 1..=3 {
+            loop {
+                let frame = tokio::select! {
+                    result = &mut link => panic!("unexpected disconnect before ping {round}: {result:?}"),
+                    frame = tokio::time::timeout(Duration::from_secs(3), relay.next()) => frame.unwrap(),
+                };
+                match frame {
+                    Some(Ok(Message::Ping(_))) => break,
+                    Some(Ok(Message::Text(_))) => continue, // 다른 시험이 보낸 이벤트
+                    other => panic!("expected ping {round}, got {other:?}"),
+                }
+            }
+            if round == 2 {
+                // 절전·대형 로그 송신 중에는 루프가 여러 틱 동안 Pong을 읽지 못한다.
+                tokio::time::sleep(PING * 3).await;
+                assert!(
+                    tokio::time::timeout(PING / 3, &mut link).await.is_err(),
+                    "disconnect on resume"
+                );
+            }
+            relay.flush().await.unwrap();
+        }
+        // 단방향 끊김: 릴레이에서 Ping은 오지만 데몬이 보낸 Ping을 읽지 않아 Pong은 오지 않는다.
+        let ended = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                tokio::select! {
+                    result = &mut link => break result,
+                    () = tokio::time::sleep(PING / 3) => relay.send(Message::Ping(Default::default())).await.unwrap(),
+                }
+            }
+        })
+        .await
+        .expect("missing pong must trigger reconnect");
+        assert_eq!(ended, Ok(Ended::Dropped));
     }
 
     /// 다시 붙기를 기다리는 중에 멈추면 더 붙지 않는다

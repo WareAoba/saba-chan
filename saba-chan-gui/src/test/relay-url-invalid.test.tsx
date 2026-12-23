@@ -8,6 +8,7 @@ import { createApi } from '../api/createApi';
 import { PairingCard } from '../components/discord/ConnectionView';
 import { usePairing } from '../components/discord/usePairing';
 import { setDiscordI18n, useDiscordStore } from '../stores/useDiscordStore';
+import { required, toastCalls } from './assertions';
 
 const refused = { status: 400, data: { success: false, error: 'bad relay url', error_code: 'invalid_relay_url' } };
 
@@ -40,7 +41,7 @@ describe('릴레이 주소 거절 (R31)', () => {
             } as unknown as typeof window.api;
             useDiscordStore.setState({ discordCloudRelayUrl: 'http://example.com' });
             expect(await useDiscordStore.getState().saveConfig()).toBe(false);
-            expect(vi.mocked(window.showToast!).mock.calls.at(-1)![0]).toBe('discord.invalid_relay_url');
+            expect(required(toastCalls().at(-1))[0]).toBe('discord.invalid_relay_url');
         });
     });
 

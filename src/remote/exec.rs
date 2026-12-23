@@ -87,8 +87,13 @@ pub fn is_stream(req: &Request) -> bool {
 }
 
 /// 콘솔 스트림 한 건: 데몬 라우터의 SSE 답을 풀어 콘솔 답 하나마다 `chunk`를 부른다.
-/// 끝 답(`res`로 보낼 것)을 돌려준다. 거뒀거나(`stop`) 받는 쪽이 없어졌으면(`chunk`가 false) None
-pub async fn stream(server: &IPCServer, req: Request, user: Option<String>, stop: &tokio_util::sync::CancellationToken, mut chunk: impl FnMut(Value) -> bool) -> Option<Response> {
+/// 조각을 보낼 자리가 날 때까지 다음 답은 읽지 않는다. 받는 쪽이 없어졌으면 None
+pub async fn stream<Fut: Future<Output = bool> + Send>(
+    server: &IPCServer,
+    req: Request,
+    user: Option<String>,
+    mut chunk: impl FnMut(Value) -> Fut,
+) -> Option<Response> {
     use futures_util::StreamExt;
     if !is_stream(&req) {
         return Some(refusal(StatusCode::FORBIDDEN, "remote_not_allowed", "This can only be done on the PC", None));
@@ -107,24 +112,18 @@ pub async fn stream(server: &IPCServer, req: Request, user: Option<String>, stop
     let mut body = res.into_body().into_data_stream();
     let mut buf = String::new();
     loop {
-        let next = tokio::select! {
-            _ = stop.cancelled() => return None,
-            next = body.next() => next,
-        };
-        let Some(Ok(bytes)) = next else {
+        let Some(Ok(bytes)) = body.next().await else {
             return Some(Response { status: 200, body: Value::Null });
         };
         buf.push_str(&String::from_utf8_lossy(&bytes));
         while let Some(at) = buf.find("\n\n") {
             let block: String = buf.drain(..at + 2).collect();
-            match sse_block(&block) {
-                Some((Some("error"), data)) => return Some(Response { status: 404, body: data }),
-                Some((_, data)) => {
-                    if !chunk(data) {
-                        return None;
-                    }
-                }
-                None => {}
+            let Some((event, data)) = sse_block(&block) else { continue };
+            if event == Some("error") {
+                return Some(Response { status: 404, body: data });
+            }
+            if !chunk(data).await {
+                return None;
             }
         }
     }

@@ -26,6 +26,8 @@ PISTON_META = "https://piston-meta.mojang.com"
 @pytest.fixture
 def mirror(sandbox, fake_jar):
     m = Mirror(sandbox.root / "mirror")
+    # 설치가 30초를 넘기면 데몬이 스토어와 업데이트 목록을 함께 조회한다.
+    m.handler("https://saba-chan.online/v1/updates/latest", lambda _method, _path: (502, b"", "text/plain"))
     jar = fake_jar.read_bytes()
     sha1 = hashlib.sha1(jar).hexdigest()
     version_url = f"{PISTON_META}/v1/packages/e2e/{MC}.json"

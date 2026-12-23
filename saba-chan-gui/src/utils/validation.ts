@@ -155,7 +155,8 @@ function validateList(field: SettingField, items: string[]): ValidationResult {
     if (tooFew || tooMany) {
         return { valid: false, errorType: 'item_count', field: name, min: field.min_items, max: field.max_items };
     }
-    const bad = field.options?.length ? items.find((v) => !field.options!.includes(v)) : undefined;
+    const { options } = field;
+    const bad = options?.length ? items.find((v) => !options.includes(v)) : undefined;
     if (bad !== undefined) return { valid: false, errorType: 'invalid_option', field: name, value: bad };
     // 같은 항목 두 번은 데몬이 invalid_format으로 거절한다
     const twice = items.find((v, i) => items.indexOf(v) !== i);
@@ -189,11 +190,12 @@ function sameSettingValue(fieldType: string, a: unknown, b: unknown) {
 const STRING_TYPES = ['text', 'password', 'multiline'];
 
 export function hiddenFields(fields?: SettingField[] | null, values?: Record<string, unknown> | null, unset?: Set<string>) {
-    return (fields || [])
+    if (!fields) return [];
+    return fields
         .filter((f) => {
             const cond = f.visible_when;
             if (!cond) return false;
-            const target = fields!.find((t) => t.name === cond.field);
+            const target = fields.find((t) => t.name === cond.field);
             if (!target) return false;
             const raw = values?.[target.name];
             // 지운 글자 칸은 ''로 저장되므로 데몬도 ''로 비교한다. 다른 칸의 ''는 보내지 않으니 값이 없는 것

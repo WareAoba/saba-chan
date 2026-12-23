@@ -23,7 +23,7 @@
 //! 쓰고, stdin을 로컬 포트로 받고, 종료 코드를 `exit.json`에 남긴다.
 //! 파일 형식은 `saba_runner`(lib.rs)에 있다.
 
-use saba_runner::{decode_line, exit_file, Lines, format_line, matching_files, now, runner_file, session_log_piece, write_json, ExitInfo, RunnerInfo, Stream, RUNNER_FORMAT, SESSION_LOG_MAX_BYTES, SESSION_LOG_PIECES, TOKEN_ENV};
+use saba_runner::{decode_line, exit_file, Lines, format_line, now, runner_file, session_log_piece, write_json, ExitInfo, RunnerInfo, Stream, RUNNER_FORMAT, SESSION_LOG_MAX_BYTES, SESSION_LOG_PIECES, TOKEN_ENV};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -32,6 +32,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod follow;
 #[cfg(windows)]
 mod job;
 mod screen;
@@ -477,102 +478,6 @@ fn serve_stdin(conn: TcpStream, token: &str, stdin: &Stdin, enter: &str, interru
     }
 }
 
-/// 로그 파일들을 따라 읽는다. 시작 때 있던 파일은 끝에서부터, 새로 생긴 파일은 처음부터.
-/// 파일이 줄어들거나 이미 읽은 끝부분이 바뀌면(새로 쓰기 시작) 처음부터 다시.
-fn follow_files(patterns: Vec<PathBuf>, log: Log) {
-    std::thread::spawn(move || {
-        let mut followed: std::collections::HashMap<PathBuf, Followed> = patterns
-            .iter()
-            .flat_map(|p| matching_files(p))
-            .map(|f| {
-                let at = Followed::at_end(&f);
-                (f, at)
-            })
-            .collect();
-        loop {
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            let files: Vec<PathBuf> = patterns.iter().flat_map(|p| matching_files(p)).collect();
-            // 회전으로 사라진 파일은 잊는다 (날짜 붙은 로그가 쌓여도 맵이 늘지 않게)
-            followed.retain(|f, _| files.contains(f));
-            for file in files {
-                for line in read_new(&file, followed.entry(file.clone()).or_default()) {
-                    write_log(&log, Stream::Stdout, &line);
-                }
-            }
-        }
-    });
-}
-
-/// 이미 읽은 끝부분을 이만큼 기억해 파일을 새로 썼는지 본다
-const MARK: usize = 64;
-
-/// 따라 읽는 파일 하나의 상태
-#[derive(Default)]
-struct Followed {
-    /// 다음에 읽을 자리
-    pos: u64,
-    /// `pos` 바로 앞의 바이트들(최대 `MARK`)
-    mark: Vec<u8>,
-    /// 끝나지 않은 줄
-    lines: Lines,
-}
-
-impl Followed {
-    /// 시작 때 있던 파일: 끝에서부터 읽는다
-    fn at_end(file: &std::path::Path) -> Self {
-        let pos = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
-        let mark = File::open(file).ok().and_then(|mut f| read_at(&mut f, pos.saturating_sub(MARK as u64), pos)).unwrap_or_default();
-        Self { pos, mark, lines: Lines::default() }
-    }
-}
-
-/// `from`..`to` 자리의 바이트들
-fn read_at(f: &mut File, from: u64, to: u64) -> Option<Vec<u8>> {
-    use std::io::Seek;
-    f.seek(std::io::SeekFrom::Start(from)).ok()?;
-    let mut bytes = vec![0u8; (to - from) as usize];
-    f.read_exact(&mut bytes).ok()?;
-    Some(bytes)
-}
-
-/// 파일에서 `pos` 뒤에 새로 쓰인 줄들. 줄은 `Lines`로 자른다(끝나지 않는 줄은 `MAX_LINE`에서 끊는다).
-/// 파일이 줄어들었거나 `pos` 앞의 바이트가 기억과 다르면(새로 쓰기 시작) 처음부터 읽고, 끝나지 않았던 앞 조각은 버린다.
-/// 끝나지 않은 조각(`MAX_LINE` 미만)이 기억한 끝부분보다 길면 조각 전체를 견준다: 끝 64바이트만 같은 새 내용에 옛 조각을 붙이지 않는다
-fn read_new(file: &std::path::Path, at: &mut Followed) -> Vec<String> {
-    let len = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
-    let Ok(mut f) = File::open(file) else { return Vec::new() };
-    let seen: &[u8] = if at.lines.pending().len() > at.mark.len() { at.lines.pending() } else { &at.mark };
-    let seen_from = at.pos - seen.len() as u64;
-    if len < at.pos || read_at(&mut f, seen_from, at.pos).is_none_or(|bytes| bytes != seen) {
-        *at = Followed::default();
-    }
-    if len == at.pos {
-        return Vec::new();
-    }
-    use std::io::Seek;
-    if f.seek(std::io::SeekFrom::Start(at.pos)).is_err() {
-        return Vec::new();
-    }
-    // 조각씩 읽어 그때마다 줄로 내보낸다: 한 번에 많이 쓰인 로그도 남은 조각이 `MAX_LINE`+조각 크기를 넘지 않는다
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut out = Vec::new();
-    loop {
-        let n = match f.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
-        };
-        at.pos += n as u64;
-        at.mark.extend_from_slice(&buf[n.saturating_sub(MARK)..n]);
-        at.mark.drain(..at.mark.len().saturating_sub(MARK));
-        at.lines.push(&buf[..n]);
-        while let Some(line) = at.lines.next_line() {
-            out.push(at.lines.decode(&line));
-        }
-    }
-    at.lines.shrink();
-    out
-}
-
 /// 띄운 서버
 struct Started {
     pid: u32,
@@ -706,6 +611,10 @@ fn run(args: Args) -> Result<i32, String> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
 
+    let follower = (!args.tails.is_empty()).then(|| {
+        let base = args.cwd.as_deref().unwrap_or_else(|| std::path::Path::new("."));
+        follow::follow_files(args.tails.iter().map(|t| base.join(t)).collect(), log.clone())
+    });
     let started = match start(&args) {
         Ok(c) => c,
         Err(e) => {
@@ -750,10 +659,6 @@ fn run(args: Args) -> Result<i32, String> {
     // 의사 콘솔의 커서 위치 요청에는 runner가 답한다 (파이프에는 그런 요청이 없다)
     let reply = (args.console == Console::Pty).then(|| stdin.clone());
     let readers: Vec<_> = outputs.into_iter().map(|(r, stream)| pump(r, log.clone(), stream, args.console, reply.clone(), args.line_start.clone(), args.progress.clone())).collect();
-    if !args.tails.is_empty() {
-        let base = args.cwd.clone().unwrap_or_else(|| PathBuf::from("."));
-        follow_files(args.tails.iter().map(|t| base.join(t)).collect(), log.clone());
-    }
     std::thread::spawn(move || {
         for conn in listener.incoming().map_while(Result::ok) {
             let (stdin, token, interrupt) = (stdin.clone(), token.clone(), interrupt.clone());
@@ -798,9 +703,13 @@ fn run(args: Args) -> Result<i32, String> {
     #[cfg(not(windows))]
     let _ = (started_at, follows_leftovers);
     // 남은 출력을 마저 옮긴다. 손자 프로세스가 파이프를 쥐고 있으면 오래 기다리지 않는다.
+    let tail = follower.map(|(stop, reader)| {
+        drop(stop);
+        reader
+    });
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        for reader in readers {
+        for reader in readers.into_iter().chain(tail) {
             let _ = reader.join();
         }
         let _ = done_tx.send(());
@@ -1131,72 +1040,6 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let contents: Vec<&str> = text.lines().map(|l| l.splitn(3, "] ").nth(2).unwrap_or_default()).collect();
         assert_eq!(contents, ["Saving 1%", "Saving 3%"]);
-    }
-
-    // 외부 감사: 따라 읽는 로그 파일의 끝나지 않은 줄이 끝없이 쌓였고, 파일을 새로 쓰기 시작해도 옛 조각이 새 줄 앞에 붙었다
-    #[test]
-    fn a_followed_file_cuts_endless_lines_and_forgets_them_when_it_starts_over() {
-        let path = std::env::temp_dir().join(format!("saba-runner-follow-{}.log", std::process::id()));
-        std::fs::write(&path, "x".repeat(saba_runner::MAX_LINE * 3)).unwrap();
-        let mut at = super::Followed::default();
-        let read = super::read_new(&path, &mut at);
-        assert_eq!(read.len(), 3, "cut at MAX_LINE");
-        assert!(read.iter().all(|l| l.len() <= saba_runner::MAX_LINE));
-        std::fs::write(&path, "y".repeat(100)).unwrap();
-        let _ = super::read_new(&path, &mut at);
-        // 짧아졌다: 처음부터, 앞의 조각 없이
-        std::fs::write(&path, "new\n").unwrap();
-        let read = super::read_new(&path, &mut at);
-        let _ = std::fs::remove_file(&path);
-        assert_eq!(read, vec!["new".to_string()]);
-    }
-
-    // 외부 감사: 끝나지 않은 줄을 읽은 뒤 파일을 같거나 더 긴 내용으로 새로 쓰면 옛 조각과 옛 자리에서 이어 읽었다
-    #[test]
-    fn a_followed_file_rewritten_to_the_same_or_a_longer_length_starts_over() {
-        let path = std::env::temp_dir().join(format!("saba-runner-rewrite-{}.log", std::process::id()));
-        let mut at = super::Followed::default();
-        std::fs::write(&path, "old").unwrap();
-        assert!(super::read_new(&path, &mut at).is_empty());
-        std::fs::write(&path, "NEW-LINE\n").unwrap();
-        let longer = super::read_new(&path, &mut at);
-        std::fs::write(&path, "abcdefgh\n").unwrap();
-        let same = super::read_new(&path, &mut at);
-        std::fs::write(&path, "abcdefgh\nmore\n").unwrap();
-        let appended = super::read_new(&path, &mut at);
-        let _ = std::fs::remove_file(&path);
-        assert_eq!(longer, vec!["NEW-LINE".to_string()]);
-        assert_eq!(same, vec!["abcdefgh".to_string()]);
-        assert_eq!(appended, vec!["more".to_string()]);
-    }
-
-    // 외부 감사: 끝나지 않은 조각이 기억한 끝부분(64바이트)보다 길면, 끝만 같은 새 내용으로 새로 써도 옛 조각을 붙였다
-    #[test]
-    fn a_rewrite_that_only_shares_the_remembered_tail_starts_over() {
-        let path = std::env::temp_dir().join(format!("saba-runner-tail-{}.log", std::process::id()));
-        let mut at = super::Followed::default();
-        std::fs::write(&path, format!("old{}", "x".repeat(64))).unwrap();
-        assert!(super::read_new(&path, &mut at).is_empty());
-        std::fs::write(&path, format!("NEW{}\n", "x".repeat(64))).unwrap();
-        let read = super::read_new(&path, &mut at);
-        let _ = std::fs::remove_file(&path);
-        assert_eq!(read, vec![format!("NEW{}", "x".repeat(64))]);
-    }
-
-    /// 한 번 읽은 양 안에서 긴 줄이 끝나도 `MAX_LINE`에서 끊고, 많이 쌓인 파일도 조각씩 읽어 남은 조각이 상한을 넘지 않는다
-    #[test]
-    fn a_long_line_that_ends_within_one_read_is_still_cut() {
-        let path = std::env::temp_dir().join(format!("saba-runner-long-{}.log", std::process::id()));
-        let mut text = "x".repeat(saba_runner::MAX_LINE * 4);
-        text.push_str("\nnext\n");
-        std::fs::write(&path, &text).unwrap();
-        let mut at = super::Followed::default();
-        let read = super::read_new(&path, &mut at);
-        let _ = std::fs::remove_file(&path);
-        assert!(read.iter().all(|l| l.len() <= saba_runner::MAX_LINE), "{:?}", read.iter().map(String::len).collect::<Vec<_>>());
-        assert_eq!(read.iter().map(String::len).sum::<usize>(), saba_runner::MAX_LINE * 4 + 4);
-        assert_eq!(read.last().map(String::as_str), Some("next"));
-        assert!(at.lines.pending().is_empty());
     }
 
     // 몇 주씩 켜 둔 서버의 세션 로그가 끝없이 자랐다: 상한에서 앞 조각으로 넘기고 오래된 조각은 지운다

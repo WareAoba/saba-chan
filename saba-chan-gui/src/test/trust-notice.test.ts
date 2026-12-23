@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExtensionProvider, useExtensions } from '../contexts/ExtensionContext';
 import i18n from '../i18n';
 import { blockedText, showTrustWarnings } from '../utils/trustNotice';
+import { toastCalls } from './assertions';
 
 const t = i18n.getFixedT('en', 'gui');
 
@@ -30,9 +31,9 @@ describe('신뢰 경고 알림', () => {
             t,
         );
         expect(window.showToast).toHaveBeenCalledTimes(2);
-        expect(vi.mocked(window.showToast!).mock.calls[0][0]).toMatch(/Files of module \(minecraft\) changed after install/);
-        expect(vi.mocked(window.showToast!).mock.calls[0][1]).toBe('warning');
-        expect(vi.mocked(window.showToast!).mock.calls[1][0]).toMatch(/\(palworld\) not from the official catalog/);
+        expect(toastCalls()[0][0]).toMatch(/Files of module \(minecraft\) changed after install/);
+        expect(toastCalls()[0][1]).toBe('warning');
+        expect(toastCalls()[1][0]).toMatch(/\(palworld\) not from the official catalog/);
     });
 
     it('익스텐션을 켜면 경고를 띄우되 켜기는 그대로 성공한다', async () => {
@@ -50,7 +51,7 @@ describe('신뢰 경고 알림', () => {
             ok = await result.current.toggleExtension('music', true);
         });
         expect(ok).toBe(true);
-        const warned = vi.mocked(window.showToast!).mock.calls.filter((c) => c[1] === 'warning');
+        const warned = toastCalls().filter((c) => c[1] === 'warning');
         expect(warned).toHaveLength(1);
         expect(warned[0][0]).toMatch(/extension \(music\) not from the official catalog/);
     });

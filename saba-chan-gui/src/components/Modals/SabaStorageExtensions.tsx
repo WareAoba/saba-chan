@@ -8,11 +8,10 @@ import { ExtensionConfigForm } from '../ExtensionConfigForm';
 import { Icon } from '../Icon';
 import { ExtensionAuditNotice } from '../servers/ModuleAuditNotice';
 import { AddonIcon } from '../ui/AddonIcon';
-import { useContextMenu } from '../ui/ContextMenu';
 import { Disclosure } from '../ui/Disclosure';
 import { SabaSpinner, SabaToggle } from '../ui/SabaUI';
 import { TrustBadge } from '../ui/TrustBadge';
-import { type AddonCard, useAddonVersions } from './AddonVersions';
+import { type AddonCard, AddonMenuCard, useAddonVersions } from './AddonVersions';
 import { QuestionModal } from './Modals';
 
 // 익스텐션 탭
@@ -20,7 +19,6 @@ type Described = Parameters<typeof localizedDescription>[0];
 
 export function ExtensionsTab() {
     const { t, i18n } = useTranslation('gui');
-    const openMenu = useContextMenu();
     // 이 탭은 설정을 열 때 미리 띄워 두므로, 익스텐션 상태가 덜 채워져 있어도 빈 값으로 그린다
     const {
         extensions = [],
@@ -47,7 +45,7 @@ export function ExtensionsTab() {
         if (firstLanguage.current === i18n.language) return;
         firstLanguage.current = i18n.language;
         refreshExtensions?.();
-    }, [i18n.language]);
+    }, [i18n.language, refreshExtensions]);
 
     // 익스텐션 디렉토리 재스캔 + 목록 갱신
     const handleRescan = useCallback(async () => {
@@ -146,34 +144,30 @@ export function ExtensionsTab() {
                         const card = extCard(ext);
                         const progress = versions.progress(card);
                         return (
-                            <div
-                                className="ss-card"
+                            <AddonMenuCard
                                 key={ext.id}
-                                onContextMenu={(e) =>
-                                    openMenu(e, [
-                                        {
-                                            id: 'toggle',
-                                            label: ext.enabled ? t('context_menu.disable') : t('context_menu.enable'),
-                                            icon: 'power',
-                                            disabled: isBusy || togglingIds.has(ext.id),
-                                            onSelect: () => handleToggle(ext.id, !ext.enabled),
-                                        },
-                                        ...versions.menuItems(card, isBusy),
-                                        'separator',
-                                        {
-                                            id: 'remove',
-                                            label: t('saba_storage.remove', '제거'),
-                                            icon: 'trash',
-                                            danger: true,
-                                            disabled: isBusy,
-                                            onSelect: () => setConfirmRemoveId(ext.id),
-                                        },
-                                    ])
-                                }
+                                name={card.name}
+                                icon={<AddonIcon extId={ext.id} hasIcon={ext.has_icon} version={ext.version} fallback="extension" />}
+                                items={() => [
+                                    {
+                                        id: 'toggle',
+                                        label: ext.enabled ? t('context_menu.disable') : t('context_menu.enable'),
+                                        icon: 'power',
+                                        disabled: isBusy || togglingIds.has(ext.id),
+                                        onSelect: () => handleToggle(ext.id, !ext.enabled),
+                                    },
+                                    ...versions.menuItems(card, isBusy),
+                                    'separator',
+                                    {
+                                        id: 'remove',
+                                        label: t('saba_storage.remove', '제거'),
+                                        icon: 'trash',
+                                        danger: true,
+                                        disabled: isBusy,
+                                        onSelect: () => setConfirmRemoveId(ext.id),
+                                    },
+                                ]}
                             >
-                                <div className="ss-card-icon">
-                                    <AddonIcon extId={ext.id} hasIcon={ext.has_icon} version={ext.version} fallback="extension" />
-                                </div>
                                 <div className="ss-card-body">
                                     <span className="ss-card-name">
                                         {ext.name}
@@ -199,6 +193,7 @@ export function ExtensionsTab() {
                                         aria-label={ext.name || ext.id}
                                     />
                                     <button
+                                        type="button"
                                         className="ss-icon-btn danger"
                                         disabled={isBusy}
                                         onClick={() => setConfirmRemoveId(ext.id)}
@@ -208,7 +203,7 @@ export function ExtensionsTab() {
                                         {isRemoving ? <SabaSpinner size="xs" /> : <Icon name="trash" size="sm" />}
                                     </button>
                                 </div>
-                            </div>
+                            </AddonMenuCard>
                         );
                     })}
                 </div>

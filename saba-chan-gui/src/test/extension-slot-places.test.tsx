@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SlotEntry } from '../contexts/ExtensionContext';
 import type { ExtensionHost } from '../extensions/host';
+import { required } from './assertions';
 
 let slots: Record<string, SlotEntry[]> = {};
 let extensions: Record<string, unknown>[] = [];
@@ -79,15 +80,17 @@ describe('설정 탭 (Settings.tab)', () => {
     });
 
     it('컴포넌트는 같은 설정을 getConfig·setConfig로 읽고 쓴다', async () => {
-        let api: { getConfig: () => Promise<unknown>; setConfig: (c: object) => Promise<unknown> } | null = null;
-        const Comp = (p: typeof api) => {
-            api = p;
+        type ConfigApi = { getConfig: () => Promise<unknown>; setConfig: (c: object) => Promise<unknown> };
+        const captured: { api?: ConfigApi } = {};
+        const Comp = (p: ConfigApi) => {
+            captured.api = p;
             return null;
         };
         extensions = [{ id: 'cfg', name: 'Cfg', config_fields: {} }];
         render(<ExtensionSettingsPanel entry={entry('cfg', Comp as never)} />);
-        await api!.getConfig();
-        await api!.setConfig({ volume: 3 });
+        const api = required(captured.api);
+        await api.getConfig();
+        await api.setConfig({ volume: 3 });
         expect(window.api.extensionConfigGet).toHaveBeenCalledWith('cfg');
         expect(window.api.extensionConfigSet).toHaveBeenCalledWith('cfg', { volume: 3 });
     });
@@ -137,31 +140,31 @@ describe('트레이 칸 (TrayPopup.section)', () => {
     });
 
     it('서버 목록을 받고, 이 PC 데몬이면 host.run으로 정지할 수 있다', async () => {
-        let host: ExtensionHost | null = null;
+        const captured: { host?: ExtensionHost } = {};
         const Section = (p: { host: ExtensionHost; servers: { name: string }[] }) => {
-            host = p.host;
+            captured.host = p.host;
             return <span>{`servers: ${p.servers.map((s) => s.name).join(',')}`}</span>;
         };
         slots = { 'TrayPopup.section': [entry('mini', Section)] };
         render(<TrayPopup />);
         await flush();
         expect(screen.getByText('servers: A')).toBeTruthy();
-        expect(await host!.run('a', 'stop')).toBe(true);
+        expect(await act(async () => required(captured.host).run('a', 'stop'))).toBe(true);
         expect(window.api.instanceStop).toHaveBeenCalledWith('a');
     });
 
     it('원격 데몬 서버의 정지는 익스텐션이 하지 못한다 (이 창에서 두 번 눌러 확정하는 규칙)', async () => {
         window.api.daemonTarget = vi.fn().mockResolvedValue({ target: 'host-b' });
         window.api.remoteDaemons = vi.fn().mockResolvedValue({ daemons: [{ hostId: 'host-b', name: 'B' }] });
-        let host: ExtensionHost | null = null;
+        const captured: { host?: ExtensionHost } = {};
         const Section = (p: { host: ExtensionHost }) => {
-            host = p.host;
+            captured.host = p.host;
             return null;
         };
         slots = { 'TrayPopup.section': [entry('mini', Section)] };
         render(<TrayPopup />);
         await flush();
-        expect(await host!.run('a', 'stop')).toBe(false);
+        expect(await required(captured.host).run('a', 'stop')).toBe(false);
         expect(window.api.instanceStop).not.toHaveBeenCalled();
     });
 
@@ -169,16 +172,15 @@ describe('트레이 칸 (TrayPopup.section)', () => {
         window.api.daemonTarget = vi.fn().mockResolvedValue({ target: 'host-b' });
         window.api.remoteDaemons = vi.fn().mockResolvedValue({ daemons: [{ hostId: 'host-b', name: 'B' }] });
         window.api.serverList = vi.fn(() => new Promise<never>(() => {}));
-        let host: ExtensionHost | null = null;
+        const captured: { host?: ExtensionHost } = {};
         const Section = (p: { host: ExtensionHost }) => {
-            host = p.host;
+            captured.host = p.host;
             return null;
         };
         slots = { 'TrayPopup.section': [entry('mini', Section)] };
         render(<TrayPopup />);
         await flush();
-        expect(host).not.toBeNull();
-        expect(await host!.run('a', 'stop')).toBe(false);
+        expect(await required(captured.host).run('a', 'stop')).toBe(false);
         expect(window.api.instanceStop).not.toHaveBeenCalled();
     });
 });

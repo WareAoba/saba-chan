@@ -24,6 +24,23 @@ export const EVENT_CHANNELS = [
     'daemon:stream',
 ] as const;
 
+/**
+ * 서버 목록을 다시 읽어야 하는 이벤트 (목록 자체는 이벤트로 오지 않는다). `servers.changed`는 접속자 수·응답 없음처럼
+ * 데몬이 뒤에서 바꾼 목록 칸, `instance.update_checked`는 데몬의 게임 서버 업데이트 확인 결과
+ */
+export const SERVER_CHANGING = [
+    'action.run',
+    'instance.exit',
+    'instance.started',
+    'instance.stopped',
+    'instance.ready',
+    'instance.player',
+    'instance.updated',
+    'instance.update_checked',
+    'servers.changed',
+    'resync',
+];
+
 export type EventHub = ReturnType<typeof createEventHub>;
 
 /** `live`: 이벤트 스트림을 받는 창인가. 받지 않는 창(콘솔 팝아웃)은 false로 만든다 */

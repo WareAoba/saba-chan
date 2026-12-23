@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../Icon';
 import { SabaToggle } from '../ui/SabaUI';
@@ -15,6 +15,7 @@ interface OverlayState {
  */
 export function DesktopOverlaySetting() {
     const { t } = useTranslation('gui');
+    const toggleId = useId();
     const [state, setState] = useState<OverlayState | null>(null);
     const [busy, setBusy] = useState(false);
 
@@ -47,17 +48,20 @@ export function DesktopOverlaySetting() {
 
     return (
         <div className="setting-item">
-            <label className="setting-label">
+            <label className="setting-label" htmlFor={toggleId}>
                 <span className="setting-title">
                     <Icon name="monitor" size="sm" /> {t('desktop_overlay.setting_label')}
                 </span>
-                <span className="setting-description">
+                <span className="setting-description" id={`${toggleId}-description`}>
                     {state.supported
                         ? t('desktop_overlay.setting_description')
                         : t('desktop_overlay.setting_unsupported')}
                 </span>
             </label>
             <SabaToggle
+                id={toggleId}
+                aria-label={t('desktop_overlay.setting_label')}
+                aria-describedby={`${toggleId}-description`}
                 checked={state.enabled && state.supported}
                 disabled={busy || !state.supported}
                 onChange={change}

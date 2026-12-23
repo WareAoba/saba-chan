@@ -194,6 +194,11 @@
     margin-bottom: var(--sp-3);
 }
 
+:where(.setting-item) > fieldset {
+    min-width: 0;
+    border: 0;
+}
+
 .setting-label {
     display: flex;
     flex-direction: column;
@@ -674,6 +679,10 @@
     box-shadow: 0 1px 4px var(--shadow-xs);
 }
 
+.notice-card.notice-clickable {
+    position: relative;
+}
+
 .notice-card.notice-clickable:hover {
     border-color: var(--brand-primary);
     background: var(--bg-2);
@@ -734,7 +743,24 @@
     min-width: 0;
 }
 
+.notice-card-action {
+    display: block;
+    height: auto;
+    padding: 0;
+    font: inherit;
+    text-align: inherit;
+    white-space: normal;
+}
+
+/* 지우기 단추를 제외한 카드 전체가 알림을 여는 영역이다. */
+.notice-card-action::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+}
+
 .notice-card-message {
+    display: block;
     font-size: calc(13px * var(--font-scale));
     font-weight: 500;
     color: var(--text-1);
@@ -744,6 +770,7 @@
 }
 
 .notice-card-detail {
+    display: block;
     font-size: calc(12px * var(--font-scale));
     color: var(--text-2);
     margin: var(--sp-0-5) 0 0;
@@ -759,6 +786,7 @@
 }
 
 .notice-card-dismiss {
+    position: relative;
     flex-shrink: 0;
     background: none;
     border: none;
@@ -776,7 +804,8 @@
     min-height: unset;
 }
 
-.notice-card:hover .notice-card-dismiss {
+.notice-card:hover .notice-card-dismiss,
+.notice-card-dismiss:focus-visible {
     opacity: 1;
 }
 
@@ -862,9 +891,23 @@
     color: var(--text-1);
 }
 
+button.gui-test-title {
+    width: 100%;
+    height: auto;
+    padding: 0;
+    line-height: inherit;
+    justify-content: flex-start;
+}
+
 .gui-test-chevron {
     margin-left: auto;
     transition: transform 0.25s ease;
+}
+
+.gui-test-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: var(--sp-2);
 }
 
 .gui-test-section .gui-test-grid {
@@ -882,12 +925,6 @@
     max-height: 500px;
     opacity: 1;
     margin-top: var(--sp-3);
-}
-
-.gui-test-grid {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: var(--sp-2);
 }
 
 .gui-test-btn {
@@ -1057,6 +1094,16 @@
 
 /* 클릭 가능한 설정 항목                             */
 
+button.setting-item-clickable,
+button.setting-item-danger {
+    width: 100%;
+    height: auto;
+    font: inherit;
+    text-align: start;
+    white-space: normal;
+    gap: 0;
+}
+
 .setting-item-clickable {
     cursor: pointer;
     transition:
@@ -1112,6 +1159,11 @@
     gap: var(--sp-2);
     font-size: var(--fs-sm);
     color: var(--text-1);
+}
+
+label.update-panel-setting-label {
+    flex: 1;
+    cursor: pointer;
 }
 
 /* 업데이트 채널 드롭다운: 가장 긴 설명 라벨(베타)이 잘리지 않게 */
@@ -1184,8 +1236,13 @@
     background: transparent;
 }
 
-.ss-cards .ss-card + .ss-card {
-    border-top: 1px solid var(--line);
+.ss-cards fieldset.ss-card {
+    min-width: 0;
+    border: 0;
+}
+
+.ss-cards button.ss-card-icon {
+    padding: 0;
 }
 
 /* 펼친 익스텐션 설정이 있으면 아이콘·버튼은 위에 붙인다 */
@@ -1250,6 +1307,10 @@
     border: 1px solid var(--line);
     border-radius: var(--r-md);
     background: var(--bg-1);
+}
+
+.ss-cards .ss-card + .ss-card {
+    border-top: 1px solid var(--line);
 }
 
 .ss-maker-desc {
@@ -1528,9 +1589,6 @@
     padding: var(--sp-3);
     margin: 0;
 }
-.ss-section .ss-empty {
-    padding: var(--sp-3) var(--sp-4);
-}
 
 /* 컴포넌트 탭 머리 카드: 새 버전과 업데이트 버튼 하나 */
 .ss-hero {
@@ -1675,11 +1733,13 @@
     text-align: left;
     cursor: pointer;
 }
-.radio-card[aria-checked='true'] {
+.radio-card[aria-checked='true'],
+.mg-mode:has(input:checked) {
     border-color: var(--accent);
     box-shadow: 0 0 0 1px var(--accent);
 }
-.radio-card:disabled {
+.radio-card:disabled,
+.mg-mode:has(input:disabled) {
     cursor: default;
 }
 .radio-card-title {
@@ -1716,6 +1776,9 @@
     color: var(--text-3);
     padding: var(--sp-2) 0;
     margin: 0;
+}
+.ss-section .ss-empty {
+    padding: var(--sp-3) var(--sp-4);
 }
 
 /* 사바 스토리지 내부 탭 */
@@ -1801,7 +1864,7 @@
 }
 
 .setting-title-danger {
-    color: var(--stop) !important;
+    color: var(--stop);
 }
 
 /* Theme Customization — Accent Presets, Color Picker, Sliders */
@@ -1860,7 +1923,7 @@
         #89b4fa,
         #cba6f7,
         #f38ba8
-    ) !important;
+    );
     cursor: pointer;
     position: relative;
     overflow: hidden;
@@ -2090,10 +2153,6 @@
     border-color: var(--accent);
     box-shadow: inset 0 0 0 1px var(--accent);
 }
-.remote-pc-card.off .remote-pc-os,
-.remote-pc-card.off .remote-pc-kv {
-    opacity: 0.7;
-}
 .remote-pc-top {
     display: flex;
     align-items: center;
@@ -2177,11 +2236,6 @@
 .remote-pc-meta .remote-pc-sub {
     min-width: 0;
 }
-.remote-pc-card .remote-pc-kv {
-    gap: var(--sp-1-5) var(--sp-3);
-    padding-top: var(--sp-3);
-    border-top: 1px solid var(--line);
-}
 /* 별: 채운 별이 메인 데몬, 빈 별을 누르면 그 PC가 메인이 된다 */
 .remote-pc-star {
     flex-shrink: 0;
@@ -2217,6 +2271,15 @@
     gap: var(--sp-1) var(--sp-3);
     font-size: var(--fs-sm);
     line-height: 1.5;
+}
+.remote-pc-card .remote-pc-kv {
+    gap: var(--sp-1-5) var(--sp-3);
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line);
+}
+.remote-pc-card.off .remote-pc-os,
+.remote-pc-card.off .remote-pc-kv {
+    opacity: 0.7;
 }
 .remote-pc-kv dt {
     color: var(--text-2);
@@ -2334,6 +2397,7 @@
     user-select: text;
 }
 .remote-install-prompt {
+    min-width: 0;
     padding: var(--sp-3);
     border-radius: var(--r-md);
     border: 1px solid var(--accent);
@@ -2480,6 +2544,12 @@
     padding: var(--sp-2-5) var(--sp-3);
     color: var(--text-2);
     font-size: var(--fs-xs);
+    font-weight: var(--btn-font-weight);
+    justify-content: center;
+}
+.mg-mode:has(input:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
 }
 .mg-mode-title {
     gap: var(--sp-1-5);

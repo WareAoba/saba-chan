@@ -75,15 +75,19 @@ use addons::{
     replace_addons_once, replace_addons_until_done, split_by_busy,
 };
 #[cfg(test)]
-use apply::{ApplyRequest, DownloadRequest, body_or_default, core_apply, install_checked, restore_pending};
+use apply::{ApplyRequest, DownloadRequest, body_or_default, core_apply, restore_pending};
+#[cfg(all(test, unix))]
+use apply::install_checked;
 #[cfg(test)]
 use config::{adopt_config, apply_config_patch, load_updater_config_from, save_updater_config_to};
 #[cfg(test)]
 use handoff::{
-    LaunchUpdaterRequest, addons_needing_core, close_guis, gui_must_restart, installer_applies, last_result_at,
+    LaunchUpdaterRequest, addons_needing_core, gui_must_restart, installer_applies, last_result_at,
     last_result_body, only_resident_guis, record_daemon_apply, relaunch_target, restart_plan, roll_back_with,
-    rollback_body, running_guis, spawn_and_confirm, updater_args, updater_binary_near, versions_body,
+    rollback_body, updater_args, updater_binary_near, versions_body,
 };
+#[cfg(all(test, unix))]
+use handoff::{close_guis, running_guis, spawn_and_confirm};
 #[cfg(test)]
 use repair::repair_result;
 
@@ -105,6 +109,8 @@ pub struct UpdateState {
     pub clients: Option<crate::ipc::ClientRegistry>,
     /// 업데이터를 이미 띄웠는가. 다시 띄우면 표를 새로 끊어 먼저 띄운 업데이터가 적용하지 못한다
     updater_launched: Arc<std::sync::atomic::AtomicBool>,
+    /// 백업마다 읽기 잠금 하나를 쥔다. 데몬 종료와 업데이터 실행은 자동 저장 재개까지 기다린다.
+    pub(crate) backups: Arc<RwLock<()>>,
     /// 데몬이 모듈 업데이트를 바로 적용했다: 기동 때 띄운 작업이 그 모듈이 쓰는 익스텐션을 맞춘다 (`prepare_after_update`)
     pub modules_updated: Arc<tokio::sync::Notify>,
     /// 알약 단계·마지막으로 본 릴리즈 id (`<staging>/live-update.json`)
@@ -172,6 +178,7 @@ impl UpdateState {
             stop_requested: None,
             clients: None,
             updater_launched: Arc::default(),
+            backups: Arc::default(),
             modules_updated: Arc::default(),
             live: Arc::new(std::sync::Mutex::new(live)),
             live_path: Arc::new(live_path),
@@ -370,6 +377,17 @@ impl UpdateState {
     /// 업데이터를 띄웠다 (데몬이 곧 끝나고 업데이터가 실행 파일을 바꾼다)
     pub fn updater_launched(&self) -> bool {
         self.updater_launched.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// 적용 가능 여부를 확인한 뒤 시작한 백업도 보호한다. 이후에는 updater_launched가 새 백업을 막는다.
+    fn reserve_updater(&self) -> Result<(), crate::service::Failure> {
+        use crate::service::Failure;
+        use axum::http::StatusCode;
+        let _idle = self.backups.try_write().map_err(|_| Failure::coded(StatusCode::CONFLICT, "backup_busy", "A backup is still in progress"))?;
+        if self.updater_launched.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Err(Failure::coded(StatusCode::CONFLICT, "updater_already_launched", "The updater is already launching"));
+        }
+        Ok(())
     }
 
     pub fn with_clients(mut self, clients: crate::ipc::ClientRegistry) -> Self {

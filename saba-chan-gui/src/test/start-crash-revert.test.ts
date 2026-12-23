@@ -1,5 +1,6 @@
 import { act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { required, toastCalls } from './assertions';
 import { setupServerStore } from './serverStore';
 import i18n from '../i18n';
 
@@ -25,7 +26,7 @@ describe('시작 직후 프로세스가 죽은 서버', () => {
         await act(async () => result.current.fetchServers());
         await act(async () => result.current.startServer('a'));
         for (let i = 0; i < 6; i++) await act(async () => vi.advanceTimersByTime(500));
-        expect(vi.mocked(window.showToast!).mock.calls.at(-1)![1]).toBe('error');
+        expect(required(toastCalls().at(-1))[1]).toBe('error');
         await act(async () => result.current.fetchServers());
         expect(result.current.servers[0].status).toBe('stopped');
     });
@@ -35,7 +36,7 @@ describe('시작 직후 프로세스가 죽은 서버', () => {
         await act(async () => result.current.fetchServers());
         await act(async () => result.current.startServer('a'));
         for (let i = 0; i < 6; i++) await act(async () => vi.advanceTimersByTime(500));
-        const message = String(vi.mocked(window.showToast!).mock.calls.at(-1)![0]);
+        const message = String(required(toastCalls().at(-1))[0]);
         expect(message).not.toContain('Process exited immediately');
         expect(message).toBe(
             i18n.t('servers.start_failed_toast', { ns: 'gui', error: i18n.t('servers.start_exited_immediately', { ns: 'gui' }) }),

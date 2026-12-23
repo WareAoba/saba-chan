@@ -232,7 +232,7 @@ export const useServerSettingsStore = create<ServerSettingsState>()((set, get) =
         let fresh = false;
         try {
             const data = await window.api.serverList();
-            if (data && data.servers) {
+            if (data?.servers) {
                 const found = data.servers.find((s: Server) => s.id === server.id);
                 if (found) {
                     latestServer = found;
@@ -286,7 +286,7 @@ export const useServerSettingsStore = create<ServerSettingsState>()((set, get) =
 
         // 우선순위: 실제 설정(아래에서 비동기로 덮음) > 저장된 값(savedValue) > 기본값.
         const module = modules.find((m) => m.name === latestServer.module);
-        if (module && module.settings && module.settings.fields) {
+        if (module?.settings?.fields) {
             const initial: SettingsValues = {};
             module.settings.fields.forEach((field) => {
                 let value = savedValue(latestServer, field.name);
@@ -412,7 +412,7 @@ export const useServerSettingsStore = create<ServerSettingsState>()((set, get) =
             try {
                 const versions = await window.api.moduleListVersions(latestServer.module, { per_page: 30 });
                 if (request !== internal.openRequest) return;
-                if (versions && versions.versions) {
+                if (versions?.versions) {
                     setAvailableVersions(versions.versions);
                     latest = versions.latest?.release;
                 }
@@ -619,7 +619,7 @@ export const useServerSettingsStore = create<ServerSettingsState>()((set, get) =
                 if (settingsServer?.id) {
                     try {
                         const serverList = await window.api.serverList();
-                        if (serverList && serverList.servers && !serverList.error) {
+                        if (serverList?.servers && !serverList.error) {
                             const updated = serverList.servers.find((s: Server) => s.id === settingsServer.id);
                             if (updated && request === internal.openRequest) {
                                 setSettingsServer(updated);
@@ -715,7 +715,7 @@ export const useServerSettingsStore = create<ServerSettingsState>()((set, get) =
             }
             const values = launch ? { ...settingsValues, ...launch.settings } : settingsValues;
 
-            if (module && module.settings && module.settings.fields) {
+            if (module?.settings?.fields) {
                 module.settings.fields.forEach((field) => {
                     const value = values[field.name];
                     if (internal.unconfirmedFields.has(field.name) && !internal.touchedFields.has(field.name)) return;

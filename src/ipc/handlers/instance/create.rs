@@ -229,20 +229,38 @@ mod tests {
         assert!(server.is_dir());
     }
 
-    /// 가져오기가 오래 걸려 클라이언트가 요청을 끊어도(GUI 시간 초과) 데몬은 설정 가져오기까지 마친다:
-    /// 중간에 멈추면 기본값인 인스턴스만 남고 되돌릴 원래 설정도 보관되지 않는다
-    #[tokio::test]
-    async fn an_import_cut_off_by_the_client_still_finishes() {
+    /// 모듈이 파일을 기다리게 해 PC의 파이썬 준비 속도와 관계없이 가져오는 도중에 요청을 끊을 수 있다.
+    async fn pending_import() -> (
+        tempfile::TempDir,
+        crate::ipc::IPCServer,
+        String,
+        tokio::task::JoinHandle<axum::response::Response>,
+    ) {
         use axum::{extract::State, Json};
         let tmp = tempfile::tempdir().unwrap();
         let modules = tmp.path().join("modules");
         let dir = modules.join("game");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("module.toml"), "[module]\nschema_version = 1\nname = 'game'\nversion = '1.0.0'\nentry = 'lifecycle.py'\n").unwrap();
-        std::fs::write(dir.join("lifecycle.py"),
-            "import json, sys, time\nf = sys.argv[1]\n\
-             if f == 'functions': print(json.dumps({'success': True, 'functions': ['import_settings']}))\n\
-             else:\n    time.sleep(1.5)\n    print(json.dumps({'success': True, 'settings': {'motd': 'mine'}}))\n").unwrap();
+        std::fs::write(
+            dir.join("lifecycle.py"),
+            r#"import json, sys, time
+from pathlib import Path
+if sys.argv[1] == 'functions':
+    print(json.dumps({'success': True, 'functions': ['import_settings']}))
+elif sys.argv[1] == 'import_settings':
+    folder = Path(json.load(sys.stdin)['working_dir'])
+    deadline = time.monotonic() + 30
+    while not (folder / 'continue').exists():
+        if not folder.exists() or time.monotonic() > deadline:
+            raise TimeoutError('waiting for test')
+        time.sleep(.02)
+    print(json.dumps({'success': True, 'settings': {'motd': 'mine'}}))
+else:
+    print(json.dumps({'success': True}))
+"#,
+        )
+        .unwrap();
         crate::sandbox::consent_test_component(&dir.join("lifecycle.py"));
         let mut sup = crate::supervisor::Supervisor::new_with_instances_dir(modules.to_str().unwrap(), tmp.path().join("instances").to_str().unwrap());
         for module in sup.module_loader.discover_modules().unwrap() { crate::sandbox::consent_test_component(std::path::Path::new(&module.entry_path())); }
@@ -251,52 +269,63 @@ mod tests {
         let server = tmp.path().join("server");
         std::fs::create_dir_all(&server).unwrap();
 
-        let request = super::create_instance(State(state.clone()), Json(serde_json::json!({"name":"g", "module_name":"game", "migration_source":server})));
-        assert!(tokio::time::timeout(std::time::Duration::from_millis(300), request).await.is_err(), "the client gave up first");
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        loop {
-            let imported = state.supervisor.read().await.instance_store.list().first().and_then(|i| i.module_settings.get("motd").cloned());
-            if imported == Some(serde_json::json!("mine")) {
-                break;
+        let request = tokio::spawn(super::create_instance(
+            State(state.clone()),
+            Json(json!({"name":"g", "module_name":"game", "migration_source":server})),
+        ));
+        let id = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            loop {
+                if let Some(id) = state
+                    .supervisor
+                    .read()
+                    .await
+                    .instance_store
+                    .list()
+                    .first()
+                    .map(|i| i.id.clone())
+                {
+                    break id;
+                }
+                assert!(!request.is_finished(), "instance creation failed before importing");
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
-            assert!(std::time::Instant::now() < deadline, "the import never finished after the request was dropped");
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
+        })
+        .await
+        .expect("import never started");
+        (tmp, state, id, request)
     }
 
-    /// 가져오기는 끝날 때까지 그 인스턴스의 작업 잠금을 쥔다: 그동안 시작·설정 저장·백업이 데몬 항목을 만들지 않는다
-    /// (격리된 가져오기가 끝나면 시작할 때 없던 데몬 항목 자리를 지우므로, 그 사이 데몬이 만든 것이 지워지지 않게)
+    /// 클라이언트가 요청을 끊어도 데몬은 설정 가져오기와 원래 설정 보관을 마친다.
+    #[tokio::test]
+    async fn an_import_cut_off_by_the_client_still_finishes() {
+        let (tmp, state, id, request) = pending_import().await;
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        std::fs::write(tmp.path().join("server/continue"), "").unwrap();
+
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            while crate::instance::lock::InstanceLock::take(&id).is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("import never finished after the request was dropped");
+        let sup = state.supervisor.read().await;
+        assert_eq!(
+            sup.instance_store.get(&id).unwrap().module_settings.get("motd"),
+            Some(&json!("mine"))
+        );
+    }
+
+    /// 가져오기는 끝날 때까지 그 인스턴스의 작업 잠금을 쥔다.
     #[tokio::test]
     async fn an_import_holds_the_instance_lock_until_it_is_done() {
         use axum::{extract::{Path, State}, Json};
-        let tmp = tempfile::tempdir().unwrap();
-        let modules = tmp.path().join("modules");
-        let dir = modules.join("game");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("module.toml"), "[module]\nschema_version = 1\nname = 'game'\nversion = '1.0.0'\nentry = 'lifecycle.py'\n").unwrap();
-        std::fs::write(dir.join("lifecycle.py"),
-            "import json, sys, time\nf = sys.argv[1]\n\
-             if f == 'functions': print(json.dumps({'success': True, 'functions': ['import_settings']}))\n\
-             else:\n    time.sleep(1.5)\n    print(json.dumps({'success': True, 'settings': {'motd': 'mine'}}))\n").unwrap();
-        crate::sandbox::consent_test_component(&dir.join("lifecycle.py"));
-        let mut sup = crate::supervisor::Supervisor::new_with_instances_dir(modules.to_str().unwrap(), tmp.path().join("instances").to_str().unwrap());
-        for module in sup.module_loader.discover_modules().unwrap() { crate::sandbox::consent_test_component(std::path::Path::new(&module.entry_path())); }
-        sup.initialize().await.unwrap();
-        let state = crate::ipc::IPCServer::new(std::sync::Arc::new(tokio::sync::RwLock::new(sup)), "127.0.0.1:0", crate::daemon_log::DaemonLogBuffer::new());
-        let server = tmp.path().join("server");
-        std::fs::create_dir_all(&server).unwrap();
-
-        let request = tokio::spawn(super::create_instance(State(state.clone()), Json(serde_json::json!({"name":"g", "module_name":"game", "migration_source":server}))));
-        let id = loop {
-            if let Some(id) = state.supervisor.read().await.instance_store.list().first().map(|i| i.id.clone()) {
-                break id;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        };
+        let (tmp, state, id, request) = pending_import().await;
         assert!(crate::instance::lock::InstanceLock::take(&id).is_none(), "the import holds the lock");
         let saved = crate::ipc::internal::into_internal(super::update_instance_settings(State(state.clone()), Path(id.clone()), Json(json!({ "motd": "theirs" }))).await).await;
         assert_eq!(saved.status, 409, "{}", saved.body);
+        std::fs::write(tmp.path().join("server/continue"), "").unwrap();
         let created = crate::ipc::internal::into_internal(request.await.unwrap()).await;
         assert_eq!(created.status, 201, "{}", created.body);
         assert!(crate::instance::lock::InstanceLock::take(&id).is_some(), "the lock is released once the import is done");

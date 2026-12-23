@@ -92,11 +92,16 @@ describe('PC 없는 사람의 웹', () => {
     });
 
     it('설치 안내 띠는 닫으면 이 세션 동안 다시 나오지 않는다', async () => {
-        const view = render(<App api={mockApi({})} session={mockSession(fakeSession())} />);
-        await flush();
+        render(<App api={mockApi({})} session={mockSession(fakeSession())} />);
+        await screen.findByRole('region', { name: 'Basics' });
         fireEvent.click(screen.getByRole('button', { name: 'Close install notice' }));
         expect(screen.queryByRole('button', { name: 'Close install notice' })).toBeNull();
-        view.rerender(<App api={mockApi({})} session={mockSession(fakeSession())} />);
+
+        const tabs = within(screen.getByRole('navigation'));
+        fireEvent.click(tabs.getByRole('button', { name: /Servers/ }));
+        expect(screen.queryByRole('region', { name: 'Basics' })).toBeNull();
+        fireEvent.click(tabs.getByRole('button', { name: /Discord/ }));
+        await screen.findByRole('region', { name: 'Basics' });
         expect(screen.queryByRole('button', { name: 'Close install notice' })).toBeNull();
     });
 

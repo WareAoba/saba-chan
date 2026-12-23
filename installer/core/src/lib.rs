@@ -1160,6 +1160,33 @@ fn is_copy_of(copy: &Path, original: &Path) -> bool {
 mod tests {
     use super::*;
 
+    // 설치 목록과 무결성 기록은 프로세스의 데이터 폴더를 쓴다. 다른 시험과 환경 변수를 공유하지 않는다.
+    pub(super) fn with_test_install(name: &str, check: impl FnOnce(&Path)) {
+        const ROOT: &str = "SABA_INSTALLER_TEST_ROOT";
+        if let Some(dir) = std::env::var_os(ROOT) {
+            let root = PathBuf::from(dir);
+            assert_eq!(constants::resolve_data_dir(), root.join("data"));
+            check(&root);
+            return;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--test-threads=1"])
+            .env(ROOT, root)
+            .env("SABA_DATA_DIR", root.join("data"))
+            .env_remove("SABA_MODULES_PATH")
+            .env_remove("SABA_EXTENSIONS_DIR")
+            .env("TMPDIR", root)
+            .env("TMP", root)
+            .env("TEMP", root)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && text.contains("1 passed"), "{text}{}", String::from_utf8_lossy(&output.stderr));
+    }
+
     /// 실행 파일 그대로 받는 것은 설치기뿐이다: 다른 컴포넌트의 zip 아닌 파일은 설치기 자리에 복사하지 않고 풀다 실패한다
     #[test]
     fn only_the_installer_is_placed_as_a_bare_file() {
@@ -1388,22 +1415,26 @@ mod tests {
         impl InstallHooks for NoHooks {
             fn progress(&self, _: &InstallProgress) {}
         }
-        let root = std::env::temp_dir().join(format!("saba-prepare-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let dir = root.join("Saba-chan");
-        prepare_install_dir(&dir, &NoHooks).unwrap();
-        assert!(dir.is_dir());
-        assert!(dir.join(uninstall::INSTALL_MARKER).is_file(), "a folder the installer made is marked");
-        // 설치가 다시 준비해도 (이미 있는 폴더) 표시는 그대로다
-        prepare_install_dir(&dir, &NoHooks).unwrap();
-        assert!(dir.join(uninstall::INSTALL_MARKER).is_file());
+        with_test_install("tests::preparing_the_install_folder_first_keeps_it_dedicated", |root| {
+            let dir = root.join("Saba-chan");
+            prepare_install_dir(&dir, &NoHooks).unwrap();
+            assert!(dir.is_dir());
+            assert!(dir.join(uninstall::INSTALL_MARKER).is_file(), "a folder the installer made is marked");
+            // 설치가 다시 준비해도 (이미 있는 폴더) 표시는 그대로다
+            prepare_install_dir(&dir, &NoHooks).unwrap();
+            assert!(dir.join(uninstall::INSTALL_MARKER).is_file());
 
-        // 원래 있던 폴더는 표시하지 않는다
-        let existing = root.join("existing");
-        std::fs::create_dir_all(&existing).unwrap();
-        prepare_install_dir(&existing, &NoHooks).unwrap();
-        assert!(!existing.join(uninstall::INSTALL_MARKER).is_file());
-        let _ = std::fs::remove_dir_all(&root);
+            // 원래 있던 폴더는 표시하지 않는다
+            let existing = root.join("existing");
+            std::fs::create_dir_all(&existing).unwrap();
+            prepare_install_dir(&existing, &NoHooks).unwrap();
+            assert!(!existing.join(uninstall::INSTALL_MARKER).is_file());
+
+            // 이 시험의 설치 목록에도 다른 폴더에 설치된 기록이 있으면 막는다.
+            std::fs::write(dir.join(saba_chan_updater_lib::CORE_EXE), b"test").unwrap();
+            saba_chan_updater_lib::uninstall_entry::remember_install(&installs_file(), &dir).unwrap();
+            assert_eq!(prepare_install_dir(&existing, &NoHooks).unwrap_err().0, "installed_elsewhere");
+        });
     }
 
     /// 설치기 버전 검사는 프리릴리스 꼬리까지 SemVer로 비교한다 (숫자 조각만 모으면 0.1.12-beta.4가 0.1.13-beta.1보다 높아 보인다)

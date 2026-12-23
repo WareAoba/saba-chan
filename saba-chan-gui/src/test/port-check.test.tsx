@@ -27,9 +27,9 @@ describe('포트포워딩 확인', () => {
         const invoke = vi.fn().mockResolvedValue({ status: 200, data: { verdict: 'open', hint: 'open' } });
         const { api } = createApi({ invoke, hub: { dispatch: vi.fn() } as never });
         await expect(api.instancePortCheck('a b')).resolves.toEqual({ verdict: 'open', hint: 'open' });
-        expect(invoke.mock.calls.at(-1)![1]).toMatchObject({ method: 'POST', path: '/api/instance/a%20b/port-check' });
+        expect(invoke.mock.lastCall?.[1]).toMatchObject({ method: 'POST', path: '/api/instance/a%20b/port-check' });
         await api.instancePortCheckLast('a b');
-        expect(invoke.mock.calls.at(-1)![1]).toMatchObject({ method: 'GET', path: '/api/instance/a%20b/port-check' });
+        expect(invoke.mock.lastCall?.[1]).toMatchObject({ method: 'GET', path: '/api/instance/a%20b/port-check' });
     });
 
     it('확인하면 판정, 공인 주소, 포트마다 상태와 닫힘 안내를 보인다', async () => {
@@ -66,6 +66,16 @@ describe('포트포워딩 확인', () => {
         expect(screen.getByText(/A record/)).toBeInTheDocument();
         const { portCheckNeedsAttention } = await import('../utils/portCheck');
         expect(portCheckNeedsAttention(report)).toBe(true);
+    });
+
+    it('마지막 결과 조회가 늦어도 직접 확인한 최신 판정을 유지한다', async () => {
+        let finish: (result: object) => void = () => {};
+        window.api.instancePortCheckLast = vi.fn().mockReturnValue(new Promise<object>((resolve) => { finish = resolve; }));
+        window.api.instancePortCheck = vi.fn().mockResolvedValue(closedReport);
+        render(<PortCheck server={server} />);
+        await act(async () => fireEvent.click(screen.getByRole('button', { name: /Check port forwarding/i })));
+        await act(async () => finish({ ...closedReport, verdict: 'open', hint: 'open' }));
+        expect(screen.getByText(/Not reachable from outside/)).toBeInTheDocument();
     });
 
     it('실패하면 오류 코드의 안내를 보인다', async () => {

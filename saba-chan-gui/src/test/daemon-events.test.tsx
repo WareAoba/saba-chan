@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ActivityBar } from '../components/shell/ActivityBar';
 import { DaemonEvents } from '../components/shell/DaemonEvents';
 import i18n from '../i18n';
-import { eventToast, normalizeEvent, subscribeDaemonEvents } from '../utils/daemonEvents';
+import { eventToast, normalizeEvent } from '../utils/daemonEvents';
 import { SERVER_UPDATE_ACTION } from '../utils/noticeView';
+import { startPoll } from '../utils/poll';
 import { applyServerUpdateFromNotice } from '../utils/serverUpdateNotice';
 
 const t = i18n.getFixedT('en', 'gui');
@@ -42,6 +43,35 @@ describe('데몬 이벤트 스트림', () => {
         delete (window.api as Partial<typeof window.api>).auditList;
         window.showToast = undefined;
         vi.useRealTimers();
+    });
+
+    it.each([true, false])('숨긴 동안 여러 변경을 복귀 시 한 번만 반영한다 (자동 새로고침 %s)', async (autoRefresh) => {
+        vi.useFakeTimers();
+        const stream = fakeStream();
+        const refresh = vi.fn();
+        const stop = autoRefresh ? startPoll(refresh, 30_000, { immediate: false }) : undefined;
+        const { unmount } = render(<DaemonEvents onServersChanged={refresh} pollOnResume={autoRefresh} />);
+        const hide = (hidden: boolean) => {
+            Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+            document.dispatchEvent(new Event('visibilitychange'));
+        };
+        try {
+            await stream.emit({ type: 'instance.player', data: {} });
+            hide(true);
+            await act(async () => vi.advanceTimersByTime(500));
+            await stream.emit({ type: 'servers.changed', data: {} });
+            await stream.emit({ type: 'instance.player', data: {} });
+            await act(async () => vi.advanceTimersByTime(500));
+            expect(refresh).not.toHaveBeenCalled();
+            hide(false);
+            expect(refresh).toHaveBeenCalledTimes(1);
+            await act(async () => vi.advanceTimersByTimeAsync(500));
+            expect(refresh).toHaveBeenCalledTimes(1);
+        } finally {
+            stop?.();
+            unmount();
+            Reflect.deleteProperty(document, 'hidden');
+        }
     });
 
     it('문자열 data도 읽는다', () => {
@@ -185,6 +215,18 @@ describe('데몬 이벤트 스트림', () => {
         // 시작이 거절되면 다시 시도할 수 있게 알림을 남긴다
         expect(window.api.noticeRemove).toHaveBeenCalledTimes(1);
         delete (window.api as Partial<typeof window.api>).noticeRemove;
+    });
+
+    it('먼저 보낸 감사 조회가 나중에 도착해도 새 명령을 지우지 않는다', async () => {
+        const stream = fakeStream();
+        let finish!: () => void;
+        window.api.auditList = vi.fn(() => new Promise((resolve) => {
+            finish = () => resolve({ entries: [] });
+        })) as never;
+        render(<ActivityBar />);
+        await stream.emit({ type: 'action.run', data: { ...discordStop, at: Math.floor(Date.now() / 1000) } });
+        await act(async () => finish());
+        expect(screen.getByRole('button', { name: /Discord · Kimchi · Survival · Stop/ })).toBeInTheDocument();
     });
 
     it('활동 줄은 action.run을 받으면 폴링을 기다리지 않고 바뀐다', async () => {

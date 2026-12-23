@@ -5,6 +5,7 @@
  */
 import { act, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { required } from './assertions';
 
 let ctx: Record<string, unknown>;
 vi.mock('../contexts/ExtensionContext', () => ({ useExtensions: () => ctx }));
@@ -85,7 +86,7 @@ describe('순서가 바뀌지 않는다', () => {
             }),
         );
         const names = () =>
-            [...document.querySelectorAll('.saba-storage-pane:not([hidden]) .ss-cards .ss-card-name')].map((n) => n.firstChild!.textContent);
+            [...document.querySelectorAll('.saba-storage-pane:not([hidden]) .ss-cards .ss-card-name')].map((n) => required(n.firstChild).textContent);
         expect(names()).toEqual(['minecraft', 'zomboid']);
         await act(async () => fireEvent.click(document.querySelectorAll('.saba-storage-tab')[2]));
         expect(names()).toEqual(['SteamCMD', 'XNA']);

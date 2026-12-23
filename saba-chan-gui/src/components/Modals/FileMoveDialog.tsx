@@ -1,6 +1,6 @@
 import clsx from 'clsx';
 import type { TFunction } from 'i18next';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ApiBody } from '../../types/daemon';
 import { failed } from '../../utils/apiResult';
@@ -64,6 +64,7 @@ const optionValue = (i: StorageItem) => (i.kind === 'server' ? `server:${i.id}` 
  */
 export function FileMoveDialog({ volumes, items, onClose, onMoved }: Props) {
     const { t } = useTranslation('gui');
+    const driveGroup = useId();
     const movable = items.filter((i) => i.kind === 'server' || i.kind === 'modules' || i.kind === 'extensions');
     const [what, setWhat] = useState('');
     const [pick, setPick] = useState<Pick | null>(null);
@@ -256,28 +257,32 @@ export function FileMoveDialog({ volumes, items, onClose, onMoved }: Props) {
                     </div>
                     {item && (
                         <div className="storage-step">
-                            <span className="storage-step-label" id="storage-where">
+                            <span className="storage-step-label" id={driveGroup}>
                                 <span className="storage-step-n">2</span>
                                 {t('storage.step_where')}
                             </span>
-                            <div className="storage-drives" role="radiogroup" aria-labelledby="storage-where">
+                            <div className="storage-drives" role="radiogroup" aria-labelledby={driveGroup} aria-busy={asking}>
                                 {volumes.map((v) => {
                                     const here = v.mount === item.mount;
+                                    const selected = pickedMount === v.mount;
                                     const full = !here && item.bytes > v.available_bytes;
                                     const after = Math.max(0, v.available_bytes - item.bytes);
                                     const used = ((v.total_bytes - v.available_bytes) / v.total_bytes) * 100;
                                     const adds = here ? 0 : Math.min(100 - used, (item.bytes / v.total_bytes) * 100);
                                     return (
-                                        <button
-                                            key={v.mount}
-                                            type="button"
-                                            role="radio"
-                                            aria-checked={pickedMount === v.mount}
-                                            aria-label={driveLabel(v)}
-                                            className="storage-drive"
-                                            disabled={here || full || asking}
-                                            onClick={() => ask({ mount: v.mount })}
-                                        >
+                                        <label key={v.mount} className="storage-drive">
+                                            {/* 미리보기를 받는 중에는 선택한 항목에 포커스를 남긴다. 이미 고른 드라이브를 다시 누르면 재시도한다. */}
+                                            <input
+                                                type="radio"
+                                                className="sr-only"
+                                                name={driveGroup}
+                                                value={v.mount}
+                                                checked={selected}
+                                                aria-label={driveLabel(v)}
+                                                disabled={here || full || (asking && !selected)}
+                                                onChange={() => ask({ mount: v.mount })}
+                                                onClick={() => selected && !asking && ask({ mount: v.mount })}
+                                            />
                                             <span className="storage-drive-top">
                                                 {driveLabel(v)}
                                                 {v.kind !== 'unknown' && (
@@ -301,7 +306,7 @@ export function FileMoveDialog({ volumes, items, onClose, onMoved }: Props) {
                                                       ? t('storage.no_space')
                                                       : t('storage.after_move', { free: formatBytes(after) })}
                                             </span>
-                                        </button>
+                                        </label>
                                     );
                                 })}
                             </div>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ApiBody } from '../../types/daemon';
 import CustomDropdown from '../CustomDropdown/CustomDropdown';
@@ -16,6 +16,7 @@ const ERRORS = ['gui_missing', 'write_failed', 'unsupported'];
  */
 export function AutostartSetting() {
     const { t } = useTranslation('gui');
+    const modeId = useId();
     const [state, setState] = useState<ApiBody | null>(null); // {supported, mode}
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -57,13 +58,14 @@ export function AutostartSetting() {
     return (
         <>
             <div className="setting-item">
-                <label className="setting-label">
+                <label className="setting-label" htmlFor={modeId}>
                     <span className="setting-title">
                         {t('autostart.label')}
                     </span>
                     <span className="setting-description">{t('autostart.description')}</span>
                 </label>
                 <CustomDropdown
+                    id={modeId}
                     className="setting-select"
                     ariaLabel={t('autostart.label')}
                     value={state.mode}

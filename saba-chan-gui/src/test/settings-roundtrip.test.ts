@@ -52,7 +52,6 @@ describe('settings.json 라운드트립 (settingsLoad ↔ settingsSave)', () => 
 
     it('save() payload에는 바꾼 GUI 칸만 실린다 (token/autoStart는 bot-config, 바꾸지 않은 칸은 CLI 값을 덮지 않게)', async () => {
         mockApi();
-        const _store = useSettingsStore.getState();
         // Prepare: settingsPath 필요
         useSettingsStore.setState({ settingsPath: '/mock/settings.json' });
         useSettingsStore.setState({
@@ -79,13 +78,13 @@ describe('settings.json 라운드트립 (settingsLoad ↔ settingsSave)', () => 
     // ── 개별 필드 라운드트립: save → load → 값이 동일한지 ──
 
     const guiFields = [
-        { field: 'autoRefresh', saved: false, defaultVal: true },
-        { field: 'refreshInterval', saved: 7777, defaultVal: 2000 },
-        { field: 'ipcPort', saved: 33333, defaultVal: 57474 },
-        { field: 'systemMonitorExpanded', saved: true, defaultVal: false },
-        { field: 'consoleBufferSize', saved: 100, defaultVal: 2000 },
+        { field: 'autoRefresh', saved: false },
+        { field: 'refreshInterval', saved: 7777 },
+        { field: 'ipcPort', saved: 33333 },
+        { field: 'systemMonitorExpanded', saved: true },
+        { field: 'consoleBufferSize', saved: 100 },
         // 테마 모드도 config.json이 원천 (예전엔 브라우저 저장소에만 있었다)
-        { field: 'theme', saved: 'dark', defaultVal: 'auto' },
+        { field: 'theme', saved: 'dark' },
         // modulesPath는 설정이 아닌 고정 경로이므로 save 대상에서 제외
     ];
 
@@ -100,7 +99,7 @@ describe('settings.json 라운드트립 (settingsLoad ↔ settingsSave)', () => 
         });
         useSettingsStore.setState({ settingsPath: '/s.json', [field]: saved });
         await useSettingsStore.getState().save();
-        expect(captured![field]).toEqual(saved);
+        expect(captured).toHaveProperty([field], saved);
 
         // 2) reset
         useSettingsStore.getState()._resetForTest();
@@ -250,53 +249,34 @@ describe('bot-config.json 라운드트립 (botConfigLoad ↔ botConfigSave)', ()
     const simpleBotFields = [
         {
             field: 'discordPrefixes',
-            botKey: 'prefixes',
             saved: ['!mybot', '사바'],
-            defaultVal: [],
-            makeBotCfg: (v: unknown) => ({ prefixes: v }),
         },
         {
             field: 'discordModuleAliases',
-            botKey: 'moduleAliases',
             saved: { palworld: 'pw', minecraft: 'mc' },
-            defaultVal: {},
-            makeBotCfg: (v: unknown) => ({ moduleAliases: v }),
         },
         {
             field: 'discordCommandAliases',
-            botKey: 'commandAliases',
             saved: { palworld: { start: '시작', stop: '정지' } },
-            defaultVal: {},
-            makeBotCfg: (v: unknown) => ({ commandAliases: v }),
         },
         {
             field: 'nodeSettings',
-            botKey: 'nodeSettings',
             saved: { local: { allowedInstances: ['srv-1', 'srv-2'] } },
-            defaultVal: {},
-            makeBotCfg: (v: unknown) => ({ nodeSettings: v }),
         },
         {
             field: 'cloudNodes',
-            botKey: 'cloudNodes',
             saved: [
                 { id: 'n1', name: 'Node-1' },
                 { id: 'n2', name: 'Node-2' },
             ],
-            defaultVal: [],
-            makeBotCfg: (v: unknown) => ({ cloudNodes: v }),
         },
         {
             field: 'cloudMembers',
-            botKey: 'cloudMembers',
             saved: { user1: { role: 'admin' }, user2: { role: 'member' } },
-            defaultVal: {},
-            makeBotCfg: (v: unknown) => ({ cloudMembers: v }),
         },
     ];
 
-    // biome-ignore lint/correctness/noUnusedFunctionParameters: `field` is used in test title template "$field" and inside test body
-    it.each(simpleBotFields)('봇 설정 "$field": 저장 → 로드 → store 복원', async ({ field, saved, makeBotCfg }) => {
+    it.each(simpleBotFields)('봇 설정 "$field": 저장 → 로드 → store 복원', async ({ field, saved }) => {
         // 1) Set & Save
         let captured = null;
         mockApi({
@@ -336,7 +316,7 @@ describe('bot-config.json 라운드트립 (botConfigLoad ↔ botConfigSave)', ()
         });
         useDiscordStore.setState({ discordCloudRelayUrl: 'https://my-relay.io' });
         await useDiscordStore.getState().saveConfig();
-        expect(captured!.cloud.relayUrl).toBe('https://my-relay.io');
+        expect(captured).toHaveProperty('cloud.relayUrl', 'https://my-relay.io');
 
         useDiscordStore.getState()._resetForTest();
         mockApi({ botConfigLoad: vi.fn().mockResolvedValue(captured) });
@@ -354,7 +334,7 @@ describe('bot-config.json 라운드트립 (botConfigLoad ↔ botConfigSave)', ()
         });
         useDiscordStore.setState({ discordCloudHostId: 'hid-42' });
         await useDiscordStore.getState().saveConfig();
-        expect(captured!.cloud.hostId).toBe('hid-42');
+        expect(captured).toHaveProperty('cloud.hostId', 'hid-42');
 
         useDiscordStore.getState()._resetForTest();
         mockApi({ botConfigLoad: vi.fn().mockResolvedValue(captured) });
@@ -387,13 +367,13 @@ describe('bot-config.json 라운드트립 (botConfigLoad ↔ botConfigSave)', ()
         await useDiscordStore.getState().saveConfig();
 
         // Verify save payload shape
-        expect(captured!.prefixes).toEqual(['!full']);
-        expect(captured!.cloud).toEqual({ relayUrl: 'https://full.relay', hostId: 'full-host-id' });
-        expect(captured!.moduleAliases).toEqual({ a: 'alpha', b: 'beta' });
-        expect(captured!.commandAliases).toEqual({ a: { x: 'ex' } });
-        expect(captured!.nodeSettings).toEqual({ local: { data: true } });
-        expect(captured!.cloudNodes).toEqual([{ id: 'cn1' }]);
-        expect(captured!.cloudMembers).toEqual({ m1: { level: 3 } });
+        expect(captured).toHaveProperty('prefixes', ['!full']);
+        expect(captured).toHaveProperty('cloud', { relayUrl: 'https://full.relay', hostId: 'full-host-id' });
+        expect(captured).toHaveProperty('moduleAliases', { a: 'alpha', b: 'beta' });
+        expect(captured).toHaveProperty('commandAliases', { a: { x: 'ex' } });
+        expect(captured).toHaveProperty('nodeSettings', { local: { data: true } });
+        expect(captured).toHaveProperty('cloudNodes', [{ id: 'cn1' }]);
+        expect(captured).toHaveProperty('cloudMembers', { m1: { level: 3 } });
 
         // Reset + Load
         useDiscordStore.getState()._resetForTest();

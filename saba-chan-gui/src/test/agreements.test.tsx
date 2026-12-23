@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgreementDialog } from '../components/AgreementList';
 import { AddInstanceMigration as AddInstanceMigrationImpl } from '../components/Modals/AddInstanceMigration';
 import { AddInstanceNewServer as AddInstanceNewServerImpl } from '../components/Modals/AddInstanceNewServer';
-import { setupServerStore } from './serverStore';
+import { lastModal, setupServerStore } from './serverStore';
 import { createButton, submitWizard, toConfirmStep } from './addServerWizard';
 import type { ComponentType } from 'react';
 
@@ -131,7 +131,7 @@ describe('약관 동의: 시작', () => {
         window.api.instanceStatus = vi.fn().mockResolvedValue({ status: 'running' }) as never;
         const { result, setModal } = setup();
         await act(async () => result.current.startServer('a'));
-        const modal = setModal.mock.calls.at(-1)![0];
+        const modal = lastModal(setModal);
         expect(modal.type).toBe('agreements');
         expect(modal.agreements).toEqual(required.agreements);
         await act(async () => modal.onAccept(['eula']));

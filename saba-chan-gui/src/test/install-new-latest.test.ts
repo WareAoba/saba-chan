@@ -1,5 +1,6 @@
 import { act } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { required, toastCalls } from './assertions';
 import { setupServerStore } from './serverStore';
 import i18n from '../i18n';
 import type { Server } from '../stores/useServerStore';
@@ -28,7 +29,7 @@ async function openJarModal(
 async function installNew(install: Record<string, unknown>) {
     const modal = await openJarModal(undefined, install);
     await act(async () => modal.buttons[1].action());
-    return vi.mocked(window.showToast!).mock.calls.at(-1)![0];
+    return required(toastCalls().at(-1))[0];
 }
 
 // 서버 파일이 없을 때 "새로 설치"는 최신 버전을 데몬이 그 인스턴스 설정(서버 종류)으로 고르게 맡긴다

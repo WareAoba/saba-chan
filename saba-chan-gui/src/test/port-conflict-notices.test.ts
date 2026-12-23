@@ -4,6 +4,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { createApi } from '../api/createApi';
+import { required } from './assertions';
 
 const stop = (id: number, port: number) => ({
     id,
@@ -29,7 +30,7 @@ describe('포트 충돌 강제 정지 알림', () => {
         await api.serverList({ notices: true });
         await api.serverList({ notices: true });
 
-        const paths = invoke.mock.calls.filter(([cmd]) => cmd === 'daemon_request').map(([, a]) => a!.path);
+        const paths = invoke.mock.calls.filter(([cmd]) => cmd === 'daemon_request').map(([, a]) => required(a).path);
         expect(paths).toEqual(['/api/servers?notices_after=0', '/api/servers?notices_after=1760000000000002']);
         expect(invoke.mock.calls.filter(([cmd]) => cmd === 'notify')).toHaveLength(2);
     });

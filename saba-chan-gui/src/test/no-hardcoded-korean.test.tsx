@@ -27,7 +27,7 @@ describe('한글 하드코딩', () => {
             '// 주석',
             '/* 블록 주석 */',
             "t('a.b', '기본 문구')",
-            "t('a.b', { defaultValue: `기본 ${x}` })",
+            `t('a.b', { defaultValue: \`기본 \${x}\` })`,
             'const url = "https://x.y/z"; // 끝 주석',
             "const bad = '하드코딩';",
             '<span>화면 글자</span>',

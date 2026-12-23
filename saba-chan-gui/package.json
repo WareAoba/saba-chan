@@ -1,6 +1,7 @@
 {
   "name": "saba-chan-gui",
-  "version": "0.1.14-rc.1",
+  "type": "module",
+  "version": "0.1.14-rc.2",
   "description": "Saba-chan - Modular Game Server Management GUI",
   "author": "WareAoba",
   "engines": {
@@ -43,7 +44,6 @@
     "@vitejs/plugin-react": "^6.3.0",
     "@vitest/ui": "^5.1.0",
     "jsdom": "^31.0.1",
-    "terser": "^5.46.0",
     "typescript": "7.0.2",
     "vite": "^8.3.8",
     "vitest": "^5.0.5"

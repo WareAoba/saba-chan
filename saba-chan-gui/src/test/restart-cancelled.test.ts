@@ -1,6 +1,7 @@
 import { act } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { setupServerStore } from './serverStore';
+import { required, toastCalls } from './assertions';
+import { lastModal, setupServerStore } from './serverStore';
 import i18n from '../i18n';
 import type { Server } from '../stores/useServerStore';
 
@@ -13,8 +14,8 @@ const restartWith = async (response: Record<string, unknown>) => {
     } as unknown as typeof window.api;
     const { result, setModal } = setupServerStore({ servers: list });
     await act(async () => result.current.restartServer('a'));
-    await act(async () => setModal.mock.calls.at(-1)![0].onConfirm());
-    return vi.mocked(window.showToast!).mock.calls.at(-1)!;
+    await act(async () => lastModal(setModal).onConfirm());
+    return required(toastCalls().at(-1));
 };
 
 describe('그만둔 재시작', () => {

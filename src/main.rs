@@ -437,17 +437,18 @@ async fn main() -> anyhow::Result<()> {
 
     spawn_background_tasks(&ipc_server, &supervisor, &client_registry, daemon_only);
 
-    // Windows가 GUI 알림(크래시 등 중대 알림)을 바로가기 없이도 띄우도록 앱 ID를 등록한다
-    tokio::task::spawn_blocking(|| {
-        if let Err(e) =
-            saba_chan_updater_lib::notify_app_id::ensure(include_bytes!("../saba-chan-gui/public/favicon.png"))
-        {
-            tracing::warn!("[Notify] Failed to register notification app id: {}", e);
-        }
-    });
+    // 시험용 데이터 폴더를 써도 Windows의 앱 ID 등록은 사용자 계정에 남는다.
+    if !tray_host::disabled_by_env() {
+        #[cfg(windows)]
+        tokio::task::spawn_blocking(|| {
+            if let Err(e) =
+                saba_chan_updater_lib::notify_app_id::ensure(include_bytes!("../saba-chan-gui/public/favicon.png"))
+            {
+                tracing::warn!("[Notify] Failed to register notification app id: {}", e);
+            }
+        });
 
-    // 트레이: 화면이 있으면 상주 GUI를 띄우고 데몬이 사는 동안 되살린다 (부트 모드와 상관없이, 데몬 온리 포함)
-    {
+        // 화면이 있으면 상주 GUI를 띄우고 데몬이 사는 동안 되살린다 (데몬 온리 포함).
         let tray_server = ipc_server.clone();
         let port = ipc_port;
         tokio::spawn(async move {
@@ -539,13 +540,13 @@ fn spawn_background_tasks(
 ) {
     // ── CancellationToken: 모든 백그라운드 태스크에 graceful shutdown 전파 ──
     let shutdown_token = ipc_server.shutdown_token.clone();
-    let stop_requested_token = ipc_server.stop_requested.clone();
 
     // 백그라운드 모니터링 태스크 시작
     let supervisor_monitor = supervisor.clone();
     let monitor_cancel = shutdown_token.clone();
     let restart_ipc = ipc_server.clone();
     tokio::spawn(async move {
+        let mut processes = process_monitor::ProcessMonitor::default();
         let mut error_count = 0;
         
         loop {
@@ -559,17 +560,21 @@ fn spawn_background_tasks(
             
             // Phase 1: write lock 밖에서 프로세스 목록을 한 번 스캔 (비용이 큰 sysinfo 호출)
             let taken_at = crate::utils::now_secs();
-            // 인스턴스가 없으면 맞춰 볼 대상이 없다: 전체 프로세스 조회를 건너뛴다 (죽은 프로세스 정리는 그대로 한다)
-            let has_instances = !supervisor_monitor.read().await.instance_store.list().is_empty();
-            let process_snapshot = if has_instances { process_monitor::get_running_processes_async().await } else { Vec::new() };
+            let scan = supervisor_monitor.read().await.process_scan();
+            let skipped = scan == process_monitor::ProcessScan::Skip;
+            let snapshot = processes.scan(scan).await;
             
             // Phase 2: write lock 안에서는 snapshot 기반 매칭만 수행 (시스템 콜 없음)
             let mut sup = supervisor_monitor.write().await;
-            if !has_instances && !sup.instance_store.list().is_empty() {
-                // 그사이 인스턴스가 생겼다: 빈 목록으로 맞춰 보지 않고 다음 주기에 조회한다
+            if skipped && sup.process_scan() != process_monitor::ProcessScan::Skip {
+                // 그사이 추적·감지 대상이 생겼다. 빈 목록으로 종료 판정을 하지 않는다
                 continue;
             }
-            match sup.monitor_processes_taken_at(&process_snapshot, taken_at).await {
+            let result = match snapshot {
+                Ok(ref processes) => sup.monitor_processes_taken_at(processes, taken_at).await,
+                Err(error) => Err(error),
+            };
+            match result {
                 Ok(_) => {
                     if error_count > 0 {
                         tracing::info!("Monitor recovered after {} errors", error_count);
@@ -655,33 +660,33 @@ fn spawn_background_tasks(
     }
 
     // Graceful shutdown: Ctrl+C / SIGTERM 시 정리
-    let registry_shutdown = client_registry.clone();
-    let supervisor_shutdown = supervisor.clone();
-    let ctrl_c_cancel = shutdown_token.clone();
-    let stop_requested = stop_requested_token.clone();
-    let relay_shutdown = ipc_server.relay_agent.clone();
-    let monitor_shutdown = ipc_server.system_monitor.clone();
+    let stopping = ipc_server.clone();
     tokio::spawn(async move {
         // 종료 경로는 하나: Ctrl+C·SIGTERM, API(/api/daemon/shutdown, unregister?shutdown=true, 업데이터) 모두 여기로
         tokio::select! {
             _ = tokio::signal::ctrl_c() => tracing::info!("Shutdown signal received, cleaning up..."),
             _ = sigterm() => tracing::info!("SIGTERM received, cleaning up..."),
-            _ = stop_requested.cancelled() => tracing::info!("Shutdown requested, cleaning up..."),
+            _ = stopping.stop_requested.cancelled() => {
+                tracing::info!("Shutdown requested, cleaning up...");
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
         }
+        stopping.request_shutdown(); // Ctrl+C와 SIGTERM도 새 백업을 막는다
+        stopping.wait_for_backups().await;
 
         // 포트·서버별 네트워크 세션(ETW)은 시스템 전체 이름이라 프로세스가 끝나도 남는다: 먼저 닫는다
-        monitor_shutdown.stop_net_trace();
+        stopping.system_monitor.stop_net_trace();
 
         // 0. 보내는 중인 원격 명령 결과(예: 원격 업데이트의 재시작 안내)가 릴레이에 닿도록 잠깐 기다린다
-        if !relay_shutdown.settle(std::time::Duration::from_secs(15)).await {
+        if !stopping.relay_agent.settle(std::time::Duration::from_secs(15)).await {
             tracing::warn!("[Shutdown] Some relay results were still being sent after 15s");
         }
         // 스스로 내려간다고 릴레이에 알린다: "PC 연결 끊김" 알림이 가지 않는다 (업데이트로 내려갈 때는 이미 알렸다)
-        relay_shutdown.notify_stopping().await;
+        stopping.relay_agent.notify_stopping().await;
 
         // 1. 익스텐션 정리 (컨테이너 종료 등은 extension hook으로 위임)
         {
-            let sup = supervisor_shutdown.read().await;
+            let sup = stopping.supervisor.read().await;
             let all_instances: Vec<_> = sup.instance_store.list()
                 .iter()
                 .collect();
@@ -729,14 +734,14 @@ fn spawn_background_tasks(
 
         // 2. 등록된 클라이언트 정리
         let timeout = std::time::Duration::from_secs(0); // 즉시 모든 클라이언트 만료 처리
-        let all = registry_shutdown.reap_expired(timeout).await;
+        let all = stopping.client_registry.reap_expired(timeout).await;
         for (id, client) in &all {
             tracing::info!("[Shutdown] Cleaning client {} ({:?})", id, client.kind);
         }
 
         tracing::info!("Cleanup complete, signaling shutdown");
         // CancellationToken으로 모든 태스크에 종료 전파 (IPC 서버 포함)
-        ctrl_c_cancel.cancel();
+        stopping.shutdown_token.cancel();
     });
 
 }

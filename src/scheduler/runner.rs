@@ -171,6 +171,7 @@ pub fn spawn_scheduler(state: IPCServer) {
         let mut swept: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
         loop {
             tokio::select! {
+                _ = state.stop_requested.cancelled() => break,
                 _ = state.shutdown_token.cancelled() => break,
                 _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {}
             }

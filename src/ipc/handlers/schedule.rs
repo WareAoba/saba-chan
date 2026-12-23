@@ -130,7 +130,7 @@ pub async fn put_schedule(Path(id): Path<String>, State(state): State<IPCServer>
         if (task.action == TaskAction::Announce || !task.warn_minutes.is_empty()) && !can_announce {
             p.push("this module has no announce command".into());
         }
-        if task.action == TaskAction::Save && !meta.as_ref().is_some_and(|m| save_command_of(m).is_some()) {
+        if task.action == TaskAction::Save && meta.as_ref().is_none_or(|m| save_command_of(m).is_none()) {
             p.push("this module has no save command".into());
         }
         problems.extend(p.into_iter().map(|m| format!("schedule[{}]: {}", i, m)));

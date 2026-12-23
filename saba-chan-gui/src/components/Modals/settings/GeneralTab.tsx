@@ -1,8 +1,8 @@
+import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSettingsStore } from '../../../stores/useSettingsStore';
 import { LANGUAGE_OPTIONS } from '../../../utils/languages';
 import CustomDropdown from '../../CustomDropdown/CustomDropdown';
-import Icon from '../../Icon';
 import { SabaToggle } from '../../ui/SabaUI';
 import { SegmentedChoice } from '../../ui/StatusChip';
 import { SYSTEM_MONITOR_MODES } from '../../../stores/useSettingsStore';
@@ -17,22 +17,23 @@ interface GeneralTabProps {
 
 /** 설정 › 일반: 언어·자동 새로고침·창 닫기·시스템 모니터·자동 시작·바탕화면 오버레이 */
 export function GeneralTab({ selectedLanguage, handleLanguageChange }: GeneralTabProps) {
+    const id = useId();
     const { t } = useTranslation(['gui', 'common']);
     const refreshInterval = useSettingsStore((s) => s.refreshInterval);
     const closeAction = useSettingsStore((s) => s.closeAction);
     const autoRefresh = useSettingsStore((s) => s.autoRefresh);
     const monitorMode = useSettingsStore((s) => s.systemMonitorMode);
     return (
-        <>
         <section className="saba-card">
             <div className="setting-item">
-                <label className="setting-label">
+                <label className="setting-label" htmlFor={`${id}-language`}>
                     <span className="setting-title">
                         {t('gui:settings_modal.language_label')}
                     </span>
                     <span className="setting-description">{t('gui:settings_modal.language_description')}</span>
                 </label>
                 <CustomDropdown
+                    id={`${id}-language`}
                     className="setting-select"
                     value={selectedLanguage}
                     onChange={(val) => handleLanguageChange(val)}
@@ -41,13 +42,14 @@ export function GeneralTab({ selectedLanguage, handleLanguageChange }: GeneralTa
             </div>
 
             <div className="setting-item">
-                <label className="setting-label">
+                <label className="setting-label" htmlFor={`${id}-auto-refresh`}>
                     <span className="setting-title">
                         {t('gui:settings_modal.auto_refresh_label')}
                     </span>
                     <span className="setting-description">{t('gui:settings_modal.auto_refresh_description')}</span>
                 </label>
                 <SabaToggle
+                    id={`${id}-auto-refresh`}
                     checked={autoRefresh}
                     onChange={(checked) => useSettingsStore.getState().update({ autoRefresh: checked })}
                 />
@@ -55,7 +57,7 @@ export function GeneralTab({ selectedLanguage, handleLanguageChange }: GeneralTa
 
             {autoRefresh && (
                 <div className="setting-item">
-                    <label className="setting-label">
+                    <label className="setting-label" htmlFor={`${id}-refresh-interval`}>
                         <span className="setting-title">
                             {t('gui:settings_modal.refresh_interval_label')}
                         </span>
@@ -64,6 +66,7 @@ export function GeneralTab({ selectedLanguage, handleLanguageChange }: GeneralTa
                         </span>
                     </label>
                     <CustomDropdown
+                        id={`${id}-refresh-interval`}
                         className="setting-select"
                         value={refreshInterval}
                         onChange={(val) => setOption({ refreshInterval: Number(val) })}
@@ -80,13 +83,14 @@ export function GeneralTab({ selectedLanguage, handleLanguageChange }: GeneralTa
 
             {/* 창 닫기 버튼: 매번 묻기 / 트레이로 / 사바쨩까지 끄기 */}
             <div className="setting-item">
-                <label className="setting-label">
+                <label className="setting-label" htmlFor={`${id}-close-action`}>
                     <span className="setting-title">
                         {t('gui:settings_modal.close_action_label')}
                     </span>
                     <span className="setting-description">{t('gui:settings_modal.close_action_description')}</span>
                 </label>
                 <CustomDropdown
+                    id={`${id}-close-action`}
                     className="setting-select"
                     value={closeAction}
                     onChange={(val) => setOption({ closeAction: val })}
@@ -99,14 +103,14 @@ export function GeneralTab({ selectedLanguage, handleLanguageChange }: GeneralTa
 
             {/* 시스템 모니터: 끔 / 고정 / 떠 있는 창 */}
             <div className="setting-item">
-                <label className="setting-label">
-                    <span className="setting-title">
+                <div className="setting-label">
+                    <span className="setting-title" id={`${id}-system-monitor`}>
                         {t('gui:settings_modal.system_monitor_label')}
                     </span>
                     <span className="setting-description">{t('gui:settings_modal.system_monitor_description')}</span>
-                </label>
+                </div>
                 <SegmentedChoice
-                    ariaLabel={t('gui:settings_modal.system_monitor_label')}
+                    ariaLabelledBy={`${id}-system-monitor`}
                     value={monitorMode}
                     onChange={(mode) => setOption({ systemMonitorMode: mode as (typeof SYSTEM_MONITOR_MODES)[number] })}
                     items={SYSTEM_MONITOR_MODES.map((mode) => ({
@@ -121,6 +125,5 @@ export function GeneralTab({ selectedLanguage, handleLanguageChange }: GeneralTa
             {/* 바탕화면 오버레이: 그 slot을 쓰는 익스텐션이 켜져 있을 때만 */}
             <DesktopOverlaySetting />
         </section>
-        </>
     );
 }

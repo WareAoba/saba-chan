@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 use super::{Failure, Outcome};
 use crate::ipc::{CommandRequest, IPCServer};
+use crate::supervisor::managed_process::{ManagedProcess, StdinFull, DEFAULT_LOG_BUFFER};
 
 /// 게임 명령 하나를 실행하고 작업 기록에 `command` 한 줄로 남긴다 (`POST /api/instance/:id/command`와 채팅·백업이 같이 쓴다)
 pub(crate) async fn execute(state: &IPCServer, id: &str, req: CommandRequest) -> Outcome {
@@ -404,27 +405,20 @@ fn command_reply(
 pub(crate) async fn rcon_for(supervisor: &tokio::sync::RwLock<crate::supervisor::Supervisor>, id: &str, payload: &Value) -> Outcome {
     let supervisor_guard = supervisor.read().await;
 
-    // 인스턴스 확인 (lock 해제 전에 clone)
-    let instance = match supervisor_guard.instance_store.get(id).cloned() {
-        Some(instance) => instance,
-        None => {
-            return Err(Failure::instance_not_found(id));
-        }
+    let Some(instance) = supervisor_guard.instance_store.get(id) else {
+        return Err(Failure::instance_not_found(id));
     };
 
-    // 콘솔 한 줄은 stdin으로 보낸다 (콘솔 출력을 잠깐 모아 답으로 돌려준다). RCON은 모듈이 RCON만 받을 때의
-    // 마지막 경로다 (`rcon_route`). GUI·디스코드·모듈 HOST가 모두 이 길을 쓴다
-    let stdin_ok = supervisor_guard.routes_commands_to_stdin(id).await;
-    let rcon = if stdin_ok { None } else { supervisor_guard.rcon_route(id) };
-    let running = supervisor_guard.is_running(id).await;
-    drop(supervisor_guard);
-    if stdin_ok {
-        return via_stdin_for(supervisor, id, payload).await;
+    // 선택한 프로세스에 보내고 같은 콘솔에서 답을 읽는다. 전달과 응답 대기 중에는 데몬 잠금을 놓는다.
+    if let Some(proc) = supervisor_guard.stdin_process(id).await {
+        drop(supervisor_guard);
+        return via_stdin_for(&proc, payload).await;
     }
-    if let Some(access) = rcon {
-        if !running {
+    if let Some(access) = supervisor_guard.rcon_route(id) {
+        if !supervisor_guard.is_running(id).await {
             return Err(Failure::coded(StatusCode::CONFLICT, "server_not_running", format!("Server '{}' is not running", instance.name)));
         }
+        drop(supervisor_guard);
         return via_rcon(&access, payload).await;
     }
     Err(Failure::coded(
@@ -475,52 +469,49 @@ pub(crate) async fn stdin_for(supervisor: &tokio::sync::RwLock<crate::supervisor
 
 /// 관리 프로세스의 stdin으로 보낸다. 서버의 답은 콘솔로만 나오므로, 보낸 뒤 잠깐 새로 찍힌 줄을
 /// 모아 `data.response`로 돌려준다 (채팅·CLI가 결과를 보여 줄 수 있게)
-async fn via_stdin_for(supervisor: &tokio::sync::RwLock<crate::supervisor::Supervisor>, id: &str, payload: &Value) -> Outcome {
+async fn via_stdin_for(proc: &ManagedProcess, payload: &Value) -> Outcome {
     let Some(command) = payload.get("command").and_then(|v| v.as_str()) else {
         return Err(Failure::coded(StatusCode::BAD_REQUEST, "invalid_request", "Missing 'command' field"));
     };
-    let proc = supervisor.read().await.managed_store.get(id).await;
     // 보내기 직전의 커서: 그 뒤에 나온 줄만 답으로 모은다
-    let before = match &proc {
-        Some(p) => p.console_cursor().await,
-        None => 0,
-    };
-    let sent = supervisor.read().await.send_stdin_command(id, command).await;
-    let message = match sent {
-        Ok(m) => m,
-        Err(e) if e.downcast_ref::<crate::supervisor::managed_process::StdinFull>().is_some() => {
+    let mut next = proc.console_cursor().await;
+    if !proc.is_running() {
+        return Err(Failure::coded(StatusCode::INTERNAL_SERVER_ERROR, "internal_server_error", "stdin command failed: Process is no longer running"));
+    }
+    if let Err(e) = proc.send_command(command).await {
+        if e.is::<StdinFull>() {
             return Err(Failure::coded(StatusCode::SERVICE_UNAVAILABLE, "console_input_full", format!("stdin command failed: {}", e)));
         }
-        Err(e) => {
-            return Err(Failure::coded(StatusCode::INTERNAL_SERVER_ERROR, "internal_server_error", format!("stdin command failed: {}", e)));
-        }
-    };
-    let mut lines: Vec<String> = Vec::new();
-    if let Some(p) = proc {
-        // 최대 1.5초. 답이 오기 시작한 뒤 0.4초 동안 더 없으면 끝
-        let mut quiet = 0;
-        for _ in 0..15 {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            let new: Vec<String> = p
-                .get_console_since(before)
-                .await
-                .into_iter()
-                .filter(|l| l.source.is_server_output() && l.content.trim() != command.trim())
-                .map(|l| l.content)
-                .collect();
-            if new.len() > lines.len() {
-                lines = new;
-                quiet = 0;
-            } else if !lines.is_empty() {
-                quiet += 1;
-                if quiet >= 4 {
-                    break;
+        return Err(Failure::coded(StatusCode::INTERNAL_SERVER_ERROR, "internal_server_error", format!("stdin command failed: {}", e)));
+    }
+    // 최대 1.5초. 답이 오기 시작한 뒤 0.4초 동안 더 없으면 끝
+    let mut lines = Vec::new();
+    let mut quiet = 0;
+    let echo = command.trim();
+    'reply: for _ in 0..15 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let previous = lines.len();
+        for line in proc.get_console_since(next).await {
+            next = line.id + 1;
+            if line.source.is_server_output() && line.content.trim() != echo {
+                lines.push(line.content);
+                // 콘솔 한 버퍼 분량을 다 모으면 더 읽어도 답에 붙일 수 없다.
+                if lines.len() == DEFAULT_LOG_BUFFER {
+                    break 'reply;
                 }
+            }
+        }
+        if lines.len() > previous {
+            quiet = 0;
+        } else if !lines.is_empty() {
+            quiet += 1;
+            if quiet >= 4 {
+                break;
             }
         }
     }
     let data = if lines.is_empty() { Value::Null } else { json!({ "response": lines.join("\n"), "executed": command }) };
-    Ok(json!({ "success": true, "message": message, "data": data, "protocol": "stdin" }))
+    Ok(json!({ "success": true, "message": format!("Sent to stdin: {}", command), "data": data, "protocol": "stdin" }))
 }
 
 pub(crate) async fn rest_for(
@@ -871,38 +862,74 @@ mod tests {
         assert_eq!(module_errors(&module, "ja")["server_not_running"], "Server is off");
     }
 
+    async fn server_for(protocols: &str, port: u16, managed: bool) -> (IPCServer, String, tempfile::TempDir) {
+        use std::sync::Arc;
+        use tokio::sync::RwLock;
+        let tmp = tempfile::tempdir().unwrap();
+        let modules = tmp.path().join("modules");
+        let dir = modules.join("plain");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("module.toml"),
+            format!("[module]\nschema_version = 1\nname = \"plain\"\nversion = \"1.0.0\"\nentry = \"lifecycle.py\"\n[protocols]\nsupported = {protocols}\nrcon_port = {port}\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("lifecycle.py"), "").unwrap();
+        let instances = tmp.path().join("instances");
+        let mut sup = crate::supervisor::Supervisor::new_with_instances_dir(modules.to_str().unwrap(), instances.to_str().unwrap());
+        sup.initialize().await.unwrap();
+        let mut inst = crate::instance::ServerInstance::new("srv", "plain");
+        if !managed {
+            inst.module_settings.insert("managed_start".into(), json!(false));
+        }
+        let id = inst.id.clone();
+        sup.instance_store.add(inst.clone()).unwrap();
+        sup.tracker.track(&id, std::process::id());
+        // 시작이 하는 준비: 접속 정보를 만들고 모듈 config에 싣는다
+        sup.ensure_rcon_access(&inst).unwrap();
+        let state = IPCServer::new(Arc::new(RwLock::new(sup)), "127.0.0.1:0", crate::daemon_log::DaemonLogBuffer::new());
+        (state, id, tmp)
+    }
+
+    #[tokio::test]
+    async fn stdin_waits_for_the_same_process_without_holding_the_supervisor() {
+        use crate::supervisor::managed_process::run_dir;
+        use futures_util::FutureExt;
+        use std::io::Write;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (state, id, tmp) = server_for(r#"["stdin"]"#, port, true).await;
+        let run = run_dir(tmp.path());
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("token"), "test").unwrap();
+        let log = tmp.path().join("session.log");
+        std::fs::write(&log, "old\n").unwrap();
+        let pid = std::process::id();
+        let info = saba_runner::RunnerInfo { runner_pid: pid, pid, port, log: log.clone(), started_at: saba_runner::now(), cwd: None, format: saba_runner::RUNNER_FORMAT };
+        saba_runner::write_json(&saba_runner::runner_file(&run), &info).unwrap();
+        let proc = ManagedProcess::attach_runner(tmp.path(), None).await.unwrap();
+        state.supervisor.read().await.managed_store.insert(&id, proc).await;
+
+        // 한 번만 진행하면 입력은 대기열에 있고, 같은 런타임의 전달 작업은 아직 실행 전이다.
+        let payload = json!({ "command": "status" });
+        let request = rcon_for(&state.supervisor, &id, &payload);
+        tokio::pin!(request);
+        assert!(request.as_mut().now_or_never().is_none());
+        let sup = state.supervisor.try_write().expect("stdin delivery blocked the supervisor");
+        let proc = sup.managed_store.remove(&id).await.unwrap();
+        drop(sup);
+        assert_eq!(proc.get_recent_console(1).await[0].content, "status");
+        std::fs::OpenOptions::new().append(true).open(log).unwrap().write_all(b"status\nanswer\nanswer\n").unwrap();
+        let result = request.await.unwrap();
+        assert_eq!(result["message"], "Sent to stdin: status");
+        assert_eq!(result["data"], json!({ "executed": "status", "response": "answer\nanswer" }));
+    }
+
     /// RCON만 받는 모듈: 시작 때 만든 접속 정보로 127.0.0.1 RCON에 명령을 보낸다. stdin도 받는 모듈은 관리형 시작이면 RCON을 쓰지 않고,
     /// 관리형 시작을 끄면(콘솔 stdin 없음) RCON으로 보낸다
     #[tokio::test]
     async fn commands_reach_a_server_that_only_speaks_rcon() {
-        use std::sync::Arc;
-        use tokio::sync::RwLock;
-        async fn server_for(protocols: &str, port: u16, managed: bool) -> (IPCServer, String, tempfile::TempDir) {
-            let tmp = tempfile::tempdir().unwrap();
-            let modules = tmp.path().join("modules");
-            let dir = modules.join("plain");
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(
-                dir.join("module.toml"),
-                format!("[module]\nschema_version = 1\nname = \"plain\"\nversion = \"1.0.0\"\nentry = \"lifecycle.py\"\n[protocols]\nsupported = {protocols}\nrcon_port = {port}\n"),
-            )
-            .unwrap();
-            std::fs::write(dir.join("lifecycle.py"), "").unwrap();
-            let instances = tmp.path().join("instances");
-            let mut sup = crate::supervisor::Supervisor::new_with_instances_dir(modules.to_str().unwrap(), instances.to_str().unwrap());
-            sup.initialize().await.unwrap();
-            let mut inst = crate::instance::ServerInstance::new("srv", "plain");
-            if !managed {
-                inst.module_settings.insert("managed_start".into(), json!(false));
-            }
-            let id = inst.id.clone();
-            sup.instance_store.add(inst.clone()).unwrap();
-            sup.tracker.track(&id, std::process::id());
-            // 시작이 하는 준비: 접속 정보를 만들고 모듈 config에 싣는다
-            sup.ensure_rcon_access(&inst).unwrap();
-            let state = IPCServer::new(Arc::new(RwLock::new(sup)), "127.0.0.1:0", crate::daemon_log::DaemonLogBuffer::new());
-            (state, id, tmp)
-        }
         let body = |r: Outcome| async move {
             let r = crate::ipc::internal::InternalResponse::from(r);
             (r.status, r.body)

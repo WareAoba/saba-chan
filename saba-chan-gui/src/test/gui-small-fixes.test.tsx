@@ -3,7 +3,7 @@ import { memo, useEffect } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import ExtensionSlot from '../components/ExtensionSlot';
 import { useModalClose } from '../hooks/useModalClose';
-import type { HighlightRule, ModuleInfo } from '../types/daemon';
+import type { HighlightRule } from '../types/daemon';
 import { getCachedRules, highlightLine } from '../utils/syntaxHighlight';
 
 let slots: Record<string, { ext: string; Component: unknown; meta: object }[]> = {};

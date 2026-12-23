@@ -62,7 +62,7 @@ function CommandModal({ server, modules }: CommandModalProps) {
 
     // 히스토리 추가 시 자동 스크롤
     useEffect(() => {
-        historyEndRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+        if (history.length) historyEndRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     }, [history]);
 
     // Tab 자동완성 & 방향키 힌트 탐색
@@ -207,7 +207,7 @@ function CommandModal({ server, modules }: CommandModalProps) {
                         typeof responseObj === 'object' ? JSON.stringify(responseObj, null, 2) : String(responseObj);
                     detailParts.push(`Response: ${respStr}`);
                 }
-                if (responseText && responseText.trim()) {
+                if (responseText?.trim()) {
                     detailParts.push(`Raw: ${responseText}`);
                 }
                 if (detailParts.length > 0) detail = detailParts.join('\n');

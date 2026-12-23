@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { type HostWindow, HostWindowContext, isAppRoute } from '../../extensions/host';
 import ExtensionSlot from '../ExtensionSlot';
 import './DesktopOverlay.css';
@@ -22,7 +23,8 @@ function initialScale() {
  * 서버를 켜고 끄는 일은 데몬 API로 한다. 익스텐션(host.run)은 트레이 팝업처럼 이 PC 데몬의 서버만 정지·재시작할 수 있다
  */
 export function DesktopOverlay() {
-    const rootRef = useRef<HTMLDivElement>(null);
+    const { t } = useTranslation('gui');
+    const rootRef = useRef<HTMLFieldSetElement>(null);
     const { servers, run } = useQuickServers(REFRESH_MS);
     const [scale, setScale] = useState(initialScale);
     const serversRef = useRef(servers);
@@ -84,6 +86,7 @@ export function DesktopOverlay() {
     const press = useRef<{ x: number; y: number; dragging: boolean } | null>(null);
     const onPointerDown = (e: React.PointerEvent) => {
         if (e.button !== 0) return;
+        if (e.target instanceof Element && e.target.closest('button, a, input, select, textarea, [role="button"]')) return;
         press.current = { x: e.screenX, y: e.screenY, dragging: false };
     };
     const onPointerMove = (e: React.PointerEvent) => {
@@ -108,9 +111,10 @@ export function DesktopOverlay() {
 
     return (
         <HostWindowContext.Provider value={hostWindow}>
-            <div
+            <fieldset
                 ref={rootRef}
                 className="desktop-overlay"
+                aria-label={t('desktop_overlay.setting_label')}
                 onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}
                 onPointerUp={onPointerUp}
@@ -119,10 +123,22 @@ export function DesktopOverlay() {
                 }}
                 onContextMenu={onContextMenu}
             >
+                <button
+                    type="button"
+                    className="desktop-overlay-open"
+                    aria-label={t('desktop_overlay.menu_open_app')}
+                    onClick={() => window.api.overlayAction('open_app')}
+                    onKeyDown={(e) => {
+                        if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+                            e.preventDefault();
+                            window.api.overlayMenu();
+                        }
+                    }}
+                />
                 <div className="desktop-overlay-zoom" style={{ zoom: scale / 100 }}>
                     <ExtensionSlot slotId="Desktop.overlay" />
                 </div>
-            </div>
+            </fieldset>
         </HostWindowContext.Provider>
     );
 }

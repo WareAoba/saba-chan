@@ -1,9 +1,11 @@
 /**
  * 개발용 가짜 window.api — Tauri 셸 없이 `npm run dev`로 브라우저에서 화면을 볼 때만 쓴다.
- * index.tsx가 DEV 빌드이고 window.api가 없을 때만 설치한다. 프로덕션 번들에는 들어가지 않는다.
+ * index.tsx에서 실제 브리지 다음, 번역 초기화 전에 읽는다.
  */
 import type { SabaApi } from '../api/createApi';
 import { mockStorage } from './mockStorage';
+
+const preview = import.meta.env.DEV && !window.api;
 
 const mockChannels = {
     chatbot: ['111'],
@@ -130,7 +132,7 @@ const modules: MockModule[] = [
     },
 ];
 
-let servers: Record<string, unknown>[] = [
+let servers: Record<string, unknown>[] = preview ? [
     {
         id: 'srv-1',
         name: '야생 서버',
@@ -172,7 +174,7 @@ let servers: Record<string, unknown>[] = [
         port: 25566,
         server_version: '1.20.4',
     },
-];
+] : [];
 
 const consoleLines = [
     '[12:00:01] [Server thread/INFO]: Starting minecraft server version 1.21.1',
@@ -186,7 +188,7 @@ const mockSpans = (text: string) => {
     const found: [number, number, string][] = [];
     const add = (re: RegExp, token: string, group = 0) => {
         for (const m of text.matchAll(re)) {
-            const start = m.index! + m[0].indexOf(m[group]);
+            const start = m.index + m[0].indexOf(m[group]);
             found.push([start, start + m[group].length, token]);
         }
     };
@@ -365,21 +367,21 @@ const mockBoard = (guildId: string) => {
     return { guildId, instances: MOCK_STAIR_SERVERS, items };
 };
 // 주소 뒤에 ?daemon=stopped&bot=running 처럼 붙이면 상태 표시를 바꿔 볼 수 있다
-const params = new URLSearchParams(globalThis.location?.search || '');
-const mockBot = params.get('bot') || 'stopped';
-const mockDaemonUp = params.get('daemon') !== 'stopped';
-const mockUpdate = params.get('update'); // ok | fail
-const mockNoServers = params.get('servers') === '0'; // 빈 화면 보기
-const mockFailed = params.get('failed') // 불러오지 못한 모듈 보기
+const params = preview ? new URLSearchParams(window.location.search) : null;
+const mockBot = params?.get('bot') || 'stopped';
+const mockDaemonUp = params?.get('daemon') !== 'stopped';
+const mockUpdate = params?.get('update'); // ok | fail
+const mockNoServers = params?.get('servers') === '0'; // 빈 화면 보기
+const mockFailed = params?.get('failed') // 불러오지 못한 모듈 보기
     ? [{ path: 'modules/terraria', error: "module.toml: unknown field 'protocl' (did you mean 'protocol'?)" }]
     : [];
-const mockMac = params.get('mac') === '1'; // 모듈 없이 처음 연 맥(Apple 실리콘) 보기
+const mockMac = params?.get('mac') === '1'; // 모듈 없이 처음 연 맥(Apple 실리콘) 보기
 // 처음 시작하기 가이드 보기: ?discord=1 연결됨, ?started=0 아직 한 번도 안 켬, ?running=1 불러올 폴더의 서버가 켜져 있음
-const mockDiscord = params.get('discord') === '1';
-const mockStarted = params.get('started') !== '0';
-const mockRunningFolder = params.get('running') === '1';
-const mockNoUpdates = params.get('updates') === '0'; // 사바 스토리지: 모두 최신
-let mockModulesInstalled = !mockMac && params.get('modules') !== '0'; // ?modules=0 모듈 없이 처음 연 PC
+const mockDiscord = params?.get('discord') === '1';
+const mockStarted = params?.get('started') !== '0';
+const mockRunningFolder = params?.get('running') === '1';
+const mockNoUpdates = params?.get('updates') === '0'; // 사바 스토리지: 모두 최신
+let mockModulesInstalled = !mockMac && params?.get('modules') !== '0'; // ?modules=0 모듈 없이 처음 연 PC
 const settings = {};
 // 받을 수 있는 모듈 (릴레이 0.1.13 카탈로그 모양). 맥 보기에서는 데몬처럼 OS·CPU를 판정해 싣는다
 const ICON = (m: string) => `https://raw.githubusercontent.com/WareAoba/saba-chan-modules/7c3454c70064459b8f4f82c1cd492e590e29e6cc/${m}/icon.png`;
@@ -792,7 +794,8 @@ const impl: Record<string, MockFn> = {
     },
     relayNodeModeration: (guildId) => ok({ guildId, ...mockModeration }),
     relayModChannel: (_guildId, channelId, patch) => {
-        const c = mockModeration.channels.find((x) => x.id === channelId)!;
+        const c = mockModeration.channels.find((x) => x.id === channelId);
+        if (!c) return ok({ success: false, error: 'channel_not_found' });
         if (patch.name) c.name = patch.name;
         if ('topic' in patch) c.topic = patch.topic;
         if ('slowmode' in patch) c.slowmode = patch.slowmode;
@@ -1084,7 +1087,7 @@ const impl: Record<string, MockFn> = {
     onStatusUpdate: (cb) => setTimeout(() => cb({ step: 'ready', message: 'ready' }), 50),
 };
 
-export function installMockApi() {
+if (preview) {
     const noop = () => ok({});
     window.api = new Proxy(impl, {
         get(target, prop) {

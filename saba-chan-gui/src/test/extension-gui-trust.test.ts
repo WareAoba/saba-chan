@@ -1,8 +1,9 @@
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApi } from '../api/createApi';
 import { ExtensionProvider, useExtensions } from '../contexts/ExtensionContext';
 import { useUIStore } from '../stores/useUIStore';
+import { required, toastCalls } from './assertions';
 
 const docker = (gui_allowed: boolean) => ({
     id: 'docker',
@@ -16,7 +17,7 @@ function mount() {
     return renderHook(() => useExtensions(), { wrapper: ExtensionProvider });
 }
 
-const modal = () => useUIStore.getState().modal!;
+const modal = () => useUIStore.getState().modal;
 
 describe('확인되지 않은 익스텐션의 GUI 번들 (gui_allowed)', () => {
     beforeEach(() => {
@@ -27,6 +28,7 @@ describe('확인되지 않은 익스텐션의 GUI 번들 (gui_allowed)', () => {
         window.api.extensionI18n = vi.fn().mockResolvedValue(null);
     });
     afterEach(() => {
+        cleanup();
         for (const k of [
             'extensionList',
             'extensionGuiBundle',
@@ -49,9 +51,9 @@ describe('확인되지 않은 익스텐션의 GUI 번들 (gui_allowed)', () => {
         mount();
         await waitFor(() => expect(modal()?.type).toBe('question'));
         expect(window.api.extensionGuiBundle).not.toHaveBeenCalled();
-        expect(modal().message).toContain('docker');
+        expect(modal()?.message).toContain('docker');
 
-        await act(async () => modal().buttons[0].action());
+        await act(async () => required(modal()).buttons[0].action());
         expect(window.api.sandboxAllowExtensionGui).toHaveBeenCalledWith('ext-docker');
         await waitFor(() => expect(window.api.extensionGuiBundle).toHaveBeenCalledWith('docker'));
     });
@@ -61,9 +63,9 @@ describe('확인되지 않은 익스텐션의 GUI 번들 (gui_allowed)', () => {
         window.api.sandboxAllowExtensionGui = vi.fn().mockResolvedValue({ success: false, error_code: 'canceled' });
         mount();
         await waitFor(() => expect(modal()?.type).toBe('question'));
-        await act(async () => modal().buttons[0].action());
+        await act(async () => required(modal()).buttons[0].action());
         expect(window.api.sandboxAllowExtensionGui).toHaveBeenCalledWith('ext-docker');
-        expect(vi.mocked(window.showToast!).mock.calls.filter((c) => c[1] === 'error')).toEqual([]);
+        expect(toastCalls().filter((c) => c[1] === 'error')).toEqual([]);
         expect(window.api.extensionList).toHaveBeenCalledTimes(1);
         expect(window.api.extensionGuiBundle).not.toHaveBeenCalled();
     });
@@ -73,7 +75,7 @@ describe('확인되지 않은 익스텐션의 GUI 번들 (gui_allowed)', () => {
         window.api.sandboxAllowExtensionGui = vi.fn();
         const { result } = mount();
         await waitFor(() => expect(modal()?.type).toBe('question'));
-        act(() => modal().buttons[1].action());
+        act(() => required(modal()).buttons[1].action());
         expect(modal()).toBeNull();
 
         await act(async () => result.current.refreshExtensions());

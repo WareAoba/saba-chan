@@ -196,6 +196,16 @@ impl ProcessTracker {
         self.lock().get(server_name).map(|p| p.pid)
     }
 
+    /// 모듈이 정지를 접수한 뒤 PID를 확인한다. 확인과 삭제 사이에 새로 추적한 프로세스를 놓치지 않는다.
+    pub(crate) fn untrack_if_exited(&self, server_name: &str) -> bool {
+        let mut processes = self.lock();
+        if processes.get(server_name).is_some_and(|p| !is_process_alive(p.pid)) {
+            processes.remove(server_name);
+            return true;
+        }
+        false
+    }
+
     /// 추적을 멈춘다. 추적하던 서버였으면 true
     pub fn untrack(&self, server_name: &str) -> bool {
         let removed = self.lock().remove(server_name).is_some();

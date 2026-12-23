@@ -164,7 +164,7 @@ async fn repair(ctx: &Ctx) -> Result<()> {
         .filter_map(|k| todo.iter().find(|i| i.get("component") == Some(k)).cloned())
         .collect();
     let failed = r.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) || !unavailable.is_empty();
-    if !repaired.is_empty() && !(failed && ctx.out.json) {
+    if !(repaired.is_empty() || failed && ctx.out.json) {
         ctx.out.done(&t!("update.repaired", list = names(&repaired)), &r);
     }
     if failed {
@@ -821,7 +821,7 @@ fn last_rows(r: &Value) -> Vec<(String, String)> {
         rows.push((t!("col.what"), t!("update.last_reverted", version = s(res, "version"), from = s(res, "replaced_by"))));
     }
     // 다 되돌리지 못했으면 원문에 되살리는 차례가 있다
-    if let Some(m) = res.get("message").and_then(Value::as_str).filter(|m| !m.is_empty() && !(reverted && ok)) {
+    if let Some(m) = res.get("message").and_then(Value::as_str).filter(|m| !(m.is_empty() || reverted && ok)) {
         rows.push((t!("col.what"), m.to_string()));
     }
     rows

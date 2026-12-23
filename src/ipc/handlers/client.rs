@@ -13,13 +13,17 @@ const HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3
 /// 이만큼 heartbeat가 없으면 클라이언트를 정리한다 (등록 응답의 `timeout_ms`와 같은 값)
 const CLIENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 
-/// POST /api/daemon/shutdown — 데몬 강제 종료 (CLI 등 외부에서 호출)
+/// POST /api/daemon/shutdown — 데몬 정상 종료 요청. 백업 중이면 강제 종료까지 더 기다리게 한다.
 pub async fn daemon_shutdown(
     State(state): State<IPCServer>,
 ) -> impl IntoResponse {
     tracing::info!("[Shutdown] Daemon shutdown requested via API");
     state.request_shutdown();
-    (StatusCode::OK, Json(json!({"success": true, "message": "Shutdown initiated"}))).into_response()
+    let mut reply = json!({"success": true, "message": "Shutdown initiated"});
+    if state.update_state.backups.try_write().is_err() {
+        reply["backup_in_progress"] = json!(true);
+    }
+    (StatusCode::OK, Json(reply)).into_response()
 }
 
 /// POST /api/client/register — 클라이언트(GUI/CLI) 등록
@@ -164,21 +168,13 @@ pub async fn daemon_console(
 fn read_daemon_log(state: &IPCServer, since: Option<u64>, count: Option<usize>, spans: bool) -> serde_json::Value {
     let buffer = &state.daemon_log_buffer;
     let mut lines = serde_json::to_value(buffer.get_since(since, count)).unwrap_or_else(|_| json!([]));
-    if spans {
-        let hl = crate::supervisor::highlight::daemon_log();
-        for line in lines.as_array_mut().into_iter().flatten() {
-            let spans: Vec<serde_json::Value> = line
-                .get("message")
-                .and_then(|m| m.as_str())
-                .map(|m| hl.spans(m).into_iter().map(|(s, e, t)| json!([s, e, t])).collect())
-                .unwrap_or_default();
-            if let Some(obj) = line.as_object_mut() {
-                obj.insert("spans".to_string(), serde_json::Value::Array(spans));
-            }
-        }
-    }
     let count = lines.as_array().map_or(0, Vec::len);
-    json!({ "lines": lines, "count": count, "epoch": buffer.epoch() })
+    if spans && let Some(entries) = lines.as_array_mut().filter(|v| !v.is_empty()) {
+        crate::supervisor::highlight::daemon_log().add_spans(entries, "message");
+    }
+    let mut result = json!({ "count": count, "epoch": buffer.epoch() });
+    result["lines"] = lines;
+    result
 }
 
 /// GET /api/daemon/console/stream?since=&epoch=&count=200&spans=1 — 데몬 로그 스트림 (SSE, 인스턴스 콘솔 스트림과 같은 모양)
@@ -516,11 +512,19 @@ mod linux_launch_tests {
     #[tokio::test]
     async fn the_cli_counts_as_opened_only_when_it_shows_up() {
         let tag = uuid::Uuid::new_v4().to_string();
-        assert_eq!(wait_for_tagged_cli(&tag, "sleep", std::time::Duration::from_millis(300)).await, None);
-        let mut child = std::process::Command::new("sleep").arg("30").env(crate::boot_selector::LAUNCH_TAG_ENV, &tag).spawn().unwrap();
-        assert_eq!(wait_for_tagged_cli(&tag, "sleep", std::time::Duration::from_secs(5)).await, Some(child.id()));
-        let _ = child.kill();
-        let _ = child.wait();
+        let tmp = tempfile::tempdir().unwrap();
+        let name = "saba-test-cli";
+        assert_eq!(
+            wait_for_tagged_cli(&tag, name, std::time::Duration::from_millis(300)).await,
+            None
+        );
+        let mut child = crate::boot_selector::spawn_test_client(
+            &tmp.path().join(name),
+            Some((crate::boot_selector::LAUNCH_TAG_ENV, &tag)),
+        );
+        let found = wait_for_tagged_cli(&tag, name, std::time::Duration::from_secs(5)).await;
+        child.wait().unwrap();
+        assert_eq!(found, Some(child.id()));
     }
 }
 

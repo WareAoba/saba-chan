@@ -46,7 +46,7 @@ impl DaemonLogBuffer {
 
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(VecDeque::with_capacity(capacity.min(1024)))),
+            inner: Arc::new(Mutex::new(VecDeque::with_capacity(capacity.min(DEFAULT_DAEMON_LOG_CAPACITY / 16)))),
             next_id: Arc::new(AtomicU64::new(1)),
             capacity,
             epoch: crate::supervisor::managed_process::next_epoch(),
@@ -82,23 +82,11 @@ impl DaemonLogBuffer {
         let buf = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let count = count.unwrap_or(200);
 
-        match since {
-            Some(since_id) => buf
-                .iter()
-                .filter(|e| e.id >= since_id)
-                .take(count)
-                .cloned()
-                .collect(),
-            None => buf
-                .iter()
-                .rev()
-                .take(count)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .cloned()
-                .collect(),
-        }
+        let start = match since {
+            Some(id) => buf.partition_point(|e| e.id < id),
+            None => buf.len().saturating_sub(count),
+        };
+        buf.range(start..).take(count).cloned().collect()
     }
 
     /// `keep`을 만족하는 최근 항목을 최대 `count`개, 오래된 것부터
@@ -184,80 +172,73 @@ impl<S: Subscriber> Layer<S> for DaemonLogLayer {
 
 // ─── Daemon-Only Terminal Loop ───────────────────────────────
 
-/// 데몬만 켠 모드(GUI·CLI 없음)에서 서버 콘솔 줄을 stderr에 찍는다.
-/// 데몬 자체 tracing 로그는 이미 stderr로 출력되므로 여기서는
-/// 관리형 프로세스 콘솔 로그만 표시합니다.
+/// 데몬 단독 실행에서는 현재 붙은 프로세스의 출력만 터미널로 보낸다.
 pub async fn daemon_terminal_loop(
     supervisor: Arc<tokio::sync::RwLock<crate::supervisor::Supervisor>>,
     shutdown: tokio_util::sync::CancellationToken,
 ) {
     use std::io::Write;
 
-    // instance_id → last seen log id
-    let mut process_cursors: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
-
+    let mut cursors = std::collections::HashMap::new();
     loop {
-        tokio::select! {
-            _ = shutdown.cancelled() => {
-                eprintln!("\n[DaemonOnly] Terminal loop shutting down");
-                break;
-            }
-            _ = tokio::time::sleep(tokio::time::Duration::from_millis(500)) => {}
-        }
-
-        // ── Collect process console logs (async 구간) ──
-        // stderr lock은 Send가 아니므로 await 경계를 넘기지 않는다.
-        let mut output_lines: Vec<String> = Vec::new();
-
-        let sup = supervisor.read().await;
-        let instances = sup.instance_store.list();
-        for inst in instances {
-            let cursor = process_cursors.get(&inst.id).copied();
-            if let Ok(result) = sup.get_console_output(&inst.id, cursor, Some(200)).await {
-                let lines = live_console_lines(&result);
-                if lines.is_empty() && result.get("source").is_some() {
-                    // 꺼졌다: 다시 켜면 줄 번호가 처음부터라 커서를 버린다
-                    process_cursors.remove(&inst.id);
-                }
-                for line in lines {
-                    let id = line.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
-                    let content = line.get("content").and_then(|v| v.as_str()).unwrap_or("");
-                    let level = line.get("level").and_then(|v| v.as_str()).unwrap_or("info");
-                    let level_tag = match level {
-                        "error" => "\x1b[31mERROR\x1b[0m",
-                        "warn" => "\x1b[33m WARN\x1b[0m",
-                        _ => " INFO",
-                    };
-                    output_lines.push(format!(
-                        " {} \x1b[35m[{}]\x1b[0m {}",
-                        level_tag,
-                        inst.name,
-                        content
-                    ));
-                    process_cursors.insert(inst.id.clone(), id + 1);
-                }
-            }
-        }
-        drop(sup); // RwLock 해제
-
-        // ── Write to stderr (sync 구간) ──
-        if !output_lines.is_empty() {
+        // 읽는 동안 들어온 줄도 놓치지 않는다. 출력이 몰리면 0.5초마다 모아서 쓴다.
+        let changed = crate::supervisor::managed_process::CONSOLE_CHANGED.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        let lines = tokio::select! {
+            _ = shutdown.cancelled() => break,
+            lines = terminal_lines(&supervisor, &mut cursors) => lines,
+        };
+        if !lines.is_empty() {
             let stderr = std::io::stderr();
             let mut out = stderr.lock();
-            for line in &output_lines {
-                let _ = writeln!(out, "{}", line);
+            for line in lines {
+                let _ = writeln!(out, "{line}");
             }
         }
+        tokio::select! {
+            _ = shutdown.cancelled() => break,
+            _ = async {
+                tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+                changed.await;
+            } => {}
+        }
     }
+    eprintln!("\n[DaemonOnly] Terminal loop shutting down");
 }
 
-/// 콘솔 조회 결과 중 터미널에 찍을 줄. 꺼진 인스턴스의 디스크 로그(`source: "disk"`)는 지난 기록이고
-/// `since`를 무시하므로 찍지 않는다 (찍으면 같은 줄을 매번 다시 찍는다)
-fn live_console_lines(result: &serde_json::Value) -> &[serde_json::Value] {
-    if result.get("source").and_then(|v| v.as_str()) == Some("disk") {
-        return &[];
+async fn terminal_lines(
+    supervisor: &tokio::sync::RwLock<crate::supervisor::Supervisor>,
+    cursors: &mut std::collections::HashMap<String, (u64, u64)>,
+) -> Vec<String> {
+    use crate::supervisor::managed_process::LogLevel;
+
+    let sources = {
+        let sup = supervisor.read().await;
+        sup.managed_store.snapshot().await.into_iter().filter_map(|(id, proc)| {
+            let instance = sup.instance_store.get(&id)?;
+            Some((id, instance.name.clone(), proc))
+        }).collect::<Vec<_>>()
+    };
+    let mut output = Vec::new();
+    let previous = std::mem::take(cursors);
+    for (id, name, proc) in sources {
+        let epoch = proc.console_epoch().await;
+        let since = previous.get(&id).filter(|(old, _)| *old == epoch).map(|(_, next)| *next);
+        let (_, lines) = proc.console_snapshot(since, 200).await;
+        if let Some(next) = lines.last().map(|line| line.id + 1).or(since) {
+            cursors.insert(id, (epoch, next));
+        }
+        for line in lines {
+            let tag = match line.level {
+                LogLevel::Error => "\x1b[31mERROR\x1b[0m",
+                LogLevel::Warn => "\x1b[33m WARN\x1b[0m",
+                _ => " INFO",
+            };
+            output.push(format!(" {tag} \x1b[35m[{name}]\x1b[0m {}", line.content));
+        }
     }
-    result.get("lines").and_then(|v| v.as_array()).map_or(&[], Vec::as_slice)
+    output
 }
 
 // ─── Tests ───────────────────────────────────────────────────
@@ -266,14 +247,48 @@ fn live_console_lines(result: &serde_json::Value) -> &[serde_json::Value] {
 mod tests {
     use super::*;
 
-    // 꺼진 인스턴스는 디스크 로그로 답하는데, 그 답은 since를 무시해 같은 200줄을 0.5초마다 다시 찍었다
-    #[test]
-    fn the_terminal_shows_only_live_console_lines() {
-        let line = serde_json::json!({ "id": 3, "content": "hi" });
-        let live = serde_json::json!({ "success": true, "lines": [line.clone()], "running": true });
-        assert_eq!(live_console_lines(&live), &[line.clone()][..]);
-        let disk = serde_json::json!({ "success": true, "lines": [line], "running": false, "source": "disk" });
-        assert!(live_console_lines(&disk).is_empty(), "past log on disk is not live output");
+    #[tokio::test]
+    async fn terminal_shutdown_does_not_wait_for_a_busy_supervisor() {
+        use tokio::time::{sleep, timeout, Duration};
+        let tmp = tempfile::tempdir().unwrap();
+        let sup = crate::supervisor::Supervisor::new_with_instances_dir(
+            tmp.path().join("modules").to_str().unwrap(),
+            tmp.path().join("instances").to_str().unwrap(),
+        );
+        let sup = Arc::new(tokio::sync::RwLock::new(sup));
+        let _busy = sup.write().await;
+        let stop = tokio_util::sync::CancellationToken::new();
+        let task = tokio::spawn(daemon_terminal_loop(sup.clone(), stop.clone()));
+        sleep(Duration::from_millis(600)).await;
+        stop.cancel();
+        timeout(Duration::from_secs(1), task).await.expect("shutdown stalled on a server operation").unwrap();
+    }
+
+    #[tokio::test]
+    async fn terminal_skips_offline_history_and_follows_a_replaced_process() {
+        use crate::supervisor::managed_process::{self, LogLevel, ManagedProcess};
+        let tmp = tempfile::tempdir().unwrap();
+        let mut sup = crate::supervisor::Supervisor::new_with_instances_dir(
+            tmp.path().join("modules").to_str().unwrap(),
+            tmp.path().join("instances").to_str().unwrap(),
+        );
+        let mut instance = crate::instance::ServerInstance::new("example", "game");
+        instance.id = "srv".into();
+        sup.instance_store.add(instance).unwrap();
+        let log = managed_process::console_log_path(&sup.instance_store.instance_dir("srv"));
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(log, "yesterday\n").unwrap();
+        let sup = tokio::sync::RwLock::new(sup);
+        let mut cursors = std::collections::HashMap::new();
+        assert!(terminal_lines(&sup, &mut cursors).await.is_empty());
+        for message in ["first", "second"] {
+            let proc = ManagedProcess::create_reattached_stub(std::process::id(), &tmp.path().join(message)).await;
+            proc.push_system_line(message.into(), LogLevel::Info).await;
+            sup.read().await.managed_store.insert("srv", proc).await;
+            let lines = terminal_lines(&sup, &mut cursors).await;
+            assert!(lines.last().is_some_and(|line| line.ends_with(message)));
+            assert!(terminal_lines(&sup, &mut cursors).await.is_empty());
+        }
     }
 
     #[test]
@@ -346,6 +361,9 @@ mod tests {
         // IDs 6-10 remain (oldest evicted)
         assert_eq!(entries[0].id, 6);
         assert_eq!(entries[4].id, 10);
+        assert_eq!(buf.get_since(Some(1), Some(1))[0].id, 6);
+        assert_eq!(buf.get_since(Some(9), Some(1))[0].id, 9);
+        assert!(buf.get_since(Some(u64::MAX), None).is_empty());
     }
 
     #[test]

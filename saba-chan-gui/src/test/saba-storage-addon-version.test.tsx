@@ -6,6 +6,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApi } from '../api/createApi';
 import i18n from '../i18n';
+import { required } from './assertions';
 
 const ext = vi.hoisted(() => ({ extensions: [] as Record<string, unknown>[], refreshExtensions: vi.fn() }));
 vi.mock('../contexts/ExtensionContext', () => ({
@@ -66,7 +67,7 @@ afterEach(() => {
     delete (window as { api?: unknown }).api;
 });
 
-const pane = () => document.querySelector('.saba-storage-pane:not([hidden])')!;
+const pane = () => required(document.querySelector('.saba-storage-pane:not([hidden])'));
 
 async function openTab(index: number) {
     render(
@@ -79,7 +80,7 @@ async function openTab(index: number) {
 }
 
 async function chooseFromMenu(label: string) {
-    await act(async () => fireEvent.contextMenu(pane().querySelector('.ss-cards .ss-card')!));
+    await act(async () => fireEvent.contextMenu(required(pane().querySelector('.ss-cards .ss-card'))));
     await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: label })));
 }
 
@@ -93,6 +94,24 @@ async function pick012() {
 }
 
 describe('모듈 버전 선택', () => {
+    it('버전 목록은 방향키로 설치된 버전과 내려진 버전을 건너뛰고 선택만 바꾼다', async () => {
+        fakeApi({});
+        await openTab(1);
+        await chooseFromMenu(tr('version_choose'));
+        const first = await screen.findByRole('radio', { name: /0\.1\.12/ });
+        const last = screen.getByRole('radio', { name: /0\.1\.10/ });
+        act(() => first.focus());
+        fireEvent.keyDown(first, { key: 'ArrowDown' });
+        fireEvent.keyUp(first, { key: 'ArrowDown' });
+        await waitFor(() => expect(last).toHaveFocus());
+        expect(last).toHaveAttribute('aria-checked', 'true');
+        fireEvent.keyDown(last, { key: 'ArrowRight' });
+        await waitFor(() => expect(first).toHaveFocus());
+        fireEvent.keyUp(first, { key: 'ArrowRight' });
+        expect(first).toHaveAttribute('aria-checked', 'true');
+        expect(window.api.addonPin).not.toHaveBeenCalled();
+    });
+
     it('창은 데몬이 준 버전을 보여 주고, 내려진 버전과 설치된 버전은 고를 수 없으며 뺀 버전 수를 알린다', async () => {
         fakeApi({});
         await openTab(1);
@@ -199,7 +218,7 @@ describe('모듈 버전 선택', () => {
     it('고정되지 않은 카드에는 자동 업데이트로 돌아가기가 없다', async () => {
         fakeApi({});
         await openTab(1);
-        await act(async () => fireEvent.contextMenu(pane().querySelector('.ss-cards .ss-card')!));
+        await act(async () => fireEvent.contextMenu(required(pane().querySelector('.ss-cards .ss-card'))));
         expect(screen.getByRole('menuitem', { name: tr('version_choose') })).toBeTruthy();
         expect(screen.queryByRole('menuitem', { name: tr('version_unpin') })).toBeNull();
     });
@@ -220,7 +239,7 @@ describe('버전 선택 브리지', () => {
     const setup = () => {
         const invoke = vi.fn().mockResolvedValue({ status: 200, data: { success: true } });
         const { api } = createApi({ invoke, hub: { dispatch: vi.fn() } as never });
-        return { api, sent: () => invoke.mock.calls.at(-1)![1] };
+        return { api, sent: () => required(invoke.mock.lastCall)[1] };
     };
 
     it('버전 목록·고정·고정 풀기를 데몬 라우트로 부른다', async () => {

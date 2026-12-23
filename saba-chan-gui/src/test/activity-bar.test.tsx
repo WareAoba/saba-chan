@@ -27,6 +27,25 @@ describe('ActivityBar', () => {
         delete (window.api as Partial<typeof window.api>).daemonEventsLive;
         delete (window.api as Partial<typeof window.api>).auditList;
         delete (window.api as Partial<typeof window.api>).daemonConsole;
+        delete (window.api as Partial<typeof window.api>).daemonConsoleStream;
+        Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+    });
+
+    it('활동 줄은 창에 복귀하면 바로 갱신하고 표시가 끝난 뒤에는 경과 시간을 재지 않는다', async () => {
+        const first = entry();
+        window.api.auditList = vi.fn().mockResolvedValue({ entries: [first] }) as never;
+        render(<ActivityBar />);
+        await flush();
+        for (const hidden of [true, false]) {
+            Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+            fireEvent(document, new Event('visibilitychange'));
+        }
+        await flush();
+        expect(window.api.auditList).toHaveBeenCalledTimes(2);
+        await act(async () => vi.advanceTimersByTimeAsync(7000));
+        await act(async () => vi.advanceTimersByTimeAsync(500)); // 활동 줄 전환 애니메이션
+        expect(screen.getByText('Click to view the daemon console log')).toBeInTheDocument();
+        expect(vi.getTimerCount()).toBe(1);
     });
 
     it('최신 감사 1건을 한 줄로 보이고, 다음 폴링에서 바뀐다', async () => {
@@ -163,17 +182,59 @@ describe('ActivityBar', () => {
 
         act(() => update({ epoch: 100, lines: [line(8, 'second')] }));
         expect(screen.getByText('second')).toBeInTheDocument();
-        act(() => update({ epoch: 200, reset: true, lines: [line(1, 'again')] }));
+        // 보관 한도나 재시작으로 줄 수가 같아도 내용의 높이는 바뀐다.
+        const log = screen.getByRole('log');
+        Object.defineProperty(log, 'scrollHeight', { value: 400 });
+        act(() => update({ epoch: 200, reset: true, lines: [line(1, 'again'), line(2, 'ready')] }));
         expect(screen.queryByText('first')).toBeNull();
         expect(screen.getByText('again')).toBeInTheDocument();
+        expect(log.scrollTop).toBe(400);
+        log.scrollTop = 100;
+        fireEvent.scroll(log);
+        act(() => update({ epoch: 200, lines: [line(3, 'next')] }));
+        expect(log.scrollTop).toBe(100);
         // 스트림이 열려 있는 동안은 다시 묻지 않는다
         await act(async () => {
             vi.advanceTimersByTime(5000);
         });
         expect(window.api.daemonConsole).toHaveBeenCalledTimes(1);
+        Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+        fireEvent(document, new Event('visibilitychange'));
+        act(() => update({ epoch: 200, lines: [line(4, 'late')] }));
+        Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+        expect(screen.queryByText('late')).toBeNull();
         unmount();
         expect(close).toHaveBeenCalledTimes(1);
         delete (window.api as Partial<typeof window.api>).daemonConsoleStream;
+    });
+
+    it('스트림을 여는 중에 끝나도 늦은 줄을 버리고 창 복귀 시 기다리지 않고 이어 읽는다', async () => {
+        window.api.auditList = vi.fn().mockResolvedValue({ entries: [] }) as never;
+        const line = (id: number, message: string) => ({ id, timestamp: Date.now(), level: 'info', target: 'x', message });
+        const read = vi.fn().mockResolvedValueOnce({ epoch: 1, lines: [line(20, 'old')] })
+            .mockResolvedValueOnce({ epoch: 2, lines: [] })
+            .mockResolvedValue({ epoch: 2, lines: [line(1, 'fresh')] });
+        window.api.daemonConsole = read;
+        const close = vi.fn();
+        window.api.daemonConsoleStream = vi.fn(async (_opts, send, end) => {
+            end();
+            send({ epoch: 1, lines: [line(21, 'late')] });
+            return close;
+        }) as typeof window.api.daemonConsoleStream;
+        render(<ActivityBar />);
+        await flush();
+        fireEvent.click(screen.getByRole('button'));
+        await flush();
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(screen.queryByText('late')).toBeNull();
+        for (const hidden of [true, false]) {
+            Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+            fireEvent(document, new Event('visibilitychange'));
+        }
+        await flush();
+        expect(read.mock.calls[1][0]).toEqual({ since: 21 });
+        expect(screen.getByText('fresh')).toBeInTheDocument();
+        expect(screen.queryByText('old')).toBeNull();
     });
 
     it('ago는 초·분·시간 단위로 쓴다', () => {

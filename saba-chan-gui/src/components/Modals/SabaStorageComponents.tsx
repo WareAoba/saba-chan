@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import CustomDropdown from '../CustomDropdown/CustomDropdown';
 import { Icon } from '../Icon';
@@ -70,6 +70,8 @@ const UPDATE_MODES: Record<string, { auto_download: boolean; auto_apply: boolean
 
 export function ComponentsTab({ devMode }: { devMode?: boolean }) {
     const { t } = useTranslation('gui');
+    const mockId = useId();
+    const autoCheckId = useId();
 
     const [components, setComponents] = useState<ReturnType<typeof parseComponents>>([]);
     const [checking, setChecking] = useState(false);
@@ -272,7 +274,6 @@ export function ComponentsTab({ devMode }: { devMode?: boolean }) {
             mountedRef.current = false;
             unwatch();
         };
-        // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only initialization — async tasks use refs for mount guard
     }, []);
 
     const apps = components.filter((c) => !c.hidden);
@@ -298,20 +299,21 @@ export function ComponentsTab({ devMode }: { devMode?: boolean }) {
                 {/* 모의 릴레이 빌드에서만 보인다. 일반 빌드인데 이미 MOCK이면 REAL로 되돌릴 수 있게 남긴다 */}
                 {devMode && (mockRelayBuild || mockMode) && (
                     <div className="update-panel-header" style={{ paddingTop: 0, paddingBottom: '8px' }}>
-                        <label
+                        <div
                             className="update-mock-toggle"
                             data-tooltip={mockMode ? t('saba_storage.mock_server_label') : t('saba_storage.real_api_label')}
                         >
-                            <span className={clsx('update-mock-label', mockMode ? 'mock' : 'real')}>
+                            <label htmlFor={mockId} className={clsx('update-mock-label', mockMode ? 'mock' : 'real')}>
                                 {mockMode ? 'MOCK' : 'REAL'}
-                            </span>
+                            </label>
                             <SabaToggle
+                                id={mockId}
                                 size="sm"
                                 checked={!!mockMode}
                                 onChange={(checked) => handleToggleMock(checked)}
                                 disabled={mockMode === null || busy}
                             />
-                        </label>
+                        </div>
                     </div>
                 )}
 
@@ -421,13 +423,13 @@ export function ComponentsTab({ devMode }: { devMode?: boolean }) {
             </div>
 
             <div className="update-panel-settings">
-                <label className="update-panel-setting-row">
-                    <span className="update-panel-setting-label">
+                <div className="update-panel-setting-row">
+                    <label className="update-panel-setting-label" htmlFor={autoCheckId}>
                         <Icon name="refresh" size="sm" />
                         {t('updates.auto_check')}
-                    </span>
-                    <SabaToggle checked={autoCheckEnabled} onChange={(checked) => handleAutoCheckToggle(checked)} />
-                </label>
+                    </label>
+                    <SabaToggle id={autoCheckId} checked={autoCheckEnabled} onChange={(checked) => handleAutoCheckToggle(checked)} />
+                </div>
                 {autoCheckEnabled && (
                     <div className="update-panel-setting-row">
                         <span className="update-panel-setting-label">

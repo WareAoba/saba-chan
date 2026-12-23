@@ -285,7 +285,7 @@ function Palette({ onClose, busyRef }: { onClose: () => void; busyRef: MutableRe
                                 </div>
                             )}
                             {mode === 'done' && done && (
-                                <div className="palette-done ok">
+                                <div className="palette-done">
                                     <svg
                                         width="64"
                                         height="64"

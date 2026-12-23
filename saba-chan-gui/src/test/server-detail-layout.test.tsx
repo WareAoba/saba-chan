@@ -1,5 +1,5 @@
 import type { ComponentProps, ComponentType } from 'react';
-import { render } from '@testing-library/react';
+import { act, render } from '@testing-library/react';
 import i18n from 'i18next';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -31,8 +31,8 @@ const open = (tab: string, moduleData: object = mc) => {
 
 // 서버 카드부터 탭 바까지 고정하고 아래만 스크롤, 콘솔 탭은 콘솔이 칸 높이에 맞는다
 describe('인스턴스 화면 배치', () => {
-    it('서버 카드와 탭 바는 위에 붙는 머리 안에 있고, 탭 내용은 그 밖에서 스크롤한다', () => {
-        const { container } = open('info');
+    it('서버 카드와 탭 바는 위에 붙는 머리 안에 있고, 탭 내용은 그 밖에서 스크롤한다', async () => {
+        const { container } = await act(async () => open('info'));
         const head = container.querySelector('.server-detail > .sticky-head');
         expect(head?.querySelector('.detail-head')).toBeTruthy();
         expect(head?.querySelector('.detail-tabrow')).toBeTruthy();
@@ -40,14 +40,16 @@ describe('인스턴스 화면 배치', () => {
         expect(container.querySelector('.server-detail--fit')).toBeNull();
     });
 
-    it('콘솔 탭은 상세를 칸 높이에 맞춘다', () => {
-        const { container } = open('console');
+    it('콘솔 탭은 상세를 칸 높이에 맞춘다', async () => {
+        const { container } = await act(async () => open('console'));
         expect(container.querySelector('.server-detail.server-detail--fit > .detail-body')).toBeTruthy();
     });
 
     // 명령 탭도 콘솔 탭처럼 바깥이 스크롤하지 않는다
-    it('명령 탭도 상세를 칸 높이에 맞춘다', () => {
-        const { container } = open('commands', { ...mc, commands: { fields: [{ name: 'say' }] } });
+    it('명령 탭도 상세를 칸 높이에 맞춘다', async () => {
+        const { container } = await act(async () =>
+            open('commands', { ...mc, commands: { fields: [{ name: 'say' }] } }),
+        );
         expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain(i18n.t('gui:shell.tab_commands'));
         expect(container.querySelector('.server-detail.server-detail--fit > .detail-body')).toBeTruthy();
     });

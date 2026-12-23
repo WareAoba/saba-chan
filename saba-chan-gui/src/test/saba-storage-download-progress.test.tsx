@@ -4,6 +4,7 @@
  */
 import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { required } from './assertions';
 
 vi.mock('../contexts/ExtensionContext', () => ({
     useExtensions: () => ({ extensions: [], manifestExtensions: [], installingIds: new Set(), loading: false, refresh: vi.fn() }),
@@ -55,7 +56,7 @@ describe('구성요소를 받는 진행', () => {
     it('데몬이 알린 구성요소와 퍼센트를 막대에 보이고, 다 받으면 막대를 거둔다', async () => {
         render(<SabaStorage />);
         await waitFor(() => expect(document.querySelector('.ss-update-btn')).not.toBeNull());
-        await act(async () => fireEvent.click(document.querySelector('.ss-update-btn')!));
+        await act(async () => fireEvent.click(required(document.querySelector('.ss-update-btn'))));
         const row = () => document.querySelector('.ss-progress-row')?.textContent;
         progress('cli', 10);
         await waitFor(() => expect(row()).toContain('CLI'));

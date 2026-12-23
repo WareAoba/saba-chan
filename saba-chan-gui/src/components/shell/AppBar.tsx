@@ -133,7 +133,6 @@ export function AppBar({
                         anchorRef={railRef}
                         label={t('background_modal.title')}
                         className="bare"
-                        autoFocus={false}
                     >
                         <BackgroundModal {...daemonProps} />
                     </Popover>
@@ -156,7 +155,6 @@ export function AppBar({
                         anchorRef={bellRef}
                         label={t('notice_modal.tooltip')}
                         className="bare"
-                        autoFocus={false}
                     >
                         <NoticeModal {...noticeProps} isOpen />
                     </Popover>

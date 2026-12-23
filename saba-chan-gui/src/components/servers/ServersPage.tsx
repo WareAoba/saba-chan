@@ -229,7 +229,7 @@ export function ServersPage({
                                 {failedModules.map((f) => (
                                     <li key={f.path}>
                                         <strong>{failedModuleName(f)}</strong>
-                                        <span>{failedModuleReason(f, t)}</span>
+                                        <span className="notice-detail">{failedModuleReason(f, t)}</span>
                                     </li>
                                 ))}
                             </ul>

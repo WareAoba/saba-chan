@@ -1,7 +1,7 @@
 /**
  * PIP 개선: 창 버튼의 복원 아이콘, PIP로 띄운 동안의 안내, 콘솔 반투명 설정
  */
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ServerConsole } from '../components/servers/ServerConsole';
 import { WindowControls } from '../components/shell/AppBar';
@@ -28,7 +28,10 @@ describe('창 버튼', () => {
 });
 
 describe('PIP로 띄운 동안의 콘솔 자리', () => {
-    afterEach(() => useConsoleStore.setState({ ghosts: {} }));
+    afterEach(() => {
+        cleanup();
+        useConsoleStore.setState({ ghosts: {} });
+    });
 
     it('마지막 줄을 흐리게 깔고, PIP 창 보기·여기로 가져오기를 보인다', () => {
         useConsoleStore.setState({ ghosts: { m: ['Done (3.2s)!', 'There are 0 players'] } });

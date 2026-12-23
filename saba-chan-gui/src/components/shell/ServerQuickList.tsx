@@ -1,10 +1,11 @@
 import clsx from 'clsx';
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { SERVER_CHANGING } from '../../api/events';
 import type { ServerAction } from '../../extensions/host';
 import type { ServerInfo } from '../../types/daemon';
 import { failed } from '../../utils/apiResult';
-import { SERVER_CHANGING, subscribeDaemonEvents } from '../../utils/daemonEvents';
+import { subscribeDaemonEvents } from '../../utils/daemonEvents';
 import { startPoll } from '../../utils/poll';
 import { isTransitional, playersText, primaryAction, STATUS_TONE, viewStatus } from '../../utils/serverView';
 import { Icon } from '../Icon';
@@ -32,12 +33,14 @@ export function useQuickServers(refreshMs: number) {
     const seqRef = useRef(0);
 
     const refresh = useCallback(async () => {
+        // 숨긴 트레이·펫 창은 startPoll이 복귀할 때 한 번 갱신한다.
+        if (document.hidden) return;
         const seq = ++seqRef.current;
         const [status, current] = await Promise.all([
             Promise.resolve(window.api.daemonStatus()).catch(() => null),
             Promise.resolve(window.api.daemonTarget()).catch(() => null),
         ]);
-        if (seq !== seqRef.current) return;
+        if (document.hidden || seq !== seqRef.current) return;
         const up = status?.running === true;
         const target = current?.target || null;
         // 물었는데 답을 못 받았으면 모른다

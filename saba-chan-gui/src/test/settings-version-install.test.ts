@@ -1,6 +1,7 @@
 import { act } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { setupSettingsStore } from './serverStore';
+import { required } from './assertions';
+import { lastModal, setupSettingsStore } from './serverStore';
 
 const modules = [
     {
@@ -41,7 +42,7 @@ describe('서버 설정의 버전', () => {
         await act(async () => result.current.handleOpenSettings(srv as never));
         act(() => result.current.handleSettingChange('server_version', '3.0'));
         await act(async () => result.current.handleInstallVersion());
-        await act(async () => setModal.mock.calls.at(-1)![0].buttons[0].action());
+        await act(async () => lastModal(setModal).buttons[0].action());
         expect(window.api.moduleInstallServer).toHaveBeenCalledWith(
             'dl',
             expect.objectContaining({ version: '3.0', instance_id: 'a' }),
@@ -54,7 +55,7 @@ describe('서버 설정의 버전', () => {
         act(() => result.current.handleSettingChange('server_version', '3.0'));
         await act(async () => result.current.handleSaveSettings());
         expect(window.api.instanceUpdateSettings).toHaveBeenCalled();
-        expect(vi.mocked(window.api.instanceUpdateSettings).mock.calls.at(-1)![1]).not.toHaveProperty('server_version');
+        expect(required(vi.mocked(window.api.instanceUpdateSettings).mock.lastCall)[1]).not.toHaveProperty('server_version');
     });
 
     // 0.1.10 결정 3: 설치는 데몬이 뒤에서 하고(설치 전 백업·실패 시 복원), 버전·실행 파일·작업 폴더도 데몬이 기록한다.
@@ -67,7 +68,7 @@ describe('서버 설정의 버전', () => {
         await act(async () => result.current.handleOpenSettings(srv as never));
         act(() => result.current.handleSettingChange('server_version', '3.0'));
         await act(async () => result.current.handleInstallVersion());
-        await act(async () => setModal.mock.calls.at(-1)![0].buttons[0].action());
+        await act(async () => lastModal(setModal).buttons[0].action());
         expect(window.api.moduleInstallServer).toHaveBeenCalledWith('dl', expect.objectContaining({ background: true }));
         expect(window.api.instanceUpdateSettings).not.toHaveBeenCalled();
         expect(fetchServers).toHaveBeenCalled();

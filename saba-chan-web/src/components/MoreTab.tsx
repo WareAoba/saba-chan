@@ -19,11 +19,12 @@ import { useTranslation } from 'react-i18next';
 import { setLanguage } from '../i18n';
 import { applyScreenFonts, applyTheme, readConsoleFonts, readMonitorItems, readPref, THEMES, writeMonitorItems, writePref } from '../prefs';
 import { Dropdown } from './Dropdown';
-import { connectStream, STREAM_RETRY_MS, startPoll } from '@gui/utils/poll';
+import { watchDaemonLog } from '@gui/utils/consoleStream';
+import { startPoll } from '@gui/utils/poll';
 import { Icon } from './icons';
 import { Button, Card, Empty, Loading, Section, Segments } from './ui';
-import { useStickToBottom } from './useStickToBottom';
-import type { ApiBody, WebApi } from '../types';
+import { useStickToBottom } from '@gui/hooks/useStickToBottom';
+import type { WebApi } from '../types';
 
 /** 서버 한 대의 자원 사용 (GET /api/system/metrics 의 instances) */
 interface MetricInstance {
@@ -144,69 +145,12 @@ function Metrics({ api }: { api: WebApi }) {
 function DaemonLog({ api }: { api: WebApi }) {
     const { t, i18n } = useTranslation();
     const [lines, setLines] = useState<DaemonLogEntry[] | null>(null);
-    const next = useRef<number | undefined>(undefined);
     const box = useStickToBottom<HTMLPreElement>(lines);
-    useEffect(() => {
-        let stopped = false;
-        // 데몬 로그 버퍼 세대 (스트림이 받은 자리를 이어 가는 데 쓴다)
-        let epoch: number | undefined;
-        // 열린 스트림을 닫는 함수. 열려 있는 동안 주기 조회는 쉰다
-        let closeStream: (() => void) | null = null;
-        let opening = false;
-        // 스트림을 열지 못했거나 끊긴 뒤 이때까지는 주기 조회로 읽는다
-        let streamRetryAt = 0;
-        const add = (got: DaemonLogEntry[], replace: boolean) => {
-            if (got.length) next.current = got[got.length - 1].id + 1;
-            // 새 줄이 없으면 그대로 둔다
-            setLines((prev) =>
-                replace ? got.slice(-300) : prev && !got.length ? prev : [...(prev ?? []), ...got].slice(-300),
-            );
-        };
-        /** 받은 다음부터 스트림으로 받는다 (릴레이·PC가 스트림을 모르면 주기 조회를 이어 간다) */
-        const openStream = async () => {
-            opening = true;
-            const close = await connectStream(() =>
-                api.daemonConsoleStream(
-                    { since: next.current, epoch },
-                    (res) => {
-                        if (stopped) return;
-                        if (typeof res?.epoch === 'number') epoch = res.epoch;
-                        if (Array.isArray(res?.lines)) add(res.lines, res.reset === true);
-                    },
-                    () => {
-                        closeStream = null;
-                        streamRetryAt = Date.now() + STREAM_RETRY_MS;
-                    },
-                ),
-            );
-            opening = false;
-            if (stopped || document.hidden) return close?.();
-            if (close) closeStream = close;
-            else streamRetryAt = Date.now() + STREAM_RETRY_MS;
-        };
-        const load = async () => {
-            if (closeStream || opening) return;
-            const res = await api.daemonConsole(next.current === undefined ? {} : { since: next.current });
-            if (stopped || !Array.isArray(res?.lines)) return;
-            if (typeof res.epoch === 'number') epoch = res.epoch;
-            add(res.lines, false);
-            if (Date.now() >= streamRetryAt) await openStream();
-        };
-        // 탭이 가려지면 스트림을 닫는다 (다시 보이면 주기 조회가 읽고 다시 연다)
-        const onHidden = () => {
-            if (!document.hidden) return;
-            closeStream?.();
-            closeStream = null;
-        };
-        document.addEventListener('visibilitychange', onHidden);
-        const stop = startPoll(load, 3000);
-        return () => {
-            stopped = true;
-            stop();
-            document.removeEventListener('visibilitychange', onHidden);
-            closeStream?.();
-        };
-    }, [api]);
+    useEffect(() => watchDaemonLog(api, 3000, (got, replace) => {
+        setLines((prev) =>
+            replace ? got.slice(-300) : prev && !got.length ? prev : [...(prev ?? []), ...got].slice(-300),
+        );
+    }), [api]);
 
     if (lines === null) return <Loading />;
     return (

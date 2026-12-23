@@ -109,6 +109,13 @@ pub fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
 
 /// 마지막 칸의 `*`(아무 글자 여럿)와 `?`(한 글자)만 아는 이름 비교
 pub fn wildcard(pattern: &str, name: &str) -> bool {
+    // 파일 이름 그대로거나 *.log처럼 접미사만 볼 때는 글자 배열을 만들지 않는다.
+    if !pattern.contains(['*', '?']) {
+        return name == pattern;
+    }
+    if let Some(suffix) = pattern.strip_prefix('*').filter(|s| !s.contains(['*', '?'])) {
+        return name.ends_with(suffix);
+    }
     fn go(p: &[char], n: &[char]) -> bool {
         match (p.first(), n.first()) {
             (None, None) => true,
@@ -127,9 +134,13 @@ pub fn matching_files(pattern: &Path) -> Vec<PathBuf> {
     let name = name.to_string_lossy();
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut files: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_file())
-        .filter(|p| p.file_name().is_some_and(|n| wildcard(&name, &n.to_string_lossy())))
+        .flatten()
+        .filter(|entry| wildcard(&name, &entry.file_name().to_string_lossy()))
+        .filter(|entry| match entry.file_type() {
+            Ok(kind) if !kind.is_symlink() => kind.is_file(),
+            _ => entry.path().is_file(),
+        })
+        .map(|entry| entry.path())
         .collect();
     files.sort();
     files
@@ -142,23 +153,17 @@ pub fn matching_files(pattern: &Path) -> Vec<PathBuf> {
 /// 앞에 붙으므로 앞뒤의 NUL은 버린다. 잘못된 UTF-8은 대체 문자로.
 pub fn decode_line(bytes: &[u8]) -> String {
     let bytes = trim_nul(bytes);
-    decode_as(bytes, odd_nuls(bytes))
-}
-
-/// 바이트 절반 가까이가 홀수 자리 0인가 (UTF-16LE로 쓴 ASCII)
-fn odd_nuls(bytes: &[u8]) -> bool {
-    let nuls = bytes.iter().skip(1).step_by(2).filter(|b| **b == 0).count();
-    bytes.len() >= 2 && nuls * 2 >= bytes.len() / 2
+    decode_as(bytes, bytes.contains(&0) && high_nuls(bytes, false))
 }
 
 fn decode_as(bytes: &[u8], utf16: bool) -> String {
     let text = if utf16 {
         let units: Vec<u16> = bytes.chunks(2).map(|c| u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect();
-        String::from_utf16_lossy(&units).trim_start_matches('\u{feff}').to_string()
+        std::borrow::Cow::Owned(String::from_utf16_lossy(&units))
     } else {
-        String::from_utf8_lossy(bytes).trim_start_matches('\u{feff}').to_string()
+        String::from_utf8_lossy(bytes)
     };
-    text.trim_end_matches(['\r', '\n', '\0']).to_string()
+    text.trim_start_matches('\u{feff}').trim_end_matches(['\r', '\n', '\0']).to_string()
 }
 
 /// 끝나지 않는 줄 하나가 메모리를 다 쓰지 않게, 이 길이에서 끊어 내보낸다 (짝수라 UTF-16 글자를 가르지 않는다)
@@ -173,20 +178,33 @@ pub const MAX_LINE: usize = 64 * 1024;
 pub struct Lines {
     utf16: bool,
     pending: Vec<u8>,
+    /// 다 읽은 앞부분. 줄마다 뒤에 남은 바이트를 옮기지 않는다
+    start: usize,
     /// 이미 본 자리. 다음 바이트를 기다리는 동안 같은 앞부분을 다시 보지 않는다
     from: usize,
-    /// `pending[0]`이 스트림의 홀수 자리인가
+    /// `pending[start]`가 스트림의 홀수 자리인가
     odd: bool,
 }
 
 impl Lines {
     pub fn push(&mut self, bytes: &[u8]) {
+        if self.start >= self.pending().len() || self.pending.capacity() - self.pending.len() < bytes.len() {
+            self.compact();
+        }
         self.pending.extend_from_slice(bytes);
+    }
+
+    fn compact(&mut self) {
+        if self.start != 0 {
+            self.pending.copy_within(self.start.., 0);
+            self.pending.truncate(self.pending.len() - self.start);
+            self.start = 0;
+        }
     }
 
     /// 아직 줄로 내보내지 않은 바이트
     pub fn pending(&self) -> &[u8] {
-        &self.pending
+        &self.pending[self.start..]
     }
 
     /// 다음 줄 (줄 끝 포함). 아직 줄이 끝나지 않았으면 None. `MAX_LINE`을 넘으면 거기서 끊는다
@@ -194,27 +212,25 @@ impl Lines {
         // 줄 끝이 `MAX_LINE` 뒤에 있어도(한 번에 많이 들어온 긴 줄) 같은 자리에서 끊는다
         let end = match self.line_end() {
             Some(end) if end < MAX_LINE => end,
-            None if self.pending.len() < MAX_LINE => return None,
+            None if self.pending().len() < MAX_LINE => return None,
             _ => {
-                let head = &self.pending[..MAX_LINE];
+                let head = &self.pending[self.start..self.start + MAX_LINE];
                 self.utf16 = judge(head, self.utf16, &mut self.odd);
                 if self.utf16 { MAX_LINE - 1 } else { utf8_cut(head) }
             }
         };
-        let mut line: Vec<u8> = self.pending.drain(..=end).collect();
         self.from = 0;
-        let start_odd = self.odd;
-        self.odd ^= line.len() % 2 == 1;
         // 어긋났던 자리에서 시작한 UTF-16 줄: 첫 바이트는 앞 글자의 나머지다
-        if self.utf16 && start_odd {
-            line.remove(0);
-        }
-        Some(line)
+        let begin = self.start + usize::from(self.utf16 && self.odd);
+        self.start += end + 1;
+        self.odd ^= (end + 1) % 2 == 1;
+        Some(self.pending[begin..self.start].to_vec())
     }
 
-    /// 한때 크게 쌓였던 자리를 돌려준다 (`drain`은 용량을 줄이지 않는다)
+    /// 한때 크게 쌓였던 자리를 돌려준다
     pub fn shrink(&mut self) {
         if self.pending.capacity() > 2 * MAX_LINE {
+            self.compact();
             self.pending.shrink_to(MAX_LINE);
         }
     }
@@ -222,11 +238,12 @@ impl Lines {
     /// 스트림이 끝났을 때 남은 바이트
     pub fn finish(&mut self) -> Option<Vec<u8>> {
         self.from = 0;
+        self.compact();
         (!self.pending.is_empty()).then(|| std::mem::take(&mut self.pending))
     }
 
     fn line_end(&mut self) -> Option<usize> {
-        let buf = &self.pending;
+        let buf = &self.pending[self.start..];
         while let Some(i) = buf.get(self.from..)?.iter().position(|b| *b == b'\n') {
             let nl = self.from + i;
             let body = &buf[..nl];
@@ -304,12 +321,13 @@ fn utf8_cut(head: &[u8]) -> usize {
 
 /// `seen`(줄 처음부터)이 UTF-16LE인가. `odd`: `seen[0]`이 스트림의 홀수 자리인가
 fn judge(seen: &[u8], was_utf16: bool, odd: &mut bool) -> bool {
-    if !was_utf16 && (seen.starts_with(&[0xff, 0xfe]) || (!high_nuls(seen, *odd) && high_nuls(seen, false))) {
+    let has_nul = seen.contains(&0);
+    if !was_utf16 && (seen.starts_with(&[0xff, 0xfe]) || (has_nul && *odd && !high_nuls(seen, true) && high_nuls(seen, false))) {
         // 다른 인코딩 줄 뒤에 이 줄 처음부터 UTF-16LE로 쓴다: 짝수 자리를 이 줄 처음에 맞춘다
         *odd = false;
         return true;
     }
-    high_nuls(seen, *odd) || (was_utf16 && seen.contains(&0))
+    has_nul && (was_utf16 || high_nuls(seen, *odd))
 }
 
 /// 스트림의 홀수 자리(UTF-16LE 글자의 윗바이트) 절반 가까이가 0인가. `start_odd`: `bytes[0]`이 홀수 자리인가
@@ -418,6 +436,22 @@ mod tests {
             out.push(lines.decode(&rest));
         }
         out
+    }
+
+    #[test]
+    fn a_burst_of_lines_leaves_the_partial_next_line_in_place() {
+        let mut lines = Lines::default();
+        let chunk = b"x\n".repeat(MAX_LINE / 2);
+        lines.push(&chunk);
+        lines.push("시".as_bytes());
+        let tail = lines.pending()[chunk.len()..].as_ptr();
+        for _ in 0..MAX_LINE / 2 {
+            assert_eq!(lines.next_line().unwrap(), b"x\n");
+        }
+        assert_eq!(lines.pending().as_ptr(), tail);
+        lines.push("작\n끝".as_bytes());
+        assert_eq!(lines.next_line().unwrap(), "시작\n".as_bytes());
+        assert_eq!(lines.finish().unwrap(), "끝".as_bytes());
     }
 
     /// UTF-16LE 줄은 0A·00이 낀 글자(上 = 0A 4E, 一 = 00 4E)에서 끊기지 않는다. 첫 줄만 UTF-16LE인 출력도 그대로 읽는다

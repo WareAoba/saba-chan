@@ -46,6 +46,7 @@ function createApiMock(overrides = {}) {
         discordBotStart: vi.fn().mockResolvedValue({ success: true }),
         discordBotStop: vi.fn().mockResolvedValue({ success: true }),
         daemonStatus: vi.fn().mockResolvedValue({ running: true }),
+        extensionList: vi.fn().mockResolvedValue({ extensions: [] }),
         moduleList: vi.fn().mockResolvedValue({ modules: [] }),
         moduleGetLocales: vi.fn().mockResolvedValue({}),
         moduleGetMetadata: vi.fn().mockResolvedValue({ metadata: { module_aliases: [], commands: { fields: [] } } }),

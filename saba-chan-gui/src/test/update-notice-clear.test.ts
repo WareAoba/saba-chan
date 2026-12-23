@@ -4,6 +4,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createApi } from '../api/createApi';
 import { announceUpdateCompleted } from '../utils/updateNotice';
+import { required, toastCalls } from './assertions';
 
 const t = ((key: string, opts?: Record<string, unknown>) => `${key}:${opts?.count ?? ''}`) as never;
 
@@ -14,7 +15,7 @@ describe('업데이트 완료 알림', () => {
             version: '0.3.0',
             result: { success: true, updated_components: ['saba-core'], failed: [] },
         });
-        vi.mocked(window.showToast!).mockClear();
+        vi.mocked(required(window.showToast)).mockClear();
 
         await announceUpdateCompleted({ message: 'done' }, t);
 
@@ -28,12 +29,12 @@ describe('업데이트 완료 알림', () => {
             version: '0.3.0',
             result: { success: false, updated_components: [], failed: ['saba-core'] },
         });
-        vi.mocked(window.showToast!).mockClear();
+        vi.mocked(required(window.showToast)).mockClear();
 
         await announceUpdateCompleted({ message: 'done' }, t);
 
         expect(window.showToast).toHaveBeenCalledTimes(1);
-        expect(vi.mocked(window.showToast!).mock.calls[0][1]).toBe('error');
+        expect(toastCalls()[0][1]).toBe('error');
         delete (window.api as unknown as Record<string, unknown>).updaterLastResult;
     });
 

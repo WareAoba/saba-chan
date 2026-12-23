@@ -1,4 +1,5 @@
 import { HighlightedContent } from '@gui/components/ConsoleView';
+import { useUptime } from '@gui/hooks/useUptime';
 import { sourceText } from '@gui/utils/audit';
 import { commandOf, needsConfirm } from '@gui/utils/commandRisk';
 import { consoleStep, type FeedRules, feedCursor, newConsoleFeed, notePid } from '@gui/utils/consoleFeed';
@@ -23,7 +24,7 @@ import { InfoPanel } from './InfoPanel';
 import { InstanceWords } from './InstanceWords';
 import { Icon } from './icons';
 import { PlayersPanel } from './PlayersPanel';
-import { connectStream, STREAM_RETRY_MS, startPoll } from '@gui/utils/poll';
+import { watchConsole } from '@gui/utils/consoleStream';
 import { SabaSettings } from './SabaSettings';
 import { SchedulePanel } from './SchedulePanel';
 import { ServerIcon } from './ServerIcon';
@@ -31,7 +32,7 @@ import { SettingsPanel } from './SettingsPanel';
 import { Button, Card, errorText, failed, Segments, Sheet, StatusDot } from './ui';
 import { useProvision } from './useProvision';
 import { useServerControl } from './useServerControl';
-import { useStickToBottom } from './useStickToBottom';
+import { useStickToBottom } from '@gui/hooks/useStickToBottom';
 import type { ApiBody, Module, Server, ServerPanelProps, WebApi } from '../types';
 import type { ProvisionView } from './useProvision';
 
@@ -103,19 +104,9 @@ function ConsolePanel({ api, server, moduleData }: Omit<ServerPanelProps, 'runni
     const box = useStickToBottom<HTMLPreElement>(shown);
 
     useEffect(() => {
-        let stopped = false;
         setLines([]);
-        // 읽은 자리 (줄 번호·버퍼 세대·PID·디스크 기록)
         let feed = newConsoleFeed();
-        // 열린 콘솔 스트림을 닫는 함수. 열려 있는 동안 주기 조회는 쉰다
-        let closeStream: (() => void) | null = null;
-        let opening = false;
-        // 스트림을 열지 못했거나 끊긴 뒤 이때까지는 주기 조회로 읽는다
-        let streamRetryAt = 0;
-        /** 콘솔 조회·스트림의 답 한 건을 넣는다. 조회에서 세대가 바뀌었으면 false (처음부터 다시 묻는다).
-         *  스트림은 세대가 바뀌면 PC가 이미 처음부터 보낸다 (reset) */
-        const apply = (res: ApiBody | null | undefined, fromStream: boolean) => {
-            if (stopped || !Array.isArray(res?.lines)) return true;
+        const apply = (res: ApiBody, fromStream: boolean) => {
             const noted = notePid(feed, pid.current, FEED_RULES);
             const step = consoleStep<ConsoleLine>(noted.feed, res, { pidChanged: noted.changed, fromStream }, FEED_RULES);
             feed = step.feed;
@@ -131,47 +122,12 @@ function ConsolePanel({ api, server, moduleData }: Omit<ServerPanelProps, 'runni
             setLines((prev) => (step.replace ? received : [...prev, ...received]).slice(-MAX_LINES));
             return true;
         };
-        /** 받은 데부터 스트림으로 받는다 (릴레이·PC가 스트림을 모르면 주기 조회를 이어 간다) */
-        const openStream = async () => {
-            opening = true;
-            const close = await connectStream(() =>
-                api.managedConsoleStream?.(
-                    server.id,
-                    { ...feedCursor(feed), spans: true },
-                    (res) => {
-                        apply(res, true);
-                    },
-                    () => {
-                        closeStream = null;
-                        streamRetryAt = Date.now() + STREAM_RETRY_MS;
-                    },
-                ),
-            );
-            opening = false;
-            if (stopped || document.hidden) return close?.();
-            if (close) closeStream = close;
-            else streamRetryAt = Date.now() + STREAM_RETRY_MS;
-        };
-        const poll = async (): Promise<void> => {
-            if (closeStream || opening) return;
-            const res = await api.managedConsole(server.id, feed.since, 200, { spans: true });
-            if (!apply(res, false)) return poll();
-            if (!stopped && Array.isArray(res?.lines) && Date.now() >= streamRetryAt) await openStream();
-        };
-        // 탭이 가려지면 스트림을 닫는다 (다시 보이면 주기 조회가 읽고 다시 연다)
-        const onHidden = () => {
-            if (!document.hidden) return;
-            closeStream?.();
-            closeStream = null;
-        };
-        document.addEventListener('visibilitychange', onHidden);
-        const stop = startPoll(poll, 1500);
-        return () => {
-            stopped = true;
-            stop();
-            document.removeEventListener('visibilitychange', onHidden);
-            closeStream?.();
-        };
+        return watchConsole({
+            interval: 1500,
+            apply,
+            read: (resumed) => api.managedConsole(server.id, feed.since, 200, { spans: true, diskSeen: feedCursor(feed, resumed).diskSeen }),
+            open: (update, end) => api.managedConsoleStream(server.id, { ...feedCursor(feed), spans: true }, update, end),
+        });
     }, [api, server.id]);
 
     const send = async () => {
@@ -324,24 +280,9 @@ function ConsolePanel({ api, server, moduleData }: Omit<ServerPanelProps, 'runni
     );
 }
 
-/** 켜진 지 얼마나 (시작 시각 epoch 초 → "2:14:05") */
-export function uptimeText(startTime: number | null, nowMs: number) {
-    if (!startTime) return null;
-    const left = Math.max(0, Math.floor(nowMs / 1000) - startTime);
-    const h = Math.floor(left / 3600);
-    const m = String(Math.floor((left % 3600) / 60)).padStart(2, '0');
-    const sec = String(left % 60).padStart(2, '0');
-    return `${h}:${m}:${sec}`;
-}
-
 function Uptime({ startTime }: { startTime: number | null }) {
     const { t } = useTranslation();
-    const [now, setNow] = useState(Date.now());
-    useEffect(() => {
-        const timer = setInterval(() => setNow(Date.now()), 1000);
-        return () => clearInterval(timer);
-    }, []);
-    const text = uptimeText(startTime, now);
+    const text = useUptime(startTime);
     return text ? <span className="pill">{t('detail.uptime', { time: text })}</span> : null;
 }
 

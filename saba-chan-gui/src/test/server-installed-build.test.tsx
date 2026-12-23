@@ -1,5 +1,5 @@
 import type { ComponentProps, ComponentType } from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../components/ExtensionSlot', () => ({ default: () => null, SlotView: () => null, useSlotPages: () => [] }));
@@ -51,10 +51,13 @@ const facts = (container: HTMLElement) =>
 
 // 시안 11: 설치 방식 익스텐션으로 받은 서버는 데몬이 적어 둔 빌드 번호와 받은 날짜를 설치된 버전으로 보인다
 describe('설치된 빌드 표시', () => {
-    afterEach(() => useMaintenanceStore.setState({ byId: {} }));
+    afterEach(() => {
+        cleanup();
+        useMaintenanceStore.setState({ byId: {} });
+    });
 
-    it('이름 아래와 정보 탭에 빌드 번호를, 정보 탭에는 받은 날짜도 보인다', () => {
-        const { container } = show();
+    it('이름 아래와 정보 탭에 빌드 번호를, 정보 탭에는 받은 날짜도 보인다', async () => {
+        const { container } = await act(async () => show());
         expect(container.querySelector('.detail-sub .tag')?.textContent).toBe('Build 19283746');
         expect(facts(container).Version).toBe('Build 19283746 (November 3)');
         expect(facts(container)['New version']).toBeUndefined();
@@ -68,7 +71,7 @@ describe('설치된 빌드 표시', () => {
             updateInfo: { update_available: true, local_buildid: '19283746', remote_buildid: '19402210', remote_build_time: NOV_11 },
         });
         const onStart = vi.fn(async () => {});
-        const { container } = show(onStart);
+        const { container } = await act(async () => show(onStart));
         expect([...container.querySelectorAll('.detail-sub .tag')].map((tag) => tag.textContent)).toEqual([
             'Build 19283746',
             'New version available',
@@ -94,7 +97,7 @@ describe('설치된 빌드 표시', () => {
         useMaintenanceStore.getState().patch('pal-1', {
             updateInfo: { update_available: true, local_buildid: '1', remote_buildid: '2' },
         });
-        const { container } = show(vi.fn(async () => {}));
+        const { container } = await act(async () => show(vi.fn(async () => {})));
         const notice = container.querySelector('.update-notice') as HTMLElement;
         await act(async () => fireEvent.click(notice.querySelector('button') as HTMLElement));
         expect(window.showToast).toHaveBeenCalledWith(expect.stringContaining('already updating'), 'error', 5000, undefined);

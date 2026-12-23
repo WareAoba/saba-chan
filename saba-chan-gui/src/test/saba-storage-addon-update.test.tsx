@@ -5,6 +5,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../i18n';
+import { required } from './assertions';
 
 const ext = vi.hoisted(() => ({ extensions: [] as Record<string, unknown>[], refreshExtensions: vi.fn() }));
 vi.mock('../contexts/ExtensionContext', () => ({
@@ -60,8 +61,8 @@ afterEach(() => {
     delete (window as { api?: unknown }).api;
 });
 
-const pane = () => document.querySelector('.saba-storage-pane:not([hidden])')!;
-const card = (name: string) => [...pane().querySelectorAll('.ss-cards .ss-card')].find((c) => c.textContent?.includes(name))!;
+const pane = () => required(document.querySelector('.saba-storage-pane:not([hidden])'));
+const card = (name: string) => required([...pane().querySelectorAll('.ss-cards .ss-card')].find((c) => c.textContent?.includes(name)));
 const updateButton = (name: string) =>
     [...card(name).querySelectorAll('button')].find((b) => b.textContent === tr('update')) || null;
 
@@ -89,7 +90,7 @@ describe('모듈 업데이트 단추', () => {
         fakeApi([MINECRAFT], [newer('module-minecraft', '0.1.14')]);
         await openTab(1);
         await waitFor(() => expect(updateButton('마인크래프트')).not.toBeNull());
-        await act(async () => fireEvent.click(updateButton('마인크래프트')!));
+        await act(async () => fireEvent.click(required(updateButton('마인크래프트'))));
         expect(window.api.addonUnpin).toHaveBeenCalledWith('module-minecraft');
         expect(
             await screen.findByText(tr('version_done', { name: '마인크래프트', kind: tr('version_kind_module'), version: '0.1.14' })),
@@ -144,7 +145,7 @@ describe('익스텐션 업데이트 단추', () => {
         await openTab(2);
         await waitFor(() => expect(updateButton('SteamCMD')).not.toBeNull());
         expect(card('SteamCMD').querySelector('.ss-update-badge')).toHaveTextContent('v0.1.10');
-        await act(async () => fireEvent.click(updateButton('SteamCMD')!));
+        await act(async () => fireEvent.click(required(updateButton('SteamCMD'))));
         expect(window.api.addonUnpin).toHaveBeenCalledWith('ext-steamcmd');
     });
 });

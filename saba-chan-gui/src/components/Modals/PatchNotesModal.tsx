@@ -1,5 +1,4 @@
 import { useEffect } from 'react';
-import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../Icon';
 import { Dialog } from '../ui/Dialog';

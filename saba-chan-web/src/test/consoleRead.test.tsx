@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { ServerDetail } from '../components/ServerDetail';
 import { initI18n } from '../i18n';
 import { useData } from '../store';
+import type { WebApi } from '../types';
 import { asModules, asServer, mockApi } from './mocks';
 
 const apiWith = (own: Record<string, unknown>) =>
@@ -38,7 +39,10 @@ describe('웹 콘솔 읽기', () => {
         vi.useFakeTimers();
         useData.setState({ modules: asModules([minecraft]), modulesLoaded: true });
     });
-    afterEach(() => vi.useRealTimers());
+    afterEach(() => {
+        Reflect.deleteProperty(document, 'hidden');
+        vi.useRealTimers();
+    });
 
     it('꺼진 서버의 지난 로그는 읽을 때마다 다시 붙지 않는다', async () => {
         // 데몬은 프로세스가 없으면 since 를 무시하고 매번 같은 디스크 꼬리를 준다
@@ -51,6 +55,64 @@ describe('웹 콘솔 읽기', () => {
             ],
         });
         expect(await shown(managedConsole, 'stopped', 3)).toEqual(['A', 'B']);
+        expect(managedConsole).toHaveBeenLastCalledWith('s1', 0, 200, expect.objectContaining({ diskSeen: true }));
+    });
+
+    it.each([false, true])('탭 복귀 후 디스크 기록을 다시 읽는다 (첫 조회 실패 %s)', async (failFirst) => {
+        let content = 'old';
+        let failOnce = false;
+        const managedConsole = vi.fn(async (_id, _since, _count, opts) => {
+            if (failOnce) {
+                failOnce = false;
+                return { success: false, error: 'remote_host_gone' };
+            }
+            return { source: 'disk', lines: opts?.diskSeen ? [] : [{ id: 0, content }] };
+        });
+        const lines = await shown(managedConsole, 'stopped', 4, () => {
+            content = 'new';
+            failOnce = failFirst;
+            for (const hidden of [true, false]) {
+                Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+                document.dispatchEvent(new Event('visibilitychange'));
+            }
+        });
+        expect(failOnce).toBe(false);
+        expect(lines).toEqual(['new']);
+        expect(managedConsole).toHaveBeenLastCalledWith('s1', 0, 200, expect.objectContaining({ diskSeen: true }));
+    });
+
+    it.each(['스트림 종료', '조회 오류', '조회 예외'])('%s 뒤 놓친 디스크 기록을 한 번 다시 읽는다', async (failure) => {
+        let content = 'old';
+        const tail = vi.fn(() => [{ id: 0, content }]);
+        const managedConsole = vi.fn<WebApi['managedConsole']>(async (_id, _since, _count, opts) => ({
+            source: 'disk',
+            lines: opts?.diskSeen ? [] : tail(),
+        }));
+        let end: (() => void) | undefined;
+        const managedConsoleStream: WebApi['managedConsoleStream'] = async (_id, _opts, update, onEnd) => {
+            if (failure !== '스트림 종료') return null;
+            // 릴레이는 요청을 받았지만 데몬은 스트림을 지원하지 않아 첫 조각 없이 끝낼 수도 있다.
+            if (end) {
+                const timer = setTimeout(onEnd, 10);
+                return () => clearTimeout(timer);
+            }
+            end = onEnd;
+            update({ source: 'disk', lines: [] });
+            return () => {};
+        };
+        const server = asServer({ id: 's1', name: 'MC', module: 'minecraft', status: 'stopped' });
+        const api = apiWith({ managedConsole, managedConsoleStream });
+        const view = render(<ServerDetail api={api} server={server} />);
+        await act(async () => vi.advanceTimersByTimeAsync(10));
+        const lines = () => [...view.container.querySelectorAll('.console-lines .line')].map((el) => el.textContent);
+        expect(lines()).toEqual(['old']);
+        if (failure === '스트림 종료') await act(async () => end?.());
+        else if (failure === '조회 오류') managedConsole.mockResolvedValueOnce({ error: 'remote_host_gone' });
+        else managedConsole.mockRejectedValueOnce(new Error('lost connection'));
+        content = 'new';
+        await act(async () => vi.advanceTimersByTimeAsync(40_000));
+        expect(lines()).toEqual(['new']);
+        expect(tail).toHaveBeenCalledTimes(2);
     });
 
     it('다시 시작한 서버의 새 줄이 이어서 보인다', async () => {
@@ -108,6 +170,11 @@ describe('웹 콘솔 읽기', () => {
             await vi.advanceTimersByTimeAsync(10_000);
         });
         expect(managedConsole).toHaveBeenCalledTimes(1);
+        Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+        await act(async () => update({ epoch: 2, lines: [{ id: 1, content: 'late' }] }));
+        Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+        expect(text()).toEqual(['again']);
         view.unmount();
         expect(close).toHaveBeenCalledTimes(1);
     });

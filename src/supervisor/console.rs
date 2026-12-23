@@ -68,13 +68,14 @@ impl Supervisor {
     }
 
     pub async fn routes_commands_to_stdin(&self, instance_id: &str) -> bool {
+        self.stdin_process(instance_id).await.is_some()
+    }
+
+    pub(crate) async fn stdin_process(&self, instance_id: &str) -> Option<Arc<ManagedProcess>> {
         if !self.module_accepts_stdin(instance_id) {
-            return false;
+            return None;
         }
-        match self.managed_store.get(instance_id).await {
-            Some(proc) => proc.is_running() && proc.is_stdin_available(),
-            None => false,
-        }
+        self.managed_store.get(instance_id).await.filter(|proc| proc.is_running() && proc.is_stdin_available())
     }
 
     /// 명령을 RCON으로 받을 인스턴스면 그 모듈의 기본 RCON 포트: RCON만 받는 모듈, 또는 stdin·rcon을 받는 모듈인데
@@ -124,106 +125,91 @@ impl Supervisor {
 
     /// 인스턴스의 모듈이 콘솔 입력(`protocols.supported`에 "stdin")을 받는가
     pub fn module_accepts_stdin(&self, instance_id: &str) -> bool {
-        let Some(instance) = self.instance_store.get(instance_id) else { return false };
-        let Ok(modules) = self.module_loader.modules() else { return false };
-        modules
-            .iter()
-            .find(|m| m.metadata.name == instance.module_name)
-            .is_some_and(|m| m.metadata.supports_protocol("stdin"))
+        self.instance_store.get(instance_id)
+            .and_then(|inst| self.console_module(&inst.module_name))
+            .is_some_and(|module| module.supports_protocol("stdin"))
     }
 
-    /// Send a command to a managed process's stdin
-    pub async fn send_stdin_command(&self, instance_id: &str, command: &str) -> Result<String> {
-        let proc = self.managed_store.get(instance_id).await
-            .ok_or_else(|| anyhow::anyhow!("No managed process for instance '{}'", instance_id))?;
-
-        if !proc.is_running() {
-            return Err(anyhow::anyhow!("Process is no longer running"));
-        }
-
-        proc.send_command(command).await?;
-        Ok(format!("Sent to stdin: {}", command))
+    fn console_module(&self, name: &str) -> Option<Arc<module_loader::ModuleMetadata>> {
+        self.module_loader.modules().ok()?.iter()
+            .find(|m| m.metadata.name == name)
+            .map(|m| m.metadata.clone())
     }
 
-    /// Get console output from a managed process.
-    /// Falls back to reading from the disk log file if no managed process is
-    /// currently registered (e.g. after daemon restart before reattachment, or
-    /// for recently stopped servers).
-    pub async fn get_console_output(
-        &self,
-        instance_id: &str,
-        since_id: Option<u64>,
-        count: Option<usize>,
-    ) -> Result<Value> {
-        // Try in-memory managed process first
-        if let Some(proc) = self.managed_store.get(instance_id).await {
-            let lines = if let Some(since) = since_id {
-                proc.get_console_since(since).await
-            } else {
-                proc.get_recent_console(count.unwrap_or(100)).await
-            };
-
-            return Ok(json!({
-                "success": true,
-                "lines": lines,
-                "epoch": proc.console_epoch().await,
-                "running": proc.is_running(),
-                // `/stdin`과 같은 판정: REST 전용 모듈은 러너가 stdin을 쥐어도 입력을 받지 않는다
-                "stdin_available": self.module_accepts_stdin(instance_id) && proc.is_stdin_available(),
-            }));
-        }
-
-        // Fallback: read from disk log
-        let inst_dir = self.instance_store.instance_dir(instance_id);
-        let log_path = managed_process::latest_console_log(&inst_dir);
-        if log_path.exists() {
-            let effective_count = count.unwrap_or(100);
-            let dir_owned = inst_dir.clone();
-            let lines = tokio::task::spawn_blocking(move || {
-                managed_process::read_console_log_from_disk(&dir_owned, effective_count)
-            }).await.unwrap_or_default();
-
-            // Note: since_id is ignored for disk fallback because disk log IDs
-            // are re-assigned from 0 on each read and don't correspond to the
-            // in-memory session's IDs.
-
-            return Ok(json!({
-                "success": true,
-                "lines": lines,
-                "running": false,
-                "source": "disk",
-            }));
-        }
-
-        if self.instance_store.get(instance_id).is_none() {
-            anyhow::bail!("Instance not found: {}", instance_id);
-        }
-        // 한 번도 시작하지 않은 서버: 빈 콘솔
-        Ok(json!({ "success": true, "lines": [], "running": false, "source": "none" }))
+    /// 읽기에 필요한 정보만 복사한다. 디스크 I/O와 구문 강조는 잠금을 놓은 뒤에 한다.
+    pub(crate) async fn console_source(&self, id: &str, spans: bool) -> ConsoleSource {
+        let instance = self.instance_store.get(id);
+        let process = self.managed_store.get(id).await;
+        let module = instance.filter(|_| spans || process.is_some())
+            .and_then(|inst| self.console_module(&inst.module_name));
+        let source = match process {
+            Some(proc) => {
+                let stdin = proc.is_stdin_available() && module.as_ref().is_some_and(|m| m.supports_protocol("stdin"));
+                ConsoleLog::Live { proc, stdin }
+            }
+            None => ConsoleLog::Disk {
+                dir: self.instance_store.instance_dir(id),
+                missing: instance.is_none().then(|| id.to_owned()),
+            },
+        };
+        ConsoleSource { source, spans, module }
     }
 
-    /// `get_console_output`에 줄마다 `spans`(의미 토큰 구간, UTF-16 오프셋)를 붙인다 (`?spans=1`)
-    pub async fn get_console_output_with_spans(
-        &self,
-        instance_id: &str,
-        since_id: Option<u64>,
-        count: Option<usize>,
-    ) -> Result<Value> {
-        let mut result = self.get_console_output(instance_id, since_id, count).await?;
-        let module = self.instance_store.get(instance_id).map(|i| i.module_name.clone()).unwrap_or_default();
-        let loaded = self.module_loader.get_module(&module).ok();
-        let hl = highlight::for_module(&module, loaded.as_ref().and_then(|m| m.metadata.syntax_highlight.as_ref()));
-        if let Some(lines) = result.get_mut("lines").and_then(Value::as_array_mut) {
-            for line in lines {
-                let spans: Vec<Value> = line
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .map(|c| hl.spans(c).into_iter().map(|(s, e, t)| json!([s, e, t])).collect())
-                    .unwrap_or_default();
-                if let Some(obj) = line.as_object_mut() {
-                    obj.insert("spans".to_string(), Value::Array(spans));
+    pub async fn get_console_output(&self, id: &str, since: Option<u64>, count: Option<usize>) -> Result<Value> {
+        self.console_source(id, false).await.read(since, count, false).await
+    }
+
+    pub async fn get_console_output_with_spans(&self, id: &str, since: Option<u64>, count: Option<usize>) -> Result<Value> {
+        self.console_source(id, true).await.read(since, count, false).await
+    }
+}
+
+enum ConsoleLog {
+    Live { proc: Arc<ManagedProcess>, stdin: bool },
+    Disk { dir: std::path::PathBuf, missing: Option<String> },
+}
+
+pub(crate) struct ConsoleSource {
+    source: ConsoleLog,
+    spans: bool,
+    module: Option<Arc<module_loader::ModuleMetadata>>,
+}
+
+impl ConsoleSource {
+    pub(crate) async fn read(self, since: Option<u64>, count: Option<usize>, disk_seen: bool) -> Result<Value> {
+        let count = count.unwrap_or(100);
+        let mut result = match self.source {
+            ConsoleLog::Live { proc, stdin } => {
+                let (epoch, lines) = proc.console_snapshot(since, count).await;
+                json!({
+                    "success": true, "lines": lines, "epoch": epoch,
+                    "running": proc.is_running(), "stdin_available": stdin,
+                })
+            }
+            ConsoleLog::Disk { dir, missing } => {
+                // 디스크 줄 번호는 읽을 때마다 0부터다. 이미 받은 기록은 내용까지 다시 읽지 않는다.
+                let lines = tokio::task::spawn_blocking(move || {
+                    let path = managed_process::latest_console_log(&dir);
+                    if !path.exists() {
+                        return None;
+                    }
+                    Some(if disk_seen || count == 0 {
+                        Vec::new()
+                    } else {
+                        managed_process::read_console_file(&path, count)
+                    })
+                }).await?;
+                match (lines, missing) {
+                    (Some(lines), _) => json!({ "success": true, "lines": lines, "running": false, "source": "disk" }),
+                    (None, Some(id)) => anyhow::bail!("Instance not found: {}", id),
+                    (None, None) => json!({ "success": true, "lines": [], "running": false, "source": "none" }),
                 }
             }
+        };
+        if self.spans && let Some(lines) = result["lines"].as_array_mut().filter(|lines| !lines.is_empty()) {
+            let name = self.module.as_ref().map_or("", |m| m.name.as_str());
+            let rules = self.module.as_ref().and_then(|m| m.syntax_highlight.as_ref());
+            highlight::for_module(name, rules).add_spans(lines, "content");
         }
         Ok(result)
     }

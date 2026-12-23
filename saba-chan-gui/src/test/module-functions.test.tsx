@@ -5,9 +5,10 @@
  */
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { toastCalls } from './assertions';
 import { ServerSettingsModal } from '../components/ServerSettingsModal';
 import { ServerCheck } from '../components/servers/ServerCheck';
-import { setupSettingsStore } from './serverStore';
+import { lastModal, setupSettingsStore } from './serverStore';
 import type { Server } from '../stores/useServerStore';
 import { useServerStore } from '../stores/useServerStore';
 import type { ModuleInfo } from '../types/daemon';
@@ -116,8 +117,8 @@ describe('설정 열기: 모듈이 구현하지 않은 버전 조회', () => {
         });
         await act(async () => result.current.handleOpenSettings(srv));
         await act(async () => result.current.handleResetServer());
-        await act(async () => setModal.mock.calls.at(-1)![0].buttons[1].action());
-        expect(vi.mocked(window.showToast!).mock.calls.map((c) => c[0])).toEqual([
+        await act(async () => lastModal(setModal).buttons[1].action());
+        expect(toastCalls().map((c) => c[0])).toEqual([
             "Reset failed: This server's module does not support this feature",
         ]);
     });

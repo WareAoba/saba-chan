@@ -9,7 +9,7 @@ describe('오래 걸리는 서버 시작', () => {
         const invoke = vi.fn().mockResolvedValue({ status: 200, data: { success: true } });
         const { api } = createApi({ invoke, hub: { dispatch: vi.fn() } as never });
         await api.instanceStart('a');
-        expect(invoke.mock.calls.at(-1)![1]).toMatchObject({ path: '/api/instance/a/start', timeoutMs: 30 * 60_000 });
+        expect(invoke.mock.lastCall?.[1]).toMatchObject({ path: '/api/instance/a/start', timeoutMs: 30 * 60_000 });
     });
 
     describe('시작 요청이 끝나기 전', () => {

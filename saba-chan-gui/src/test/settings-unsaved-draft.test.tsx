@@ -1,6 +1,7 @@
 import type { ComponentProps, ComponentType } from 'react';
 import { act, render } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { required } from './assertions';
 
 vi.mock('../components/ExtensionSlot', () => ({ default: () => null, SlotView: () => null, useSlotPages: () => [] }));
 
@@ -90,7 +91,7 @@ describe('저장하지 않은 서버 설정', () => {
         expect(document.querySelector('.server-row-flag.tone-warn')).toBeNull();
         unmount();
         row(true);
-        expect(document.querySelector('.server-row-flag.tone-warn')!.getAttribute('aria-label')).toBe(
+        expect(required(document.querySelector('.server-row-flag.tone-warn')).getAttribute('aria-label')).toBe(
             'Unsaved changes',
         );
     });

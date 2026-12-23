@@ -330,11 +330,12 @@ export function serverPowerActions(get: () => ServerState, fetchServers: () => P
             // ── error_code: port_conflict — 데몬이 포트 충돌 감지 ──
             if (result.error_code === 'port_conflict' || result.error === 'port_conflict') {
                 revertOptimistic(id);
+                const message = translateError(result.message || '');
                 const conflictDetails = (result.conflicts || []).join('\n');
                 setModal({
                     type: 'failure',
                     title: t('errors.port_conflict', { defaultValue: 'Port Conflict' }),
-                    message: translateError(result.message || '') + (conflictDetails ? '\n\n' + conflictDetails : ''),
+                    message: conflictDetails ? `${message}\n\n${conflictDetails}` : message,
                 });
                 return;
             }

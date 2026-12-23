@@ -1,7 +1,8 @@
 import { act, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toastCalls } from './assertions';
 import { DaemonEvents } from '../components/shell/DaemonEvents';
-import { setupServerStore } from './serverStore';
+import { lastModal, setupServerStore } from './serverStore';
 import i18n from '../i18n';
 import type { Server } from '../stores/useServerStore';
 
@@ -17,11 +18,11 @@ const startWith = async (response: Record<string, unknown>, action = 'start') =>
     const { result, setModal } = setupServerStore({ servers: list });
     if (action === 'restart') {
         await act(async () => result.current.restartServer('a'));
-        await act(async () => setModal.mock.calls.at(-1)![0].onConfirm());
+        await act(async () => lastModal(setModal).onConfirm());
     } else {
         await act(async () => result.current.startServer('a'));
     }
-    return vi.mocked(window.showToast!).mock.calls.map((c) => c[0]);
+    return toastCalls().map((c) => c[0]);
 };
 
 // 같은 (서버, from, to)는 한 번만 알리므로 시험마다 다른 포트를 쓴다
@@ -70,7 +71,7 @@ describe('옮긴 포트 안내', () => {
         await act(async () => {
             for (const cb of subs) cb(ev);
         });
-        expect(vi.mocked(window.showToast!).mock.calls.map((c) => c[0])).toEqual([notice(8245)]);
+        expect(toastCalls().map((c) => c[0])).toEqual([notice(8245)]);
 
         const toasts = await startWith({ success: true, port_moved: movedTo(8245) });
         expect(toasts.filter((m) => m === notice(8245))).toHaveLength(1);

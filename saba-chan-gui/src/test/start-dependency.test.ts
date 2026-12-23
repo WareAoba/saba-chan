@@ -1,6 +1,6 @@
 import { act } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { setupServerStore } from './serverStore';
+import { lastModal, setupServerStore } from './serverStore';
 import { useUIStore } from '../stores/useUIStore';
 
 const blocked = (missing: string[], required_core?: string) => ({
@@ -27,7 +27,7 @@ describe('시작: 모듈 의존성이 안 맞을 때', () => {
         window.api.instanceStart = vi.fn().mockResolvedValue(blocked(['ext-steamcmd >=1.0.0 (not installed)']));
         const { result, setModal } = setup();
         await act(async () => result.current.startServer('a'));
-        const modal = setModal.mock.calls.at(-1)![0];
+        const modal = lastModal(setModal);
         expect(modal.type).toBe('question');
         expect(modal.message).toContain('• ext-steamcmd >=1.0.0 (not installed)');
         act(() => modal.buttons[0].action());
@@ -38,7 +38,7 @@ describe('시작: 모듈 의존성이 안 맞을 때', () => {
         window.api.instanceStart = vi.fn().mockResolvedValue(blocked(['saba-core >=9.0.0 (installed 0.1.1)'], '9.0.0'));
         const { result, setModal } = setup();
         await act(async () => result.current.startServer('a'));
-        const modal = setModal.mock.calls.at(-1)![0];
+        const modal = lastModal(setModal);
         expect(modal.title).toBe('Update required');
         expect(modal.message).toMatch(/^Update required/);
         expect(modal.message).toContain('9.0.0');
@@ -55,7 +55,7 @@ describe('시작: 모듈 의존성이 안 맞을 때', () => {
         });
         const { result, setModal } = setup();
         await act(async () => result.current.startServer('a'));
-        const modal = setModal.mock.calls.at(-1)![0];
+        const modal = lastModal(setModal);
         expect(modal.title).toBe('Update required');
         expect(modal.message).toContain('game');
     });
@@ -84,7 +84,7 @@ describe('시작: 켜기 전 점검(preflight_failed)', () => {
         window.api.instanceStatus = vi.fn().mockResolvedValue({ status: 'running' });
         const { result, setModal } = setup([{ id: 'eula', url: 'https://aka.ms/MinecraftEULA' }]);
         await act(async () => result.current.startServer('a'));
-        const modal = setModal.mock.calls.at(-1)![0];
+        const modal = lastModal(setModal);
         expect(modal.type).toBe('agreements');
         expect(modal.message).toContain('Minecraft EULA not accepted');
         expect(modal.message).toContain('Accept the EULA');
@@ -98,7 +98,7 @@ describe('시작: 켜기 전 점검(preflight_failed)', () => {
         window.api.instanceStart = vi.fn().mockResolvedValue({ ...eula, issue_code: 'SERVER_JAR_MISSING' });
         const { result, setModal } = setup();
         await act(async () => result.current.startServer('a'));
-        const modal = setModal.mock.calls.at(-1)![0];
+        const modal = lastModal(setModal);
         expect(modal.type).toBe('failure');
         expect(modal.message).toContain('Accept the EULA');
     });

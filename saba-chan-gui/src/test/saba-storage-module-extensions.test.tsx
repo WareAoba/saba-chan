@@ -5,6 +5,7 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../i18n';
+import { required } from './assertions';
 
 const refreshExtensions = vi.fn();
 vi.mock('../contexts/ExtensionContext', () => ({
@@ -44,7 +45,7 @@ async function installPalworld(response: Record<string, unknown>) {
     await act(async () => fireEvent.click(document.querySelectorAll('.saba-storage-tab')[1]));
     // 받을 수 있는 목록은 탭을 열면 바로 받는다
     await waitFor(() => expect(document.querySelector('.saba-storage-pane:not([hidden]) .ss-install-btn')).not.toBeNull());
-    await act(async () => fireEvent.click(document.querySelector('.saba-storage-pane:not([hidden]) .ss-install-btn')!));
+    await act(async () => fireEvent.click(required(document.querySelector('.saba-storage-pane:not([hidden]) .ss-install-btn'))));
 }
 
 describe('모듈 설치 때 켠 익스텐션', () => {

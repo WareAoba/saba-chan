@@ -7,7 +7,7 @@ import path from 'node:path';
 import { act, fireEvent, render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import SettingsModalImpl from '../components/Modals/SettingsModal';
-import { startAurora } from '../components/Modals/aboutSky';
+import { startAurora, startStars } from '../components/Modals/aboutSky';
 import type { ComponentProps, ComponentType } from 'react';
 
 /** 시험에 필요한 props만 넘기려고 느슨하게 받는다 */
@@ -93,6 +93,27 @@ describe('정보 페이지 문구', () => {
 });
 
 describe('오로라', () => {
+    it('WebGL 셰이더를 만들 수 없으면 페이지를 그대로 연다', () => {
+        const canvas = document.createElement('canvas');
+        const shaderSource = vi.fn();
+        Object.defineProperty(canvas, 'getContext', { value: () => ({ createShader: () => null, shaderSource }) });
+        expect(() => startAurora(canvas)()).not.toThrow();
+        expect(shaderSource).not.toHaveBeenCalled();
+    });
+
+    it('프로그램을 연결하지 못하면 만들던 WebGL 자원을 모두 돌려준다', () => {
+        const canvas = document.createElement('canvas');
+        const gl = {
+            createShader: () => ({}), shaderSource: vi.fn(), compileShader: vi.fn(), getShaderParameter: () => true,
+            createProgram: () => ({}), attachShader: vi.fn(), linkProgram: vi.fn(), getProgramParameter: () => false,
+            deleteShader: vi.fn(), deleteProgram: vi.fn(),
+        };
+        Object.defineProperty(canvas, 'getContext', { value: () => gl });
+        startAurora(canvas)();
+        expect(gl.deleteProgram).toHaveBeenCalledOnce();
+        expect(gl.deleteShader).toHaveBeenCalledTimes(2);
+    });
+
     it('WebGL 이 없으면 아무것도 그리지 않고 멈추개만 돌려준다', () => {
         const canvas = document.createElement('canvas');
         canvas.getContext = () => null;
@@ -100,4 +121,35 @@ describe('오로라', () => {
         expect(typeof stop).toBe('function');
         expect(() => stop()).not.toThrow();
     });
+});
+
+it('제작자 카드가 가려지면 다음 프레임을 취소하고 다시 보이면 한 번만 예약한다', () => {
+    const canvas = document.createElement('canvas');
+    Object.defineProperty(canvas, 'getContext', { value: () => ({ setTransform: vi.fn() }) });
+    let observe: (entries: { isIntersecting: boolean }[]) => void = () => {};
+    vi.stubGlobal('IntersectionObserver', class {
+        constructor(fn: typeof observe) { observe = fn; }
+        observe() {}
+        disconnect() {}
+    });
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    const request = vi.fn(() => 123);
+    const cancel = vi.fn();
+    vi.stubGlobal('requestAnimationFrame', request);
+    vi.stubGlobal('cancelAnimationFrame', cancel);
+    try {
+        const stop = startStars(canvas);
+        try {
+            observe([{ isIntersecting: false }]);
+            expect(cancel).toHaveBeenCalledWith(123);
+            observe([{ isIntersecting: true }]);
+            observe([{ isIntersecting: true }]);
+            expect(request).toHaveBeenCalledTimes(2);
+        } finally {
+            stop();
+        }
+        expect(cancel).toHaveBeenCalledTimes(2);
+    } finally {
+        vi.unstubAllGlobals();
+    }
 });

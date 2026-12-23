@@ -110,14 +110,21 @@ export function installGradCycle(doc: Document = document, selector = GRAD_CYCLE
     const reduce = win.matchMedia?.('(prefers-reduced-motion: reduce)');
     const states = new WeakMap<HTMLElement, CycleState>();
 
-    const tick = (el: HTMLElement) => (now: number) => {
-        const st = states.get(el)!;
+    const tick = (el: HTMLElement) => function frame(now: number) {
+        // 누른 버튼이 사라지면 pointerout이 오지 않는다.
+        if (!el.isConnected) {
+            states.delete(el);
+            el.style.removeProperty('--gs');
+            return;
+        }
+        const st = states.get(el);
+        if (!st) return;
         const dt = Math.max(0, Math.min(0.05, (now - st.last) / 1000));
         st.last = now;
         const going = st.m.step(dt, st.hover);
         el.style.setProperty('--gs', `${((st.m.pos % 1) * 200).toFixed(3)}%`);
         if (going) {
-            st.raf = win.requestAnimationFrame(tick(el));
+            st.raf = win.requestAnimationFrame(frame);
         } else {
             st.raf = 0;
             el.style.removeProperty('--gs');

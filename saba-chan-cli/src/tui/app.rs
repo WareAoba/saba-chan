@@ -1267,13 +1267,11 @@ impl App {
             Focus::Detail => match key.code {
                 KeyCode::Left if self.tab_index() == 0 => self.backward(),
                 KeyCode::Left => return self.set_tab(self.tab_index() - 1),
-                KeyCode::Right if self.tab_index() + 1 >= self.page.tabs().len() => {
-                    if self.order().contains(&Focus::Actions) {
-                        self.focus = Focus::Actions;
-                        self.button = 0;
-                    }
+                KeyCode::Right if self.tab_index() + 1 < self.page.tabs().len() => return self.set_tab(self.tab_index() + 1),
+                KeyCode::Right if self.order().contains(&Focus::Actions) => {
+                    self.focus = Focus::Actions;
+                    self.button = 0;
                 }
-                KeyCode::Right => return self.set_tab(self.tab_index() + 1),
                 KeyCode::Up => self.focus = Focus::Tabs,
                 // 버튼은 탭 줄 오른쪽에 있다: ↓는 곧바로 내용으로
                 KeyCode::Down | KeyCode::Enter if self.order().contains(&Focus::Content) => self.focus = Focus::Content,

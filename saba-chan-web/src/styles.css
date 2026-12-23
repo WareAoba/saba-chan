@@ -208,15 +208,6 @@ textarea {
     color: var(--text-2);
     font-size: 13px;
 }
-/* 머리 오른쪽 알약은 모두 32px 한 줄 (남은 시간 · 연장 · 언어) */
-.topbar-row > .btn-small {
-    height: 32px;
-    min-height: 32px;
-    border-radius: 999px;
-    background: var(--bg-3);
-    box-shadow: none;
-    color: var(--text-1);
-}
 /* 화면 언어 버튼 (머리·연결 화면): 남은 시간 알약과 같은 모양, 누르면 그 아래에 목록 */
 .lang-menu {
     position: relative;
@@ -450,12 +441,6 @@ textarea {
     color: var(--accent);
     font-size: 12.5px;
 }
-.topbar-title .pill {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
 /* 휴대폰 머리는 칸이 좁다: 언어 버튼은 지구 그림만, 더 좁으면 글자 로고를 접는다 */
 @media (max-width: 420px) {
     .topbar .lang-code {
@@ -544,6 +529,7 @@ textarea {
     color: var(--accent);
 }
 .tab-icon {
+    position: relative;
     display: grid;
     place-items: center;
     width: 48px;
@@ -645,24 +631,6 @@ textarea {
 .set-card-body > :empty {
     display: none;
 }
-.set-card-body > .hint {
-    border-top: 0;
-    padding-top: 0;
-    margin-top: -4px;
-}
-/* 카드 안의 줄 목록은 상자 대신 선으로 나눈다 */
-.set-card .rows {
-    gap: 0;
-}
-.set-card .rows > .row {
-    padding: 10px 0;
-    background: none;
-    border: 0;
-    border-radius: 0;
-}
-.set-card .rows > .row + .row {
-    border-top: 1px solid var(--line);
-}
 /* 넓은 화면: 카드를 두 줄로 쌓는다 (읽는 순서는 위에서 아래, 왼쪽 줄 먼저) */
 .set-card-grid > * {
     margin-bottom: 12px;
@@ -698,9 +666,6 @@ textarea {
     .set-card-body > * {
         padding-top: 16px;
     }
-    .set-card .rows > .row {
-        padding: 16px 0;
-    }
     .set-card .hint,
     .set-card small {
         font-size: 13px;
@@ -727,6 +692,14 @@ textarea {
     margin: 0;
     color: var(--text-3);
     font-size: 12px;
+}
+.set-card-body > .hint {
+    border-top: 0;
+    padding-top: 0;
+    margin-top: -4px;
+}
+.savebar .hint {
+    flex: 1;
 }
 /* 안내 문구 속 화면 링크 (ScreenLink). 앱 .screen-link와 같은 모양 */
 .screen-link {
@@ -772,6 +745,12 @@ textarea {
     background: var(--bg-3);
     color: var(--text-2);
     font-size: 12px;
+}
+.topbar-title .pill {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 /* 누르면 여는 칩 (서버 머리의 접속 칩 → 접속자 목록) */
 .pill-button {
@@ -822,6 +801,20 @@ textarea {
     font-weight: 600;
     cursor: pointer;
 }
+.btn-small {
+    min-height: 32px;
+    padding: 0 12px;
+    font-size: 13px;
+}
+/* 머리 오른쪽 알약은 모두 32px 한 줄 (남은 시간 · 연장 · 언어) */
+.topbar-row > .btn-small {
+    height: 32px;
+    min-height: 32px;
+    border-radius: 999px;
+    background: var(--bg-3);
+    box-shadow: none;
+    color: var(--text-1);
+}
 .btn > span {
     display: inline-flex;
     align-items: center;
@@ -846,11 +839,6 @@ textarea {
     box-shadow: inset 0 0 0 1px var(--line-strong);
     filter: saturate(0.5);
     cursor: default;
-}
-.btn-small {
-    min-height: 32px;
-    padding: 0 12px;
-    font-size: 13px;
 }
 .btn-accent {
     background: var(--neu-sheen), var(--accent);
@@ -915,6 +903,7 @@ textarea {
     height: 8px;
     border-radius: 50%;
     background: var(--text-3);
+    transition: background-color var(--dur-fast) var(--ease);
 }
 .status-running .status-dot {
     background: var(--ok);
@@ -1038,6 +1027,24 @@ textarea {
     background: var(--bg-1);
     border: 1px solid var(--line);
     border-radius: 12px;
+}
+/* 카드 안의 줄 목록은 상자 대신 선으로 나눈다 */
+.set-card .rows {
+    gap: 0;
+}
+.set-card .rows > .row {
+    padding: 10px 0;
+    background: none;
+    border: 0;
+    border-radius: 0;
+}
+.set-card .rows > .row + .row {
+    border-top: 1px solid var(--line);
+}
+@media (min-width: 1100px) {
+    .set-card .rows > .row {
+        padding: 16px 0;
+    }
 }
 .row-main {
     flex: 1;
@@ -1528,6 +1535,14 @@ fieldset.field {
 .agreement {
     font-size: 13px;
 }
+.install-band a,
+.needs-pc a {
+    color: var(--accent);
+    font-weight: 600;
+}
+.install-band a {
+    white-space: nowrap;
+}
 /* 약관 읽기 링크는 체크박스 글자 시작선(상자 16 + 간격 8)에 맞춘다 */
 .agreements .field-row > a {
     padding-left: 24px;
@@ -1778,9 +1793,6 @@ textarea {
 }
 
 /* ── 상태 점: 바뀌는 중이면 깜빡인다 ── */
-.status-dot {
-    transition: background-color var(--dur-fast) var(--ease);
-}
 .status-running .status-dot {
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent);
 }
@@ -2011,9 +2023,6 @@ textarea {
 .set-card .rows > .row:has(> .row-open):hover {
     background: color-mix(in srgb, var(--accent) 6%, transparent);
 }
-.set-card .rows > .row > .row-open {
-    padding: 10px 8px;
-}
 .row-open {
     display: flex;
     align-items: center;
@@ -2024,6 +2033,9 @@ textarea {
     border: 0;
     text-align: left;
     cursor: pointer;
+}
+.set-card .rows > .row > .row-open {
+    padding: 10px 8px;
 }
 .instance-menu,
 .stairs-view {
@@ -2419,9 +2431,6 @@ textarea {
     padding: 8px 0;
     background: var(--bg-0);
 }
-.savebar .hint {
-    flex: 1;
-}
 .banner-ok {
     background: var(--ok-soft);
     color: var(--ok);
@@ -2602,14 +2611,14 @@ textarea {
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr));
     gap: 8px 12px;
 }
-.task-fields .field-wide,
-.task-fields .weekdays {
-    grid-column: 1 / -1;
-}
 .weekdays {
     margin: 0;
     padding: 0;
     border: 0;
+}
+.task-fields .field-wide,
+.task-fields .weekdays {
+    grid-column: 1 / -1;
 }
 .weekdays legend {
     padding: 0;
@@ -2719,13 +2728,13 @@ textarea {
         gap: 24px;
         align-items: start;
     }
-    .servers.has-detail .servers-list,
-    .servers:not(.has-detail) .servers-detail {
-        display: block;
-    }
     .servers-list {
         position: sticky;
         top: 81px;
+    }
+    .servers.has-detail .servers-list,
+    .servers:not(.has-detail) .servers-detail {
+        display: block;
     }
     .servers-detail .back {
         display: none;
@@ -2813,9 +2822,6 @@ textarea {
 }
 
 /* ── PC 없는 세션 (디스코드 탭만 열린다) ── */
-.tab-icon {
-    position: relative;
-}
 .tab-lock {
     position: absolute;
     right: 8px;
@@ -2844,11 +2850,6 @@ textarea {
     flex: 1;
     margin: 0;
 }
-.install-band a,
-.needs-pc a {
-    color: var(--accent);
-    font-weight: 600;
-}
 .needs-pc {
     display: grid;
     justify-items: center;
@@ -2875,6 +2876,7 @@ textarea {
     gap: 8px;
     padding-left: 4px;
 }
+.level-head .pill,
 .guild-chips .chip .pill {
     margin-left: 0;
 }
@@ -2978,9 +2980,6 @@ textarea {
 }
 .field-row .row-actions {
     flex-wrap: nowrap;
-}
-.install-band a {
-    white-space: nowrap;
 }
 
 /* 서버 순서 바꾸기 (ServerOrder.jsx) */
@@ -3134,15 +3133,13 @@ textarea {
     font-weight: 600;
     white-space: nowrap;
 }
-.people-bar .member-search {
-    flex: 1 1 200px;
-    min-width: 160px;
-}
 .member-search {
     position: relative;
     max-width: 360px;
 }
 .people-bar .member-search {
+    flex: 1 1 200px;
+    min-width: 160px;
     max-width: none;
 }
 .member-search > .search {
@@ -3186,10 +3183,6 @@ textarea {
 }
 .member-result + .member-result {
     margin-top: 2px;
-}
-.member-result > .person-chip {
-    width: 100%;
-    justify-content: flex-start;
 }
 .member-result small {
     margin-left: auto;
@@ -3238,9 +3231,6 @@ textarea {
     align-items: baseline;
     gap: 8px;
 }
-.level-head .pill {
-    margin-left: 0;
-}
 .pill.tone-info {
     background: color-mix(in srgb, var(--info) 18%, transparent);
     color: var(--info);
@@ -3281,6 +3271,10 @@ textarea {
         border-color var(--dur-fast) var(--ease),
         box-shadow var(--dur-fast) var(--ease),
         color var(--dur-fast) var(--ease);
+}
+.member-result > .person-chip {
+    width: 100%;
+    justify-content: flex-start;
 }
 .person-chip.is-open {
     border-color: var(--accent);

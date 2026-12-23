@@ -536,11 +536,11 @@ export function AddInstanceNewServer({
                         />
 
                         {/* 모듈이 만들 때 고르라고 한 설정 (설치할 서버 파일·새 월드가 달라진다) */}
-                        {installFields(selectedModule).map((field) => (
+                        {selectedModule && installFields(selectedModule).map((field) => (
                             <InstallField
                                 key={field.name}
                                 t={t}
-                                module={selectedModule!}
+                                module={selectedModule}
                                 field={field}
                                 value={installValues[field.name]}
                                 onChange={(val) => setInstallValues((prev) => ({ ...prev, [field.name]: val }))}
@@ -571,15 +571,15 @@ export function AddInstanceNewServer({
                         )}
 
                         {/* 모듈 추천 설정 (module.toml [[presets]]) */}
-                        {(selectedModule?.presets?.length ?? 0) > 0 && (
+                        {!!selectedModule?.presets?.length && (
                             <SettingRow
                                 label={t('add_server_modal.preset_title')}
                                 stack
                                 desc={
                                     preset
-                                        ? t(`mod_${selectedModule!.name}:presets.${preset}.description`, {
+                                        ? t(`mod_${selectedModule.name}:presets.${preset}.description`, {
                                               defaultValue:
-                                                  selectedModule!.presets!.find((p) => p.id === preset)?.description || '',
+                                                  selectedModule.presets.find((p) => p.id === preset)?.description || '',
                                           })
                                         : t('add_server_modal.preset_none_hint')
                                 }
@@ -590,9 +590,9 @@ export function AddInstanceNewServer({
                                         onChange={setPreset}
                                         items={[
                                             { id: '', label: t('add_server_modal.preset_none') },
-                                            ...selectedModule!.presets!.map((p) => ({
+                                            ...selectedModule.presets.map((p) => ({
                                                 id: p.id,
-                                                label: t(`mod_${selectedModule!.name}:presets.${p.id}.label`, {
+                                                label: t(`mod_${selectedModule.name}:presets.${p.id}.label`, {
                                                     defaultValue: p.label || p.id,
                                                 }),
                                             })),

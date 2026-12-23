@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { ComponentType } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AddInstanceModal as AddInstanceModalImpl } from '../components/Modals/AddInstanceModal';
@@ -15,15 +15,19 @@ const AddInstanceModal = AddInstanceModalImpl as unknown as ComponentType<Record
 describe('모듈이 하나도 없을 때', () => {
     beforeEach(() => useUIStore.getState()._resetForTest());
 
-    it('빈 서버 화면에서 사바 스토리지 모듈 탭으로 간다', () => {
-        render(<ServersPage servers={[]} modules={[]} onAddServer={vi.fn()} drag={{ cardRefs: { current: {} } }} />);
+    it('빈 서버 화면에서 사바 스토리지 모듈 탭으로 간다', async () => {
+        await act(async () =>
+            render(<ServersPage servers={[]} modules={[]} onAddServer={vi.fn()} drag={{ cardRefs: { current: {} } }} />),
+        );
         fireEvent.click(screen.getByRole('button', { name: /Saba Storage › Modules/ }));
         expect(useUIStore.getState().settingsInitialView).toBe('modules');
     });
 
-    it('모듈이 있으면 링크가 없다', () => {
-        render(
-            <ServersPage servers={[]} modules={[{ name: 'g' }]} onAddServer={vi.fn()} drag={{ cardRefs: { current: {} } }} />,
+    it('모듈이 있으면 링크가 없다', async () => {
+        await act(async () =>
+            render(
+                <ServersPage servers={[]} modules={[{ name: 'g' }]} onAddServer={vi.fn()} drag={{ cardRefs: { current: {} } }} />,
+            ),
         );
         expect(screen.queryByRole('button', { name: /Saba Storage/ })).toBeNull();
     });

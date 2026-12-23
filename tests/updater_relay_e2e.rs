@@ -8,6 +8,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
+#[path = "common/isolated.rs"]
+mod isolated;
+
 /// R2에 올라간 module-good 9.0.0 zip (module.toml 하나)
 fn good_asset() -> &'static [u8] {
     static ZIP: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
@@ -117,6 +120,7 @@ fn test_key() -> &'static str {
 
 #[tokio::test]
 async fn relay_update_cycle_verifies_signature_and_hashes() {
+    let Some(_) = isolated::data_dir() else { return };
     let base = start_mock(test_key(), signature::TEST_KEY_ID).await;
     let modules = tempfile::tempdir().unwrap();
     // 업데이트 대상은 설치된 모듈뿐이다
@@ -168,6 +172,7 @@ async fn relay_update_cycle_verifies_signature_and_hashes() {
 
 #[tokio::test]
 async fn manifest_signed_by_unknown_key_is_rejected() {
+    let Some(_) = isolated::data_dir() else { return };
     let (private, _) = signature::generate_key_pair().unwrap();
     // 번들 키 ID를 사칭하지만 다른 개인키로 서명
     let base = start_mock(&private, signature::TRUSTED_KEYS[0].0).await;
@@ -228,6 +233,7 @@ async fn start_addon_mock(mock: Arc<AddonMock>) -> String {
 /// 켜진 서버를 기다리는 바꾸기는 확인을 다시 해도 고른 판을 받을 것으로 남는다
 #[tokio::test]
 async fn a_pinned_addon_is_left_alone_until_a_newer_version_than_the_replaced_one() {
+    let Some(_) = isolated::data_dir() else { return };
     use saba_chan_updater_lib::addon_pins::{self, AddonPin};
     let private = test_key().to_string();
     let name = format!("pinned{}", std::process::id());

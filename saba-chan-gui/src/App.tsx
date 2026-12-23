@@ -268,7 +268,7 @@ function App() {
         window.api
             .daemonStatus()
             .then((status) => {
-                if (status && status.running) {
+                if (status?.running) {
                     // 오프닝 여부는 셸의 ready(opening)로 정한다: 완전히 껐다 켠 기동에서도 셸이 띄운 데몬이 여기보다 먼저
                     // 응답할 수 있다. 다시 연 창·새로고침에는 셸이 지난 ready를 opening:false로 다시 보내고,
                     // 이미 떠 있던 데몬에 새로 붙은 기동은 셸이 등록 등을 마친 뒤에 보낸다
@@ -339,8 +339,6 @@ function App() {
     // Settings load
     // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only initialization — store.getState() is stable
     useEffect(() => {
-        useServerStore.getState().startUptimeClock();
-
         const loadSettings = async () => {
             await useSettingsStore.getState().load();
             // 디스코드 설정·연결 상태는 메인 창만 읽는다 (PIP는 그리지 않고, 릴레이 확인을 창 수만큼 늘리지 않게)
@@ -356,7 +354,6 @@ function App() {
 
         return () => {
             useDiscordStore.getState().stopStatusPolling();
-            useServerStore.getState().stopUptimeClock();
         };
     }, []);
 
@@ -431,7 +428,6 @@ function App() {
     };
 
     // ── One-time module fetch (mount only) ──
-    // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only — store.getState() is stable
     useEffect(() => {
         useServerStore.getState().fetchModules();
     }, []);
@@ -530,17 +526,13 @@ function App() {
     chimeRef.current.chime = opening.chime;
 
     // 정상 기동음은 첫 오프닝과 함께 한 번 (셸이 낸다, 설정 sounds.startup)
-    const playChime = () => {
-        if (chimeRef.current.chime && !chimeRef.current.played) {
+    const playOpeningSound = useCallback((sound: OpeningSound) => {
+        if (sound === 'startup') {
+            if (!chimeRef.current.chime || chimeRef.current.played) return;
             chimeRef.current.played = true;
-            window.api.playSound('startup');
         }
-    };
-    // 오프닝이 내는 소리: 정상이면 기동음 자리에 맡은 소리(처음 사용자 가이드 열림음)가 있으면 그것을 낸다
-    const playOpeningSound = (sound: OpeningSound) => {
-        if (sound === 'startup') playChime();
-        else window.api.playSound(sound);
-    };
+        window.api.playSound(sound);
+    }, []);
 
     // 로딩이 끝나면 로딩 화면을 그대로 덮어 둔 채 메인 화면을 아래에 다 그리고(prepare),
     // 글꼴·그림까지 준비되면 기동음과 함께 오프닝을 재생한다(play). 움직임을 줄였으면 예전처럼 잠깐 사라지게만 둔다
@@ -572,12 +564,11 @@ function App() {
         // 움직임을 줄였거나 바로 여는 창이면 오프닝 없이 열되, 맡은 소리가 있으면 기동음 대신 그것을 낸다 (바로 열면 기동음은 없다)
         const claimed = takeOpeningSound();
         setOpeningPhase('done');
-        if (claimed) playOpeningSound(claimed);
-        else playChime();
+        playOpeningSound(claimed ?? 'startup');
         setLoadingLeaving(true);
         const timer = setTimeout(() => setLoadingLeaving(false), LOADING_LEAVE_MS);
         return () => clearTimeout(timer);
-    }, [showLoading]);
+    }, [showLoading, playOpeningSound]);
     // 로딩 화면·오프닝 동안에는 다른 알림(효과음·OS 알림·토스트)을 붙잡고, 다 걷히면 놓는다
     useEffect(() => {
         if (openingPhase !== 'done' || loadingLeaving) beginOpeningQuiet();
@@ -802,7 +793,7 @@ function App() {
                     <SabaBubble />
                     <CommandPalette />
                     <Spotlight />
-                    <DaemonEvents onServersChanged={fetchServers} />
+                    <DaemonEvents onServersChanged={fetchServers} pollOnResume={autoRefresh && daemonReady} />
 
                     {/* 모달 렌더링 */}
                     {patchNotes && <PatchNotesModal data={patchNotes} onClose={() => setPatchNotes(null)} />}

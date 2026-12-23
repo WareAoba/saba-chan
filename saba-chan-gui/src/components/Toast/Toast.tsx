@@ -1,5 +1,6 @@
 import clsx from 'clsx';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import type { ToastOptions, ToastType } from '../../types/global';
 import { deferDuringOpening } from '../../utils/opening';
@@ -29,6 +30,7 @@ interface ToastItem {
 }
 
 function Toast() {
+    const { t } = useTranslation('gui');
     const [toasts, setToasts] = useState<ToastItem[]>([]);
     const [removingToasts, setRemovingToasts] = useState<Set<number>>(new Set());
     // 사라지기 타이머: 언마운트 뒤에 setState가 돌지 않도록 모아 두었다가 지운다
@@ -112,12 +114,11 @@ function Toast() {
     }, [removeToast, scheduleRemoval]);
 
     return (
-        <div className="toast-container">
+        <div className="toast-container" aria-live="polite">
             {toasts.map((toast) => (
                 <div
                     key={toast.id}
                     className={clsx('toast', `toast-${toast.type}`, { 'toast-removing': removingToasts.has(toast.id) })}
-                    onClick={() => removeToast(toast.id)}
                 >
                     {toast.icon ? (
                         <span className="toast-icon">{toast.icon}</span>
@@ -128,13 +129,19 @@ function Toast() {
                             </span>
                         )
                     )}
-                    <span className="toast-message">{toast.message}</span>
+                    <button
+                        type="button"
+                        className="toast-message"
+                        aria-label={`${toast.message} · ${t('modals.close')}`}
+                        onClick={() => removeToast(toast.id)}
+                    >
+                        {toast.message}
+                    </button>
                     {toast.action && (
                         <button
                             type="button"
                             className="btn btn-sm btn-ghost toast-action"
-                            onClick={(e) => {
-                                e.stopPropagation();
+                            onClick={() => {
                                 toast.action?.onClick();
                                 removeToast(toast.id);
                             }}

@@ -5,6 +5,7 @@
  */
 import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { required } from './assertions';
 
 vi.mock('../contexts/ExtensionContext', () => ({
     useExtensions: () => ({ extensions: [], loading: false, refresh: vi.fn() }),
@@ -45,17 +46,17 @@ describe('업데이트 단추 하나', () => {
     it('카드마다 단추가 없고, 단추 하나가 전부(모듈·익스텐션 포함)를 받아 적용한다', async () => {
         render(<SabaStorage />);
         await waitFor(() => expect(document.querySelector('.ss-update-btn')).not.toBeNull());
-        const tab = document.querySelector('.ss-hero')!.parentElement!;
+        const tab = required(document.querySelector('.ss-hero')?.parentElement);
         expect(tab.querySelectorAll('.ss-card')).toHaveLength(3);
         expect(tab.querySelectorAll('.ss-card button')).toHaveLength(0);
-        expect(document.querySelector('.ss-hero')!.textContent).toContain('0.1.14');
+        expect(required(document.querySelector('.ss-hero')).textContent).toContain('0.1.14');
 
-        await act(async () => fireEvent.click(document.querySelector('.ss-update-btn')!));
+        await act(async () => fireEvent.click(required(document.querySelector('.ss-update-btn'))));
         // 코어가 바뀌면 다시 시작한다고 먼저 묻는다
         const confirm = await waitFor(() => {
             const b = document.querySelector<HTMLButtonElement>('.saba-confirm .btn-primary');
             expect(b).not.toBeNull();
-            return b!;
+            return required(b);
         });
         await act(async () => fireEvent.click(confirm));
 
@@ -73,6 +74,6 @@ describe('업데이트 단추 하나', () => {
         render(<SabaStorage />);
         await waitFor(() => expect(document.querySelector('.ss-hero .ss-ok-chip')).not.toBeNull());
         expect(document.querySelector('.ss-update-btn')).toBeNull();
-        expect(document.querySelector('.ss-hero')!.textContent).toContain('v0.1.14');
+        expect(required(document.querySelector('.ss-hero')).textContent).toContain('v0.1.14');
     });
 });

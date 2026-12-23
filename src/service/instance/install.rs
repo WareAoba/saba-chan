@@ -174,7 +174,6 @@ async fn latest_version(state: &IPCServer, module_name: &str, target: Option<&Ta
 
 /// 설치 전 백업 → 설치 → (실패면) 백업으로 되돌리기. `Ok`는 모듈의 답(실패일 수 있다), `Err`는 데몬이 만든 실패 본문
 async fn run(state: IPCServer, module_name: String, version: String, request: Request, target: Option<Target>, others: Vec<InstanceLock>) -> Result<Value, Value> {
-    let _others = others;
     let Request { install_dir, executable, accepted_agreements, initial_settings, .. } = request;
     let (install, keep_executable, own) = match target {
         Some(Target { id, install, executable, guard, .. }) => (Some(install), executable, Some((id, guard))),
@@ -227,15 +226,15 @@ async fn run(state: IPCServer, module_name: String, version: String, request: Re
         let body = match &mut result {
             Ok(body) | Err(body) => body,
         };
-        put_back(&state, id, &name, guard, body).await;
+        put_back(&state, id, &name, guard, &others, body).await;
     }
     result
 }
 
 /// 실패한 설치·업데이트: 그 전에 만든 백업으로 되돌리고(안전 백업 없이) 실패 본문에 적는다.
 /// 되돌렸으면 `restored_backup`, 되돌리지 못했으면 `kept_backup`(손으로 복원할 수 있게 남는다)
-pub(crate) async fn put_back(state: &IPCServer, id: &str, name: &str, guard: &InstanceLock, body: &mut Value) {
-    let restored = crate::service::backup::restore_held(state, id, name, guard, false).await;
+pub(crate) async fn put_back(state: &IPCServer, id: &str, name: &str, guard: &InstanceLock, others: &[InstanceLock], body: &mut Value) {
+    let restored = crate::service::backup::restore_held(state, id, name, guard, others, false).await;
     if !body.is_object() {
         return;
     }

@@ -634,10 +634,33 @@ impl InstanceStore {
     /// `dir`과 겹치는 폴더(서버 폴더나 인스턴스 폴더, 그 안이나 바깥)를 쓰는 다른 인스턴스.
     /// 한 폴더에 서버 둘을 두면 서로의 파일을 덮어쓰고, 한쪽의 복원·삭제가 다른 쪽 파일까지 치운다
     pub fn folder_user(&self, dir: &Path, except: &str) -> Option<&ServerInstance> {
-        self.instances.iter().find(|i| {
-            i.id != except
-                && (i.working_dir.as_deref().is_some_and(|d| saba_chan_updater_lib::paths_overlap(Path::new(d), dir))
-                    || saba_chan_updater_lib::paths_overlap(&self.instance_dir(&i.id), dir))
+        self.folder_users(&[dir], Some(except)).next()
+    }
+
+    /// 경로 이름을 먼저 비교한다. 링크가 바뀔 수 있으므로 실제 경로는 한 작업 안에서만 재사용한다.
+    pub(crate) fn folder_users<'a>(
+        &'a self,
+        dirs: &[&Path],
+        except: Option<&str>,
+    ) -> impl Iterator<Item = &'a ServerInstance> {
+        use saba_chan_updater_lib::{component_dirs::real_path, paths_overlap};
+
+        let resolved = std::cell::OnceCell::new();
+        self.instances.iter().filter(move |instance| {
+            if except == Some(instance.id.as_str()) {
+                return false;
+            }
+            let home = self.instance_dir(&instance.id);
+            let work = instance.working_dir.as_deref().filter(|s| !s.is_empty()).map(Path::new);
+            let mut folders = work.into_iter().chain([home.as_path()]);
+            if folders.clone().any(|p| dirs.iter().any(|dir| paths_overlap(p, dir))) {
+                return true;
+            }
+            let resolved = resolved.get_or_init(|| dirs.iter().map(|dir| real_path(dir)).collect::<Vec<_>>());
+            folders.any(|p| {
+                let real = real_path(p);
+                resolved.iter().any(|dir| paths_overlap(&real, dir))
+            })
         })
     }
 

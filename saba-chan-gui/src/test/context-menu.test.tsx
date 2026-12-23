@@ -10,7 +10,8 @@ import type { Server } from '../stores/useServerStore';
 function Row({ onRemove }: { onRemove: () => void }) {
     const openMenu = useContextMenu();
     return (
-        <div
+        <button
+            type="button"
             className="row"
             onContextMenu={(e) =>
                 openMenu(e, [
@@ -22,7 +23,7 @@ function Row({ onRemove }: { onRemove: () => void }) {
             }
         >
             row
-        </div>
+        </button>
     );
 }
 
@@ -125,9 +126,9 @@ describe('ContextMenuProvider', () => {
         function Card() {
             const openMenu = useContextMenu();
             return (
-                <div onContextMenu={(e) => openMenu(e, [{ id: 'remove', label: 'Remove', onSelect: vi.fn() }])}>
+                <fieldset aria-label="Card" onContextMenu={(e) => openMenu(e, [{ id: 'remove', label: 'Remove', onSelect: vi.fn() }])}>
                     <input aria-label="field" defaultValue="x" />
-                </div>
+                </fieldset>
             );
         }
         render(
@@ -162,7 +163,7 @@ describe('ContextMenuProvider', () => {
         p.textContent = '  play.example.kr:25565\n';
         const range = document.createRange();
         range.selectNodeContents(p);
-        window.getSelection()!.addRange(range);
+        window.getSelection()?.addRange(range);
         rightClick(p);
         expect(items()).toEqual(['Copy']);
         await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Copy' })));

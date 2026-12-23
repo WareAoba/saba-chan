@@ -4,7 +4,7 @@
     python .github/scripts/package-linux.py --bin target/release --headless-bin target/headless/release --out output
         [--platform linux-x64] [--only saba-core,cli,installer.headless]
 
-Windows zip과 같은 이름 규칙(`<컴포넌트>-<플랫폼>.zip`)과 같은 내용(saba-core zip에 saba-runner와 공유 모듈)이다.
+Windows와 같은 이름 규칙(`<컴포넌트>-<플랫폼>.zip`)을 쓴다. 코어 zip에 데몬과 러너를 넣는다. 공유 모듈은 데몬에 내장한다.
 실행 파일은 실행 권한(0755)을 zip에 적는다: 설치기가 그 비트를 보고 실행 권한을 준다.
 GUI zip은 데스크톱 구성(화면 있는 리눅스)이 받는다.
 설치기(설치·제거·업데이트 적용)는 두 번 빌드한 같은 프로그램이다: `--bin`의 창 빌드는 데스크톱 구성(`installer.desktop`),

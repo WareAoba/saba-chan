@@ -1,4 +1,4 @@
-import { act, fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { computeTooltipPosition, TooltipProvider } from '../components/ui/Tooltip';
 
@@ -31,24 +31,24 @@ describe('TooltipProvider', () => {
                 <p>밖</p>
             </TooltipProvider>,
         );
-        const btn = document.querySelector('button');
-        fireEvent.mouseOver(btn!.querySelector('.ic')!);
+        const btn = screen.getByRole('button', { name: '새로고침' });
+        fireEvent.mouseOver(screen.getByText('i'));
         expect(document.querySelector('.saba-tooltip')).toBeNull();
         act(() => vi.advanceTimersByTime(400));
-        const tip = document.querySelector('[role="tooltip"]');
-        expect(tip!.textContent).toBe('새로고침');
-        expect(tip!.parentElement).toBe(document.body);
+        const tip = screen.getByRole('tooltip');
+        expect(tip.textContent).toBe('새로고침');
+        expect(tip.parentElement).toBe(document.body);
 
         // 자식 사이 이동은 닫지 않는다
-        fireEvent.mouseOut(btn!.querySelector('.ic')!, { relatedTarget: btn });
+        fireEvent.mouseOut(screen.getByText('i'), { relatedTarget: btn });
         expect(document.querySelector('.saba-tooltip')).not.toBeNull();
 
-        fireEvent.mouseOut(btn!, { relatedTarget: document.querySelector('p') });
+        fireEvent.mouseOut(btn, { relatedTarget: document.querySelector('p') });
         expect(document.querySelector('.saba-tooltip')).toBeNull();
 
-        fireEvent.mouseOver(btn!);
+        fireEvent.mouseOver(btn);
         act(() => vi.advanceTimersByTime(400));
-        fireEvent.pointerDown(btn!);
+        fireEvent.pointerDown(btn);
         expect(document.querySelector('.saba-tooltip')).toBeNull();
     });
 });

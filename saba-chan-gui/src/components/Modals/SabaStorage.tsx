@@ -46,6 +46,8 @@ function SabaStorage({ devMode, initialTab = 'components' }: SabaStorageProps) {
                 <div className="saba-storage-tab-indicator" ref={indicatorRef} />
                 {['components', 'modules', 'extensions'].map((tab) => (
                     <button
+                        type="button"
+                        aria-pressed={activeTab === tab}
                         key={tab}
                         data-spot={`storage.tab.${tab}`}
                         className={clsx('saba-storage-tab', { active: activeTab === tab })}

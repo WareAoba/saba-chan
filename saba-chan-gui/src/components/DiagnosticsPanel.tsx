@@ -93,10 +93,10 @@ export function DiagnosticsPanel() {
                     <Icon name="alertCircle" size="sm" /> {error}
                 </div>
             )}
-            {data && (
+            {rows && (
                 <>
                     <dl className="diagnostics-grid">
-                        {rows!.map(([k, v]) => (
+                        {rows.map(([k, v]) => (
                             <div key={k} className="diagnostics-row">
                                 <dt>{k}</dt>
                                 <dd>{v}</dd>

@@ -269,7 +269,6 @@ export function PeopleView({
     }, [guildId]);
     // 권한을 읽은 뒤에 묻는다 (후보는 데몬 권한과 비교한 것이라 권한이 바뀌면 달라진다)
     const permKey = perm ? JSON.stringify([perm.members, perm.ladder, perm.ownerDiscordId]) : null;
-    // biome-ignore lint/correctness/useExhaustiveDependencies: permKey는 권한이 바뀌면 후보를 다시 읽게 한다
     useEffect(() => {
         if (permKey === null) return undefined;
         loadCandidates();

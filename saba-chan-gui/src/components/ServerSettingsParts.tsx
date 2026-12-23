@@ -140,6 +140,7 @@ export function SettingsField({ field, value, modNs, onChange, validationError, 
     const fieldType = FIELD_TYPES.includes(field.field_type) ? field.field_type : 'text';
     const labelId = `${inputId}-label`;
     const picked = listDraft(value);
+    const options = field.options ?? [];
     // 선택지 표시 이름 (모듈 locales `settings.<칸>.options.<값>`, 없으면 값 그대로)
     // 값에 `:`가 있어도(`minecraft:normal`) 네임스페이스로 읽지 않게 네임스페이스를 따로 넘긴다
     const optionText = (opt: string) =>
@@ -179,7 +180,7 @@ export function SettingsField({ field, value, modNs, onChange, validationError, 
                 value={String(value || '')}
                 onChange={(val) => onChange(field.name, val)}
                 placeholder={fieldLabel}
-                options={(field.options || []).map((opt) => ({ value: opt, label: optionText(opt) }))}
+                options={options.map((opt) => ({ value: opt, label: optionText(opt) }))}
             />
         );
     } else if (fieldType === 'boolean') {
@@ -202,16 +203,16 @@ export function SettingsField({ field, value, modNs, onChange, validationError, 
                 rows={4}
             />
         );
-    } else if ((field.options?.length ?? 0) > 0) {
+    } else if (options.length > 0) {
         // 선택지가 있는 목록: 고른 것을 선택지 순서로
         control = (
             <fieldset id={inputId} aria-labelledby={labelId} className="ss-options">
-                {field.options!.map((opt, i) => (
+                {options.map((opt, i) => (
                     <SabaCheckbox
                         key={opt}
                         id={`${inputId}-${i}`}
                         checked={picked.includes(opt)}
-                        onChange={(on) => onChange(field.name, field.options!.filter((o) => (o === opt ? on : picked.includes(o))))}
+                        onChange={(on) => onChange(field.name, options.filter((o) => (o === opt ? on : picked.includes(o))))}
                     >
                         {optionText(opt)}
                     </SabaCheckbox>
@@ -246,7 +247,7 @@ export function SettingsField({ field, value, modNs, onChange, validationError, 
             labelId={labelId}
             findKey={field.name}
             findLabel={fieldLabel}
-            htmlFor={fieldType === 'list' && (field.options?.length ?? 0) > 0 ? undefined : inputId}
+            htmlFor={fieldType === 'list' && options.length > 0 ? undefined : inputId}
             desc={fieldDesc}
             control={control}
             stack={STACKED_TYPES.includes(fieldType)}

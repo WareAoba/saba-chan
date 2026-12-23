@@ -7,6 +7,7 @@ import i18n from 'i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MaintenanceTab } from '../components/servers/MaintenanceTab';
 import type { Server } from '../stores/useServerStore';
+import { toastCalls } from './assertions';
 
 const server = { id: 'srv1', status: 'stopped' } as unknown as Server;
 const relayFailed = { error: 'unreachable', error_code: 'remote_unreachable' };
@@ -31,7 +32,7 @@ const mount = async () => {
     await act(async () => {});
     return add;
 };
-const shown = () => vi.mocked(window.showToast!).mock.calls.map(([message, type]) => [message, type]);
+const shown = () => toastCalls().map(([message, type]) => [message, type]);
 
 describe('원격 중계 실패', () => {
     it('백업 만들기가 중계 오류를 받으면 성공 대신 오류를 알린다', async () => {

@@ -169,8 +169,9 @@ export function highlightLine(text: string, compiledRules?: CompiledRule[] | nul
         let match: RegExpExecArray | null;
         while ((match = rule.regex.exec(text)) !== null) {
             let start: number, end: number;
-            if (rule.hasHlGroup && match.groups?.hl !== undefined) {
-                [start, end] = match.indices!.groups!.hl;
+            const range = rule.hasHlGroup ? match.indices?.groups?.hl : undefined;
+            if (range) {
+                [start, end] = range;
             } else {
                 start = match.index;
                 end = start + match[0].length;
@@ -250,7 +251,8 @@ const ruleCache = new WeakMap<HighlightRule[], CompiledRule[]>();
 
 export function getCachedRules(_moduleName: string | undefined, rawRules?: HighlightRule[] | null): CompiledRule[] {
     if (!rawRules || rawRules.length === 0) return [];
-    if (ruleCache.has(rawRules)) return ruleCache.get(rawRules)!;
+    const cached = ruleCache.get(rawRules);
+    if (cached) return cached;
     const compiled = compileRules(rawRules);
     ruleCache.set(rawRules, compiled);
     return compiled;

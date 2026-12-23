@@ -110,6 +110,18 @@ fn copy_saba_settings(branch: &mut crate::instance::ServerInstance, parent: &cra
 
 /// `POST /api/instances` 본체: 새 서버를 만든다 (설치는 뒤에서 한다). 답은 만든 서버 `{success, id, …}`이고 핸들러가 201로 답한다
 pub(crate) async fn create(state: &IPCServer, payload: Value) -> Outcome {
+    // plan은 감독자의 쓰기 잠금을 쥔다. 그 전에 옮길 원본의 데이터 사용자를 확인하고,
+    // 가져오기 실패로 제자리에 되돌릴 때까지 잠근다. 새 서버라 제외할 인스턴스는 없다.
+    let _moving = if payload["branch_of"].is_null()
+        && payload["migration_mode"] == "move"
+        && let Some(source) = payload["migration_source"].as_str().map(std::path::Path::new)
+        && source.is_absolute()
+    {
+        let source = std::path::absolute(source).unwrap_or_else(|_| source.to_path_buf());
+        crate::service::shared_folder::hold_data_users(state, None, &[source], &[]).await?
+    } else {
+        Vec::new()
+    };
     let plan = plan(state, payload, false).await?;
     commit(state, plan).await
 }
@@ -795,7 +807,7 @@ fn apply_module_definition(
     }
     // REST 포트를 모듈 기본값으로 채우는가 (사용자가 정하지 않은 값만 예약 범위 밖으로 옮긴다)
     let rest_port_defaulted =
-        loaded_module.metadata.rest().is_some_and(|rest| !chosen.get(&rest.port_setting).is_some_and(|v| !v.is_null()));
+        loaded_module.metadata.rest().is_some_and(|rest| chosen.get(&rest.port_setting).is_none_or(Value::is_null));
 
     // 만들 때 동의한 약관 (`[[agreements]]` id). 이 PC에서만 받는다
     let accepted = super::requested_agreements(payload, "accept_agreements")?;
@@ -1021,6 +1033,46 @@ async fn undo_import(state: &IPCServer, instance: &crate::instance::ServerInstan
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[tokio::test]
+    async fn moving_an_import_does_not_take_another_servers_active_world() {
+        use crate::instance::lock::InstanceLock;
+        use crate::service::backup::tests::{NO_BACKUP, server_with};
+
+        let module = format!("{NO_BACKUP}\n[backup]\npaths = ['{{storage}}/world.dat']\n\
+            [[settings.fields]]\nname = 'storage'\ntype = 'file'\n\
+            [extensions.saba-core]\ndata_roots = ['{{storage}}']\n");
+        let (state, peer, tmp) = server_with(&module, Some("print('{\"success\":true,\"functions\":[]}')")).await;
+        let source = tmp.path().join("incoming");
+        let worlds = source.join("Worlds");
+        std::fs::create_dir_all(&worlds).unwrap();
+        let world = worlds.join("world.dat");
+        std::fs::write(&world, b"live").unwrap();
+        {
+            let mut sup = state.supervisor.write().await;
+            let mut other = sup.instance_store.get(&peer).unwrap().clone();
+            other.module_settings.insert("storage".into(), json!(worlds));
+            other.user_settings.insert("storage".into());
+            sup.instance_store.update(&peer, other).unwrap();
+            sup.tracker.track(&peer, 4_000_001);
+        }
+        let mut request = json!({"name": "incoming", "module_name": "plain", "migration_source": source, "migration_mode": "move"});
+        super::check(&state, request.clone()).await.unwrap();
+        let result = super::create(&state, request.clone()).await;
+        assert!(world.is_file(), "moving the folder took the running server's world: {result:?}");
+        assert_eq!(result.unwrap_err().code().as_deref(), Some("server_running"));
+        state.supervisor.read().await.tracker.untrack(&peer);
+        let backup = InstanceLock::take(&peer).unwrap();
+        let blocked = super::create(&state, request.clone()).await.unwrap_err();
+        assert_eq!(blocked.code().as_deref(), Some("instance_busy"));
+        assert_eq!(state.supervisor.read().await.instance_store.list().len(), 1);
+
+        // 연결만 하면 원래 폴더에서 옮기지 않는다.
+        request["migration_mode"] = json!("link");
+        super::create(&state, request).await.unwrap();
+        assert_eq!(std::fs::read(world).unwrap(), b"live");
+        drop(backup);
+    }
 
     /// 가져오기의 `import_settings`는 포터블 런타임을 받을 수 있어 설치와 같은 시간 한도를 받고,
     /// 이 호출만 인스턴스 폴더에 쓴다는 표시를 싣는다 (기본 120초면 느린 회선에서 가져온 설정을 모두 잃는다)

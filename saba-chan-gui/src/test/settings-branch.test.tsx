@@ -8,7 +8,7 @@ vi.mock('../contexts/ExtensionContext', async (original) => ({
 }));
 
 import { ServerSettingsModal } from '../components/ServerSettingsModal';
-import { setupSettingsStore } from './serverStore';
+import { lastModal, setupSettingsStore } from './serverStore';
 
 // 시안 10: 설치 방식 익스텐션(Steam 등)으로 받는 서버는 버전 칸에서 브랜치를 고른다.
 // 내부 동작은 버전 설치와 같다: 단추를 눌러 그 브랜치로 받고, 받은 브랜치를 데몬이 적는다
@@ -107,7 +107,7 @@ describe('브랜치 목록 읽기', () => {
         expect(result.current.settingsValues.server_version).toBe('unstable');
         expect(window.api.instanceGetInstalledVersion).not.toHaveBeenCalled();
         await act(async () => result.current.handleInstallVersion());
-        await act(async () => setModal.mock.calls.at(-1)![0].buttons[0].action());
+        await act(async () => lastModal(setModal).buttons[0].action());
         expect(window.api.moduleInstallServer).toHaveBeenCalledWith(
             'pz',
             expect.objectContaining({ version: 'unstable', instance_id: 'z1', background: true }),

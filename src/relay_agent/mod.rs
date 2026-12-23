@@ -18,10 +18,13 @@
 //! 파일: `heartbeat`(하트비트), `metadata`(하트비트에 싣는 항목), `poll`(명령 받기), `commands`(명령 실행),
 //! `events`(알림 이벤트), `results`(ack·결과 보내기). 이 파일은 에이전트 핸들·상태·세션과 공용 도우미를 둔다.
 
-use crate::relay_client::{load_node_token, parse_node_token, relay_client_with_timeout, resolve_relay_url, signed_request};
+use crate::relay_client::{
+    load_node_token, parse_node_token, relay_client_with_timeout, resolve_relay_url, signed_request, RELAY_WAIT,
+};
 use crate::ipc::IPCServer;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -146,6 +149,10 @@ struct Inner {
     cancel: Option<CancellationToken>,
     /// 지금 세션의 릴레이 주소와 노드 토큰 (`notify_updating`이 같은 쌍으로 보낸다)
     endpoint: Option<(String, String)>,
+    /// 새 연결의 설정을 받는 동안은 None, 받은 뒤에는 릴레이가 확인할 때까지 연결 id를 둔다.
+    pending_guilds: BTreeMap<String, Option<String>>,
+    /// 보내지 못한 디스코드 설정은 다음 하트비트가 성공하면 다시 보낸다.
+    retry_discord_sync: bool,
     status: AgentStatus,
     /// 시작할 때마다 늘어난다. 끝난 세션이 새 세션의 상태를 지우지 않게 한다
     generation: u64,
@@ -161,9 +168,8 @@ pub struct RelayAgent {
     unsent: Arc<Mutex<Vec<Unsent>>>,
     /// 보내는 중인 명령 결과 수. 데몬이 꺼질 때 이것이 끝나기를 잠깐 기다린다 (원격 업데이트 뒤 재시작 안내 등)
     posting: Arc<std::sync::atomic::AtomicUsize>,
-    /// 업데이트로 내려간다고 릴레이에 알렸다 (`notify_updating`): 그 뒤로는 heartbeat를 보내지 않는다.
-    /// 릴레이는 알린 뒤의 heartbeat를 새 데몬이 돌아온 것으로 보고 "업데이트 중" 창을 닫는다
-    going_down: Arc<std::sync::atomic::AtomicBool>,
+    /// 종료·업데이트 알림은 보내는 중인 하트비트가 끝난 뒤 나간다. 이후에는 새 데몬만 하트비트를 보낸다.
+    going_down: Arc<tokio::sync::Mutex<bool>>,
 }
 
 /// 보내는 중인 결과 하나 (끝나면 수를 줄인다)
@@ -253,8 +259,6 @@ impl RelayAgent {
                 generation,
                 seen: agent.seen.clone(),
                 metadata_sent: Mutex::new(None),
-                linked_acks: Mutex::default(),
-                chatbot_sync_due: std::sync::atomic::AtomicBool::new(true),
                 seen_v4: Mutex::default(),
             };
             if let Err(e) = session.check_version().await {
@@ -263,9 +267,6 @@ impl RelayAgent {
                 return;
             }
             tracing::info!("[RelayAgent] started (relay={})", session.base);
-            // 디스코드 길드 설정과 챗봇 설정은 데몬이 원본: 연결될 때마다 릴레이에 맞춘다. 첫 하트비트 응답을 처리한 뒤에 보낸다:
-            // 꺼져 있는 동안 다시 묶인 길드(`linkedGuilds`)는 릴레이 값을 먼저 받아야 옛 사본으로 덮지 않는다
-            crate::service::discord::request_sync();
             tokio::join!(session.heartbeat_loop(), session.poll_loop(), session.events_loop(), session.unsent_loop());
             agent.finish(generation, None);
             tracing::info!("[RelayAgent] stopped");
@@ -289,7 +290,7 @@ impl RelayAgent {
     /// (`POST /v1/host/updating`). 연결돼 있지 않으면 오류
     pub async fn notify_updating(&self, eta_seconds: u64) -> Result<(), String> {
         // 알리기 전에 막는다: 알린 뒤 옛 데몬의 heartbeat가 창을 닫지 않게
-        self.going_down.store(true, std::sync::atomic::Ordering::SeqCst);
+        *self.going_down.lock().await = true;
         let (base, token) = {
             let inner = self.lock();
             match (&inner.cancel, &inner.endpoint) {
@@ -301,7 +302,7 @@ impl RelayAgent {
         let body = serde_json::json!({ "etaSeconds": eta_seconds }).to_string();
         let req = crate::relay_client::signed_request(&client, reqwest::Method::POST, &base, "/v1/host/updating", &token, Some(body))
             .ok_or("node token missing")?;
-        let resp = tokio::time::timeout(std::time::Duration::from_secs(5), req.send())
+        let resp = tokio::time::timeout(RELAY_WAIT, req.send())
             .await
             .map_err(|_| "timed out".to_string())?
             .map_err(|e| e.to_string())?;
@@ -315,7 +316,7 @@ impl RelayAgent {
     /// (`POST /v1/host/stopping`, 본문 없음). 업데이트로 내려가는 중이면 이미 알렸으므로 보내지 않는다. 실패해도 종료는 진행한다
     pub async fn notify_stopping(&self) {
         // 알린 뒤의 heartbeat가 다시 켜짐으로 돌리지 않게 먼저 막는다. 이미 막혀 있으면 업데이트 창이다
-        if self.going_down.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        if std::mem::replace(&mut *self.going_down.lock().await, true) {
             return;
         }
         let (base, token) = {
@@ -330,7 +331,7 @@ impl RelayAgent {
         else {
             return;
         };
-        match tokio::time::timeout(std::time::Duration::from_secs(5), req.send()).await {
+        match tokio::time::timeout(RELAY_WAIT, req.send()).await {
             Ok(Ok(resp)) if resp.status().is_success() => {}
             Ok(Ok(resp)) => tracing::warn!("[Shutdown] Relay answered {} to the stopping notice", resp.status()),
             Ok(Err(e)) => tracing::warn!("[Shutdown] Could not tell the relay we are stopping: {}", e),
@@ -342,6 +343,7 @@ impl RelayAgent {
         crate::remote::link::stop();
         let mut inner = self.lock();
         inner.endpoint = None;
+        inner.pending_guilds.clear();
         if let Some(cancel) = inner.cancel.take() {
             cancel.cancel();
         }
@@ -358,6 +360,7 @@ impl RelayAgent {
         }
         inner.cancel = None;
         inner.endpoint = None;
+        inner.pending_guilds.clear();
         let before = Shown::of(&inner.status);
         inner.status.running = false;
         if error.is_some() {
@@ -368,6 +371,18 @@ impl RelayAgent {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn guild_settings_pending(&self, guild: &str) -> bool {
+        self.lock().pending_guilds.contains_key(guild)
+    }
+
+    fn linked_acks(&self) -> Vec<String> {
+        self.lock().pending_guilds.values().flatten().cloned().collect()
+    }
+
+    pub(crate) fn retry_discord_sync(&self) {
+        self.lock().retry_discord_sync = true;
     }
 
     /// 지금 연결된 세션에서 릴레이가 본 이 PC의 공인 주소 (연결돼 있지 않으면 없다)
@@ -474,10 +489,6 @@ struct Session {
     seen: Arc<Mutex<SeenCommands>>,
     /// 릴레이가 메타데이터 전체를 받아 둔 지문 (`heartbeat_metadata`). 없으면 다음 하트비트는 전체를 보낸다
     metadata_sent: Mutex<Option<String>>,
-    /// 적용했지만 릴레이가 아직 확인 응답을 받지 못한 새로 묶인 길드의 연결 id (`linkedGuildsAckIds`)
-    linked_acks: Mutex<Vec<String>>,
-    /// 첫 하트비트 응답 뒤 챗봇 설정을 릴레이에 맞춘다
-    chatbot_sync_due: std::sync::atomic::AtomicBool,
     /// 릴레이가 본 IPv6를 IPv4로 다시 물은 결과 (`friend_address`). 같은 IPv6에는 답을 얻은 뒤로 다시 묻지 않는다
     seen_v4: Mutex<Option<SeenV4>>,
 }

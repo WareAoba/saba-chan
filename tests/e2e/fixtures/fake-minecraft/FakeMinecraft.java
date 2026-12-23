@@ -48,11 +48,12 @@ public class FakeMinecraft {
         log("Server thread", "INFO", "Starting minecraft server version " + version);
         log("Server thread", "INFO", "Loading properties");
         log("Server thread", "INFO", "Default game type: SURVIVAL");
-        log("Server thread", "INFO", "Starting Minecraft server on *:" + port);
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
+        log("Server thread", "INFO", "Starting Minecraft server on " + address.getHostString() + ":" + port);
         ServerSocket socket;
         try {
             socket = new ServerSocket();
-            socket.bind(new InetSocketAddress(port));
+            socket.bind(address);
         } catch (IOException e) {
             log("Server thread", "WARN", "**** FAILED TO BIND TO PORT!");
             log("Server thread", "WARN", "The exception was: " + e);
@@ -103,12 +104,16 @@ public class FakeMinecraft {
                 case "save-all":
                     Files.writeString(level, "fake-level saved " + System.currentTimeMillis() + "\n");
                     log("Server thread", "INFO", "Saving the game (this may take a moment!)");
+                    Path delay = dir.resolve("e2e-save-delay-ms");
+                    if (Files.exists(delay)) Thread.sleep(Long.parseLong(Files.readString(delay)));
                     log("Server thread", "INFO", "Saved the game");
                     break;
                 case "save-off":
+                    Files.writeString(dir.resolve("autosave-off"), "");
                     log("Server thread", "INFO", "Automatic saving is now disabled");
                     break;
                 case "save-on":
+                    Files.deleteIfExists(dir.resolve("autosave-off"));
                     log("Server thread", "INFO", "Automatic saving is now enabled");
                     break;
                 case "help":

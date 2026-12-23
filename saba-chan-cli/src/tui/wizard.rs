@@ -243,10 +243,8 @@ impl Wizard {
 
     fn toggle(&mut self, modules: &[Value]) {
         match self.confirm_rows(modules).get(self.cursor) {
-            Some(ConfirmRow::Agreement(id, _)) => {
-                if !self.accepted.remove(id) {
-                    self.accepted.insert(id.clone());
-                }
+            Some(ConfirmRow::Agreement(id, _)) if !self.accepted.remove(id) => {
+                self.accepted.insert(id.clone());
             }
             Some(ConfirmRow::Start) => self.start = !self.start,
             _ => {}

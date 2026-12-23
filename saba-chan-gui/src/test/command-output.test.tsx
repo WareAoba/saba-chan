@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import CommandModalImpl from '../components/Modals/CommandModal';
 import { useUIStore } from '../stores/useUIStore';
@@ -14,11 +14,12 @@ const modules = [
 ];
 
 afterEach(() => {
+    cleanup();
     useUIStore.setState({ commandHistoryMap: {} });
     delete (window.api as Partial<typeof window.api>).executeCommand;
 });
 
-async function run(command: string, output?: unknown) {
+function run(command: string, output?: unknown) {
     window.api.executeCommand = vi.fn().mockResolvedValue({
         success: true,
         protocol: 'rest',
@@ -28,15 +29,15 @@ async function run(command: string, output?: unknown) {
     render(<CommandModal server={server} modules={modules} />);
     const input = screen.getByRole('textbox');
     fireEvent.change(input, { target: { value: command } });
-    await act(async () => fireEvent.keyDown(input, { key: 'Enter' }));
+    fireEvent.keyDown(input, { key: 'Enter' });
 }
 
 const field = (key: string, label: string, value: unknown) => ({ key, label, value });
 
 describe('명령 결과 표시', () => {
     it('이름: 값 결과를 펼치지 않아도 보인다', async () => {
-        await run('metrics', { fields: [field('serverfps', 'Server FPS', '59'), field('uptime', 'uptime', '7234')] });
-        expect(screen.getByText('Server FPS')).toBeTruthy();
+        run('metrics', { fields: [field('serverfps', 'Server FPS', '59'), field('uptime', 'uptime', '7234')] });
+        expect(await screen.findByText('Server FPS')).toBeTruthy();
         expect(screen.getByText('59')).toBeTruthy();
         expect(screen.getByText('7234')).toBeTruthy();
         expect(screen.queryByText(/has been executed/)).toBeNull();
@@ -44,15 +45,15 @@ describe('명령 결과 표시', () => {
 
     it('8줄이 넘으면 앞 8줄만 보이고 더 보기로 펼친다', async () => {
         const many = Array.from({ length: 11 }, (_, i) => field(`k${i}`, `Key ${i}`, `v${i}`));
-        await run('settings', { fields: many });
-        expect(screen.getByText('Key 7')).toBeTruthy();
+        run('settings', { fields: many });
+        expect(await screen.findByText('Key 7')).toBeTruthy();
         expect(screen.queryByText('Key 8')).toBeNull();
         fireEvent.click(screen.getByRole('button', { name: /3 more/ }));
         expect(screen.getByText('Key 10')).toBeTruthy();
     });
 
     it('목록 결과는 표로 보인다', async () => {
-        await run('players', {
+        run('players', {
             table: {
                 key: 'players',
                 label: 'Players',
@@ -63,13 +64,13 @@ describe('명령 결과 표시', () => {
                 rows: [['Kim', '24']],
             },
         });
-        expect(screen.getByText('Players (1)')).toBeTruthy();
+        expect(await screen.findByText('Players (1)')).toBeTruthy();
         expect(screen.getByRole('columnheader', { name: 'Level' })).toBeTruthy();
         expect(screen.getByRole('cell', { name: 'Kim' })).toBeTruthy();
     });
 
     it('글자 결과는 그대로 보인다', async () => {
-        await run('metrics', { text: 'Saved' });
-        expect(screen.getByText('Saved')).toBeTruthy();
+        run('metrics', { text: 'Saved' });
+        expect(await screen.findByText('Saved')).toBeTruthy();
     });
 });

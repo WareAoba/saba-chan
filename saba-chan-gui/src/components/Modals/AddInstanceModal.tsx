@@ -64,7 +64,7 @@ export function AddInstanceModal({
         if (isOpen && onRefreshextensions) {
             onRefreshextensions();
         }
-    }, [isOpen]);
+    }, [isOpen, onRefreshextensions]);
 
     // 가이드에서 "쓰던 서버 불러오기"·"새 서버 만들기"로 열었으면 그 화면으로 바로 연다
     useEffect(() => {

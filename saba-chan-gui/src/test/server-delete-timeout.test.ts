@@ -1,6 +1,6 @@
 import { act } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { setupServerStore } from './serverStore';
+import { lastModal, setupServerStore } from './serverStore';
 
 const srv = { id: 'a', name: 'A', module: 'game', status: 'stopped' };
 
@@ -8,8 +8,8 @@ const setup = () => setupServerStore({ servers: [srv] });
 
 async function remove(result: { current: { deleteServer: (s: never) => unknown } }, setModal: ReturnType<typeof vi.fn>) {
     await act(async () => result.current.deleteServer(srv as never));
-    await act(async () => setModal.mock.calls.at(-1)![0].onConfirm());
-    return setModal.mock.calls.at(-1)![0];
+    await act(async () => lastModal(setModal).onConfirm());
+    return lastModal(setModal);
 }
 
 describe('서버 삭제: 답을 기다리다 시간이 다 됐을 때', () => {

@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useId, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Server } from '../../stores/useServerStore';
 import type { ApiBody, ModuleInfo } from '../../types/daemon';
@@ -61,17 +61,8 @@ export function AddInstanceMigration({
     const [agreed, setAgreed] = useState<Record<string, boolean>>({}); // 약관 id → 체크 여부
     // 'link': 서버 폴더를 그 자리에 연결 / 'move': 사바쨩 인스턴스 폴더로 옮겨 전속 (데몬 `migration_mode`)
     const [mode, setMode] = useState('link');
+    const modeGroup = useId();
     const nameInputRef = useRef<HTMLInputElement>(null);
-
-    // ─── 디렉토리 선택 ───
-    const handleBrowse = useCallback(async () => {
-        const selected = await window.api.openFolderDialog();
-        if (selected) {
-            setDirPath(selected);
-            // 선택하면 자동 스캔
-            performScan(selected);
-        }
-    }, [extensions]);
 
     // ─── 디렉토리 스캔 + 모듈 감지 ───
     const performScan = useCallback(
@@ -116,6 +107,16 @@ export function AddInstanceMigration({
         },
         [extensions, t],
     );
+
+    // ─── 디렉토리 선택 ───
+    const handleBrowse = useCallback(async () => {
+        const selected = await window.api.openFolderDialog();
+        if (selected) {
+            setDirPath(selected);
+            // 선택하면 자동 스캔
+            performScan(selected);
+        }
+    }, [performScan]);
 
     // ─── 매니페스트 fetch (감지 실패 시) ───
     const fetchManifest = useCallback(async () => {
@@ -447,20 +448,23 @@ export function AddInstanceMigration({
                             control={
                                 <div className="mg-modes" role="radiogroup" aria-label={t('migration_modal.mode_label')}>
                                     {(['link', 'move'] as const).map((id) => (
-                                        <button
-                                            key={id}
-                                            type="button"
-                                            role="radio"
-                                            aria-checked={mode === id}
-                                            className="radio-card mg-mode"
-                                            onClick={() => !submitting && setMode(id)}
-                                        >
+                                        <label key={id} className="radio-card mg-mode">
+                                            <input
+                                                type="radio"
+                                                className="sr-only"
+                                                name={modeGroup}
+                                                value={id}
+                                                checked={mode === id}
+                                                aria-checked={mode === id}
+                                                disabled={submitting}
+                                                onChange={() => setMode(id)}
+                                            />
                                             <span className="radio-card-title mg-mode-title">
                                                 {t(`migration_modal.mode_${id}`)}
                                                 {id === 'link' && <span className="mg-mode-tag">{t('migration_modal.recommended')}</span>}
                                             </span>
                                             <span className="mg-mode-desc">{t(`migration_modal.mode_${id}_desc`)}</span>
-                                        </button>
+                                        </label>
                                     ))}
                                 </div>
                             }

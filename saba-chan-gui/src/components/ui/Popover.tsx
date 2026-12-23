@@ -1,6 +1,6 @@
 import clsx from 'clsx';
 import { Popover as P } from 'radix-ui';
-import type { ReactElement, ReactNode, RefObject } from 'react';
+import { type ReactElement, type ReactNode, type RefObject, useRef } from 'react';
 
 interface PopoverProps {
     open: boolean;
@@ -40,6 +40,8 @@ export function Popover({
     onOpenAutoFocus,
     children,
 }: PopoverProps) {
+    // 가상 앵커 안에는 여는 단추가 여럿일 수 있다. 실제로 누른 단추만 기억한다.
+    const opener = useRef<HTMLElement | null>(null);
     return (
         <P.Root open={open} onOpenChange={onOpenChange}>
             {trigger ? (
@@ -55,9 +57,25 @@ export function Popover({
                     align={align}
                     sideOffset={sideOffset}
                     collisionPadding={8}
-                    onOpenAutoFocus={onOpenAutoFocus ?? (autoFocus ? undefined : (e) => e.preventDefault())}
+                    onOpenAutoFocus={(e) => {
+                        const active = document.activeElement;
+                        opener.current = autoFocus && active instanceof HTMLElement && anchorRef?.current?.contains(active)
+                            ? active
+                            : null;
+                        if (onOpenAutoFocus) onOpenAutoFocus(e);
+                        else if (!autoFocus) e.preventDefault();
+                    }}
+                    onCloseAutoFocus={(e) => {
+                        const target = opener.current;
+                        opener.current = null;
+                        if (target?.isConnected && document.activeElement === document.body) {
+                            e.preventDefault();
+                            target.focus({ preventScroll: true });
+                        }
+                    }}
                     onInteractOutside={(e) => {
                         if (anchorRef?.current?.contains(e.target as Node)) e.preventDefault();
+                        else opener.current = null;
                     }}
                 >
                     {children}

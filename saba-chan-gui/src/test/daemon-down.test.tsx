@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ServersPage as ServersPageImpl } from '../components/servers/ServersPage';
 import { useSabaBubble } from '../stores/useSabaBubble';
@@ -13,11 +13,14 @@ const page = (servers: unknown[]) => (
 );
 
 describe('데몬이 꺼져 있을 때 서버 화면', () => {
-    afterEach(() => useUIStore.setState({ backgroundDaemonStatus: 'checking' }));
+    afterEach(() => {
+        cleanup();
+        useUIStore.setState({ backgroundDaemonStatus: 'checking' });
+    });
 
-    it('서버가 비어 있으면 "서버 없음" 대신 데몬 연결 안내를 보인다', () => {
+    it('서버가 비어 있으면 "서버 없음" 대신 데몬 연결 안내를 보인다', async () => {
         useUIStore.setState({ backgroundDaemonStatus: 'stopped' });
-        render(page([]));
+        await act(async () => render(page([])));
         expect(screen.queryByText(/No servers added|아직 서버가/)).toBeNull();
         // 잠든 사바쨩 + 깨우기
         expect(screen.getByText("Shh! She's still asleep…!")).toBeTruthy();
@@ -43,9 +46,9 @@ describe('데몬이 꺼져 있을 때 서버 화면', () => {
         expect(useSabaBubble.getState().wokeAt).toBe(0);
     });
 
-    it('데몬이 살아 있으면 원래 빈 화면이다', () => {
+    it('데몬이 살아 있으면 원래 빈 화면이다', async () => {
         useUIStore.setState({ backgroundDaemonStatus: 'running' });
-        render(page([]));
+        await act(async () => render(page([])));
         expect(screen.getByText('No servers added')).toBeTruthy();
     });
 });

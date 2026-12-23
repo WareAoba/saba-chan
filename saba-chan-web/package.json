@@ -12,6 +12,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
+    "lint": "biome lint ./src",
     "check": "biome check ./src",
     "typecheck": "tsc -p ."
   },

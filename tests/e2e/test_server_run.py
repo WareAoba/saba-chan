@@ -18,10 +18,10 @@ from harness.paths import IS_WINDOWS, MODULES_REPO
 DONE = r"Done \([^)]+\)!"
 
 
-def _listening(port: int) -> bool:
+def _listening(port: int, address: str = "127.0.0.1") -> bool:
     with socket.socket() as s:
         s.settimeout(1)
-        return s.connect_ex(("127.0.0.1", port)) == 0
+        return s.connect_ex((address, port)) == 0
 
 
 def test_import_detects_folder_and_port(mc):
@@ -55,6 +55,8 @@ def test_start_command_stop_roundtrip(mc):
     daemon.wait_status(iid, "running")
     daemon.wait_console(iid, DONE)
     wait_until(lambda: _listening(port), 20, f"게임 포트 {port} 열림")
+    # 다른 루프백 주소로도 받으면 모든 인터페이스에서 연결을 받고 있는 것이다.
+    assert not _listening(port, "127.0.0.2"), "시험 서버는 127.0.0.1에서만 연결을 받아야 한다"
 
     reply = daemon.stdin(iid, "list")
     assert "players online" in reply["data"]["response"], reply
@@ -219,7 +221,7 @@ def test_port_conflict_between_instances_is_refused(daemon, fake_server):
 def test_port_used_by_foreign_process_is_reported(mc):
     daemon, iid, _, port = mc
     with socket.socket() as squatter:
-        squatter.bind(("0.0.0.0", port))
+        squatter.bind(("127.0.0.1", port))
         squatter.listen()
         r = daemon.api.post(f"/api/instance/{iid}/start")
         daemon.wait_status(iid, "stopped", timeout=30)

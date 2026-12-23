@@ -134,17 +134,17 @@ pub(crate) struct NetSplit {
 }
 
 /// 센 바이트를 인스턴스(그 PID 트리)와 그 인스턴스가 선언한 포트로 나눈다.
-/// `owner`: PID → 인스턴스 id (`attribute`가 만든 것). 거기 없는 PID(이미 끝난 프로세스 포함)는 나머지
-pub(crate) fn split(counts: &Counts, owner: &HashMap<u32, String>, ports: &[(String, Vec<PublicPort>)]) -> NetSplit {
+/// `owner`: PID → 인스턴스 id. 주인이 없거나 이미 끝난 프로세스는 나머지로 센다
+pub(crate) fn split(counts: &Counts, owner: &HashMap<u32, Option<&str>>, ports: &[(String, Vec<PublicPort>)]) -> NetSplit {
     let mut out = NetSplit::default();
     let mut port_bytes: HashMap<(&str, Protocol, u16), (u64, u64)> = HashMap::new();
     for (&(pid, proto, port), &(rx, tx)) in counts {
-        match owner.get(&pid) {
+        match owner.get(&pid).copied().flatten() {
             Some(id) => {
-                let e = out.by_instance.entry(id.clone()).or_default();
+                let e = out.by_instance.entry(id.to_owned()).or_default();
                 e.0 += rx;
                 e.1 += tx;
-                let p = port_bytes.entry((id.as_str(), proto, port)).or_default();
+                let p = port_bytes.entry((id, proto, port)).or_default();
                 p.0 += rx;
                 p.1 += tx;
             }
@@ -1024,6 +1024,21 @@ mod platform {
 mod tests {
     use super::*;
 
+    #[test]
+    fn cached_summary_does_not_hide_the_first_expanded_network_status() {
+        let monitor = crate::system_monitor::SystemMonitor::new();
+        monitor.set_net_trace(true);
+        // 실제 ETW 세션을 열지 않고 권한이 없는 PC의 응답을 재현한다.
+        monitor.net.state.lock().unwrap().failed = Some((Instant::now(), "needs_grant"));
+        let summary = monitor.sample(&[], &[], false, false);
+        assert_eq!(summary.net_trace.status, "idle");
+        let full = monitor.sample(&[], &[], true, false);
+        assert_eq!(full.net_trace.status, "needs_grant");
+        let summary = monitor.sample(&[], &[], false, false);
+        assert_eq!(summary.net_trace.status, "idle");
+        assert_eq!(summary.sampled_at_ms, full.sampled_at_ms);
+    }
+
     // Windows에서는 이 PC의 실제 표시를 읽는다: 권한을 받은 PC에서 돌리면 관리자 확인 창이 뜨므로 뺀다
     #[cfg(not(windows))]
     #[test]
@@ -1074,12 +1089,7 @@ mod tests {
         c.add(200, Protocol::Udp, 8211, Dir::Rx, 700);
         c.add(300, Protocol::Udp, 8211, Dir::Rx, 40); // 다른 프로그램이 같은 번호를 써도 서버 몫이 아니다
         c.add(999, Protocol::Tcp, 443, Dir::Rx, 1000);
-        let owner: HashMap<u32, String> = [
-            (100, "mc".to_string()),
-            (101, "mc".to_string()),
-            (200, "pal".to_string()),
-        ]
-        .into();
+        let owner = [(100, Some("mc")), (101, Some("mc")), (200, Some("pal")), (300, None)].into();
         let ports = vec![
             ("mc".to_string(), vec![pp("port", 25565, Protocol::Tcp)]),
             (

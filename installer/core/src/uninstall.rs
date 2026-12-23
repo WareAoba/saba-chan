@@ -1879,6 +1879,18 @@ mod tests {
         assert_eq!(still_listed(&parse_all("999|1|42|saba-core.exe|C:\\Saba\\saba-core.exe\n"), &identify(None, &named[1..])).len(), 1);
     }
 
+    // 대기용 셸이 실제로 시작된 뒤에만 실행 파일을 바꾸거나 프로세스 목록을 읽는다.
+    #[cfg(unix)]
+    fn waiting_shell_pid(child: &mut std::process::Child) -> u32 {
+        use std::io::{BufRead, BufReader};
+        let mut pid = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut pid)
+            .unwrap();
+        assert!(child.try_wait().unwrap().is_none());
+        pid.trim().parse().unwrap()
+    }
+
     // 업데이트가 실행 파일을 갈아 끼운 뒤에도 옛 파일로 도는 프로세스를 찾는다
     // (리눅스는 지워진 실행 파일의 경로 끝에 " (deleted)"를 붙인다)
     #[cfg(target_os = "linux")]
@@ -1886,13 +1898,19 @@ mod tests {
     fn a_process_whose_file_was_replaced_is_still_found() {
         // 다른 시험이 찾는 데몬 이름(saba-core)과 겹치지 않는 이름으로
         let tmp = tempfile::tempdir().unwrap();
-        // sleep은 쓰지 않는다: uutils coreutils(우분투 러너)는 실행 파일 이름이 유틸리티 이름과 다르면 바로 끝난다.
-        // 셸 내장 read로 표준 입력이 닫힐 때까지 기다린다
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
         let exe = tmp.path().join("saba-replaced-test");
         std::fs::copy("/bin/sh", &exe).unwrap();
+        // BusyBox도 복사한 이름과 무관하게 셸로 실행한다.
+        let mut cmd = Command::new(&exe);
+        cmd.arg0("sh")
+            .args(["-c", "echo $$; read -r line"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
         // 방금 복사한 파일은 다른 시험이 fork하는 동안 쓰기 핸들이 남아 ETXTBSY가 날 수 있다
         let mut child = (0..50)
-            .find_map(|_| match std::process::Command::new(&exe).args(["-c", "read _"]).stdin(std::process::Stdio::piped()).spawn() {
+            .find_map(|_| match cmd.spawn() {
                 Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
                     std::thread::sleep(std::time::Duration::from_millis(20));
                     None
@@ -1900,37 +1918,39 @@ mod tests {
                 other => Some(other.unwrap()),
             })
             .expect("executable stayed busy");
+        assert_eq!(waiting_shell_pid(&mut child), child.id());
         std::fs::remove_file(&exe).unwrap();
         std::fs::copy("/bin/sh", &exe).unwrap();
         let named = list_named(&["saba-replaced-test"]).unwrap();
         let all = list_all().unwrap();
-        let _ = child.kill();
-        let _ = child.wait();
-        let found = |p: &Proc| p.pid == child.id() && p.name == "saba-replaced-test" && p.exe == exe.display().to_string();
+        child.wait().unwrap();
+        let found =
+            |p: &Proc| p.pid == child.id() && p.name == "saba-replaced-test" && p.exe == exe.display().to_string();
         assert!(named.iter().any(found), "{named:?}");
         assert!(all.iter().any(found), "{all:?}");
     }
 
     // 실제 프로세스 목록으로: 데몬 자리의 셸 아래 자식을 찾고, 끈 뒤 끝날 때까지 기다린다
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_real_child_is_found_stopped_and_waited_for() {
-        let mut sh = std::process::Command::new("sh").args(["-c", "sleep 30; true"]).spawn().unwrap();
+        use std::process::{Command, Stdio};
+        // sleep은 셸 내장일 수 있다. 별도 셸이 알려 준 PID로 자식을 찾는다.
+        let mut sh = Command::new("sh")
+            .args(["-c", "sh -c 'echo $$; read -r line'; :"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
         let root = sh.id();
-        // 셸이 fork한 직후의 자식은 아직 exec 전이라 이름이 `sh`다. `sleep`이 보일 때까지 기다린다
-        let mut kids = Vec::new();
-        for _ in 0..250 {
-            kids = tree_of(&list_all().unwrap(), &[root], std::process::id());
-            if kids.iter().any(|(_, name, _)| name == "sleep") {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(kids.iter().any(|(_, name, _)| name == "sleep"), "{:?}", kids);
+        let child = waiting_shell_pid(&mut sh);
+        let kids = tree_of(&list_all().unwrap(), &[root], std::process::id());
         kill_pid(root, true);
-        let _ = sh.wait();
+        // 입력을 닫아서 끝난 자식을 kill_pid가 끝낸 것으로 판정하지 않게 한다.
         let left = wait_for_exit(&kids, list_all, Duration::from_secs(5), Duration::from_millis(50)).await;
-        assert!(left.is_empty(), "{:?}", left);
+        sh.wait().unwrap();
+        assert!(kids.iter().any(|(pid, ..)| *pid == child), "{kids:?}");
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]

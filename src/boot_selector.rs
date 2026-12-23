@@ -363,17 +363,13 @@ fn show_selection_menu(cat: &Catalog, current: BootMode) -> BootMode {
 
     loop {
         match poll_key(Duration::from_millis(100)) {
-            Some(Key::Up) => {
-                if selected > 0 {
-                    selected -= 1;
-                    render_menu(cat, selected);
-                }
+            Some(Key::Up) if selected > 0 => {
+                selected -= 1;
+                render_menu(cat, selected);
             }
-            Some(Key::Down) => {
-                if selected < modes.len() - 1 {
-                    selected += 1;
-                    render_menu(cat, selected);
-                }
+            Some(Key::Down) if selected < modes.len() - 1 => {
+                selected += 1;
+                render_menu(cat, selected);
             }
             Some(Key::Char('1')) => return modes[0],
             Some(Key::Char('2')) => return modes[1],
@@ -673,6 +669,49 @@ pub async fn wait_for_ipc_port(port: u16, timeout: Duration) -> bool {
     false
 }
 
+/// 프로세스 목록에서 이름과 실행 경로를 확인할 수 있는 테스트용 클라이언트를 띄운다.
+#[cfg(all(test, unix))]
+pub(crate) fn spawn_test_client(exe: &std::path::Path, extra_env: Option<(&str, &str)>) -> std::process::Child {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.envs(extra_env);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        // BusyBox도 복사한 이름과 무관하게 셸로 실행한다. 입력이 닫히면 끝난다.
+        std::fs::copy("/bin/sh", exe).unwrap();
+        cmd.arg0("sh")
+            .args(["-c", "printf ready; read -r line"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // 맥의 /bin/sh는 다른 실행 파일을 띄우는 실행기다.
+        std::fs::copy("/bin/sleep", exe).unwrap();
+        cmd.arg("30");
+    }
+    // 병렬 시험이 fork하면서 복사한 파일의 쓰기 핸들을 잠깐 쥘 수 있다.
+    let mut child = (0..50)
+        .find_map(|_| match cmd.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(20));
+                None
+            }
+            other => Some(other.unwrap()),
+        })
+        .expect("executable stayed busy");
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Read;
+        let mut ready = [0; 5];
+        child.stdout.take().unwrap().read_exact(&mut ready).unwrap();
+        assert_eq!(&ready, b"ready");
+    }
+    assert!(child.try_wait().unwrap().is_none());
+    child
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -707,22 +746,16 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_tagged_process_is_found_by_its_environment() {
-        let mut child = std::process::Command::new("sleep").arg("30").env(LAUNCH_TAG_ENV, "t-123").spawn().unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let found = loop {
-            if let Some(pid) = find_tagged_process("t-123", "sleep") {
-                break Some(pid);
-            }
-            if std::time::Instant::now() > deadline {
-                break None;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        };
+        let tmp = tempfile::tempdir().unwrap();
+        let tag = uuid::Uuid::new_v4().to_string();
+        let mut child = spawn_test_client(&tmp.path().join("saba-test-cli"), Some((LAUNCH_TAG_ENV, &tag)));
+        let found = find_tagged_process(&tag, "saba-test-cli");
+        let wrong_tag = find_tagged_process("t-other", "saba-test-cli");
+        let wrong_name = find_tagged_process(&tag, "saba-chan-cli");
+        child.wait().unwrap();
         assert_eq!(found, Some(child.id()));
-        assert_eq!(find_tagged_process("t-other", "sleep"), None);
-        assert_eq!(find_tagged_process("t-123", "saba-chan-cli"), None);
-        let _ = child.kill();
-        let _ = child.wait();
+        assert_eq!(wrong_tag, None);
+        assert_eq!(wrong_name, None);
     }
 
     /// 부팅 화면은 앱 언어(config.json `gui.language`)로 말하고, 고르지 않았으면 OS 언어를 따른다

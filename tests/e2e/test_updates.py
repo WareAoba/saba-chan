@@ -35,10 +35,14 @@ def _platform() -> str:
 
 
 @pytest.fixture
-def updates():
+def updates(sandbox):
     if not MOCK_CORE.exists():
         pytest.skip(f"mock-relay 빌드가 없습니다: {MOCK_CORE} (CARGO_TARGET_DIR=target/e2e-mock cargo build -p saba-core --features mock-relay)")
     u = FakeUpdates(_platform())
+    sandbox.write_config({"updates": {
+        "enabled": True, "relay_url": u.url, "live_update_migrated": True,
+        "auto_download": False, "auto_apply": False,
+    }})
     u.add_component("saba-core", NEXT, {f"saba-core{EXE}": b"new core"})
     u.add_component("cli", NEXT, {f"saba-chan-cli{EXE}": b"new cli"})
     yield u
@@ -52,7 +56,6 @@ def udaemon(sandbox, updates, daemon_factory):
     bindir.mkdir()
     core = bindir / MOCK_CORE.name
     shutil.copy(MOCK_CORE, core)
-    sandbox.write_config({"updates": {"relay_url": updates.url, "auto_download": False, "auto_check": False}})
     return daemon_factory(core=core)
 
 
@@ -114,9 +117,8 @@ def test_download_with_bad_sha256_is_refused(udaemon, updates):
     assert not status.get("downloaded"), f"해시가 틀린 파일을 내려받음으로 표시: {r} {status}"
 
 
-def test_release_build_does_not_trust_mock_key(sandbox, updates, daemon_factory):
+def test_release_build_does_not_trust_mock_key(updates, daemon_factory):
     """일반 빌드는 공개 시험 키 서명을 믿지 않아야 한다."""
-    sandbox.write_config({"updates": {"relay_url": updates.url, "auto_download": False, "auto_check": False}})
     d = daemon_factory()
     body = _check(d)
     assert not body["success"], f"일반 빌드가 mock 키 서명을 믿음: {body}"
@@ -133,7 +135,7 @@ def test_daemon_started_update_relaunches_the_open_gui_once(sandbox, updates, da
     shutil.copy2(MOCK_UPDATER, install / MOCK_UPDATER.name)
     gui_exe = Path(shutil.copy2(GUI_EXE, install / f"saba-chan-gui{EXE}"))
     # 다시 뜬 GUI는 설정의 포트로 데몬을 띄운다: 기본 57474면 실제 데몬과 부딪힌다
-    sandbox.write_config({"updates": {"relay_url": updates.url, "auto_download": False, "auto_check": False}, "gui": {"ipcPort": sandbox.ipc_port}})
+    sandbox.write_config({"gui": {"ipcPort": sandbox.ipc_port}})
     display = {"DISPLAY": xdisplay} if xdisplay else {}
     d = daemon_factory(core=core, extra_env=display)
     env = sandbox.env(IPC_BASE=f"http://127.0.0.1:{sandbox.ipc_port}", **display)

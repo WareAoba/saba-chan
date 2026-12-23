@@ -1,10 +1,13 @@
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import type { ComponentType } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApi } from '../api/createApi';
+import { createEventHub } from '../api/events';
 import { PopoutConsole as PopoutConsoleImpl } from '../components/servers/PopoutConsole';
 import { useMultiConsole } from '../hooks/useMultiConsole';
 import { useConsoleStore } from '../stores/useConsoleStore';
 import { STATUS_TONE } from '../utils/serverView';
-import type { ComponentType } from 'react';
+import { required } from './assertions';
 
 /** 시험에 필요한 props만 넘기려고 느슨하게 받는다 */
 const PopoutConsole = PopoutConsoleImpl as unknown as ComponentType<Record<string, unknown>>;
@@ -88,8 +91,8 @@ describe('useMultiConsole 따로 띄운 창', () => {
         const { result } = renderHook(() =>
             useMultiConsole({ isPopoutMode: false, popoutParams: null, consoleBufferRef: { current: 2000 } }),
         );
-        const opened = vi.mocked(window.api.onConsolePopoutOpened).mock.calls.at(-1)![0];
-        const closed = vi.mocked(window.api.onConsolePopoutClosed).mock.calls.at(-1)![0];
+        const opened = required(vi.mocked(window.api.onConsolePopoutOpened).mock.lastCall)[0];
+        const closed = required(vi.mocked(window.api.onConsolePopoutClosed).mock.lastCall)[0];
 
         act(() => result.current.openConsole('a', 'A'));
         act(() => {
@@ -157,8 +160,8 @@ describe('useMultiConsole 닫았다 다시 열기', () => {
         expect(pending).toHaveLength(2);
 
         await act(async () => {
-            pending[0]!(batch);
-            pending[1]!(batch);
+            pending[0](batch);
+            pending[1](batch);
         });
         // 옛 루프는 결과를 버리고 멈춘다. 새 루프만 다음 요청을 보낸다
         await act(async () => vi.advanceTimersByTime(5000));
@@ -174,36 +177,59 @@ describe('useMultiConsole 콘솔 입력', () => {
         delete (window.api as Partial<typeof window.api>).executeCommand;
     });
 
-    it('콘솔 입력의 답이 시간 안에 안 오면 명령 API로 다시 보내지 않는다 (명령이 두 번 실행되지 않게)', async () => {
+    async function send(status: number, code?: string) {
         window.showToast = vi.fn();
-        window.api.managedStdin = vi.fn().mockResolvedValue({ error: 'timed out', error_code: 'ETIMEDOUT' }) as never;
-        window.api.executeCommand = vi.fn().mockResolvedValue({ success: true }) as never;
+        const sent: { path: unknown; command: unknown }[] = [];
+        const { api } = createApi({
+            hub: createEventHub(),
+            invoke: async (name, args) => {
+                if (name !== 'daemon_request' || args?.method !== 'POST') return { status: 200, data: { lines: [] } };
+                sent.push({ path: args.path, command: (args.body as { command: string }).command });
+                if (args.path !== '/api/instance/f/stdin') return { status: 200, data: { success: true } };
+                if (!status) return { status, code, error: 'connection lost' };
+                return { status, data: { success: false, error: 'stdin error', error_code: code } };
+            },
+        });
+        window.api.managedStdin = api.managedStdin;
+        window.api.executeCommand = api.executeCommand;
         const { result } = renderHook(() =>
             useMultiConsole({ isPopoutMode: false, popoutParams: null, consoleBufferRef: { current: 2000 } }),
         );
         act(() => result.current.openConsole('f', 'F'));
-        act(() => result.current.setConsoleInput('f', 'ban griefer'));
+        act(() => result.current.setConsoleInput('f', 'say hi'));
         await act(async () => result.current.sendConsoleCommand('f'));
-        expect(window.api.executeCommand).not.toHaveBeenCalled();
-        expect(vi.mocked(window.showToast).mock.calls.map((c) => c[0])).toEqual([
-            "Could not confirm the command was sent. Check the console before resending.",
-        ]);
         act(() => result.current.closeConsole('f'));
-    });
-    it('연결이 끊겨 답을 못 받은 콘솔 입력도 명령 API로 다시 보내지 않는다 (G-C4)', async () => {
-        window.showToast = vi.fn();
-        window.api.managedStdin = vi.fn().mockResolvedValue({ error: 'connection reset', error_code: 'EOTHER' }) as never;
-        window.api.executeCommand = vi.fn().mockResolvedValue({ success: true }) as never;
-        const { result } = renderHook(() =>
-            useMultiConsole({ isPopoutMode: false, popoutParams: null, consoleBufferRef: { current: 2000 } }),
-        );
-        act(() => result.current.openConsole('g', 'G'));
-        act(() => result.current.setConsoleInput('g', 'ban griefer'));
-        await act(async () => result.current.sendConsoleCommand('g'));
-        expect(window.api.executeCommand).not.toHaveBeenCalled();
-        expect(vi.mocked(window.showToast).mock.calls.map((c) => c[0])).toEqual([
-            "Could not confirm the command was sent. Check the console before resending.",
+        return sent;
+    }
+
+    it.each([
+        { status: 0, code: 'ETIMEDOUT' },
+        { status: 0, code: 'EOTHER' },
+        { status: 504, code: 'remote_timeout' },
+        { status: 503, code: 'shutting_down' },
+        { status: 502, code: 'rcon_timeout' },
+        { status: 502, code: 'rcon_failed' },
+        { status: 502, code: undefined },
+    ])('$code 응답은 실행 여부를 확인할 수 없어 다시 보내지 않는다', async ({ status, code }) => {
+        expect(await send(status, code)).toEqual([{ path: '/api/instance/f/stdin', command: 'say hi' }]);
+        expect(vi.mocked(window.showToast)?.mock.calls.map(([message]) => message)).toEqual([
+            'Could not confirm the command was sent. Check the console before resending.',
         ]);
-        act(() => result.current.closeConsole('g'));
+    });
+
+    it.each(['stdin_not_supported', 'no_command_path'])('%s일 때만 명령 API를 쓴다', async (code) => {
+        expect(await send(409, code)).toEqual([
+            { path: '/api/instance/f/stdin', command: 'say hi' },
+            { path: '/api/instance/f/command', command: 'say hi' },
+        ]);
+    });
+
+    it.each([
+        [409, 'server_not_running', 'stdin error'],
+        [503, 'console_input_full', 'The server is still processing earlier input. Try again shortly.'],
+        [502, 'rcon_auth_failed', 'Server rejected the RCON password. Restart the server.'],
+    ])('%s %s로 보내지 못한 이유를 한 번 알린다', async (status, code, expected) => {
+        expect(await send(status, code)).toHaveLength(1);
+        expect(vi.mocked(window.showToast)?.mock.calls.map(([message]) => message)).toEqual([expected]);
     });
 });

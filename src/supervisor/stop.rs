@@ -84,20 +84,18 @@ impl Supervisor {
     ) -> Option<Value> {
         let (ext_mgr, ctx) = hook;
         // 받은 키가 id여도 메시지·응답에는 이름을 쓴다
-        let server_name = instance.name.as_str();
         let host_context = sup.read().await.host_context(&instance.id);
         let results = crate::plugin::with_instance(host_context, crate::extension::run_hook(&ext_mgr, "server.stop", ctx)).await;
         match crate::extension::hook_answer(&results)? {
             crate::extension::HookAnswer::Handled(_, val) => {
-                sup.write().await.runtime.with(&instance.id, |r| r.stop_cooldown = Some(Instant::now()));
                 if val.get("success").and_then(Value::as_bool) != Some(false) {
-                    announce_stopped(&instance.id, server_name, crash::ExitKind::UserStop, &crate::audit::current());
+                    sup.write().await.external_stop_accepted(instance);
                 }
                 Some(val.clone())
             }
             // 정지를 맡을 수 있는 익스텐션이 실패했으면 "안 돌고 있음"으로 덮지 않고 실패를 돌려준다
             crate::extension::HookAnswer::Failed(mut error) => {
-                error["server"] = json!(server_name);
+                error["server"] = json!(instance.name);
                 Some(error)
             }
         }
@@ -262,6 +260,25 @@ impl Supervisor {
         }))
     }
 
+    /// 모듈이 정지를 접수해도 저장 중일 수 있다. 살아 있는 PID는 모니터가 종료를 확인할 때까지 추적한다.
+    fn external_stop_accepted(&self, instance: &crate::instance::ServerInstance) {
+        if self.tracker.untrack_if_exited(&instance.id) || self.tracker.get_pid(&instance.id).is_none() {
+            self.finish_external_stop(instance);
+        }
+    }
+
+    pub(super) fn finish_external_stop(&self, instance: &crate::instance::ServerInstance) {
+        let origin = self.runtime.with(&instance.id, |r| {
+            r.launched = None;
+            r.stop_cooldown = Some(Instant::now());
+            r.stop_requested.take()
+        });
+        // 모듈의 응답보다 모니터가 먼저 종료를 관측해도 한 번만 알린다.
+        if let Some(origin) = origin {
+            announce_stopped(&instance.id, &instance.name, crash::ExitKind::UserStop, &origin);
+        }
+    }
+
     /// 데몬이 띄우지 않은(non-managed) 서버: 추적 중인 PID를 모듈 `stop()`에 넘겨 멈춘다
     async fn stop_unmanaged(
         sup: &tokio::sync::RwLock<Self>,
@@ -310,16 +327,8 @@ impl Supervisor {
             return Ok(graceful_stop_unavailable(server_name, &result));
         }
         if plugin_success {
-            tracing::info!("Server '{}' stopped successfully: {}", server_name, plugin_message);
-            // auto-detect 쿨다운 등록
-            let s = sup.write().await;
-            // 정지 표시는 다음 시작까지 남긴다: 모니터가 사라진 PID를 원인 모를 종료로 보지 않게
-            let origin = s.runtime.with(&instance.id, |r| {
-                r.stop_cooldown = Some(Instant::now());
-                r.stop_requested.clone()
-            });
-            let origin = origin.unwrap_or_else(crate::audit::current);
-            announce_stopped(&instance.id, server_name, crash::ExitKind::UserStop, &origin);
+            tracing::info!("Stop accepted for '{}': {}", server_name, plugin_message);
+            sup.write().await.external_stop_accepted(instance);
             Ok(json!({
                 "success": true,
                 "server": server_name,

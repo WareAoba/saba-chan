@@ -1,7 +1,7 @@
 /**
  * 콘솔 시각 표시: 끔 / 24시간 / 12시간, 날짜 함께. 데몬이 준 줄 시각(unix 초)을 이 PC 시간대로 보인다
  */
-import { render } from '@testing-library/react';
+import { cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ServerConsole } from '../components/servers/ServerConsole';
 import { useSettingsStore } from '../stores/useSettingsStore';
@@ -25,7 +25,10 @@ const stampText = () => {
 };
 
 describe('콘솔 시각', () => {
-    afterEach(() => useSettingsStore.getState()._resetForTest());
+    afterEach(() => {
+        cleanup();
+        useSettingsStore.getState()._resetForTest();
+    });
 
     it('기본은 시각을 붙이지 않는다', () => {
         expect(stampText()).toBeNull();

@@ -418,34 +418,26 @@ mod tests {
     #[test]
     fn an_installed_addon_is_recorded_as_official() {
         use std::io::Write;
-        let root = std::env::temp_dir().join(format!("saba-installer-trust-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let data = root.join("data");
-        std::fs::create_dir_all(&data).unwrap();
-        // edition 2024: 환경 변수 쓰기는 unsafe다. 테스트 준비에서만 쓴다
-        unsafe { std::env::set_var("SABA_DATA_DIR", &data) };
+        crate::tests::with_test_install("release::tests::an_installed_addon_is_recorded_as_official", |root| {
+            let zip_path = root.join("module.zip");
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+            zip.start_file("lifecycle.py", zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"print('hi')").unwrap();
+            zip.finish().unwrap();
 
-        let zip_path = root.join("module.zip");
-        let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
-        zip.start_file("lifecycle.py", zip::write::SimpleFileOptions::default()).unwrap();
-        zip.write_all(b"print('hi')").unwrap();
-        zip.finish().unwrap();
+            let target = root.join("data").join("modules").join("palworld");
+            std::fs::create_dir_all(&target).unwrap();
+            std::fs::write(target.join("old.py"), "stale").unwrap();
+            std::fs::write(target.join(".user.json"), "mine").unwrap();
+            install_addon_zip("module-palworld", &zip_path, &target).unwrap();
 
-        let target = data.join("modules").join("palworld");
-        std::fs::create_dir_all(&target).unwrap();
-        std::fs::write(target.join("old.py"), "stale").unwrap();
-        std::fs::write(target.join(".user.json"), "mine").unwrap();
-        install_addon_zip("module-palworld", &zip_path, &target).unwrap();
-
-        assert!(!target.join("old.py").exists(), "the folder is replaced, not merged");
-        // 업데이터로 바꿀 때와 같이 점(.) 항목은 남긴다
-        assert_eq!(std::fs::read_to_string(target.join(".user.json")).unwrap(), "mine");
-        assert_eq!(
-            saba_chan_updater_lib::integrity::trust_of("module-palworld", &target),
-            saba_chan_updater_lib::integrity::Trust::Verified
-        );
-        // edition 2024: 환경 변수 쓰기는 unsafe다. 테스트 준비에서만 쓴다
-        unsafe { std::env::remove_var("SABA_DATA_DIR") };
-        let _ = std::fs::remove_dir_all(&root);
+            assert!(!target.join("old.py").exists(), "the folder is replaced, not merged");
+            // 업데이터로 바꿀 때와 같이 점(.) 항목은 남긴다
+            assert_eq!(std::fs::read_to_string(target.join(".user.json")).unwrap(), "mine");
+            assert_eq!(
+                saba_chan_updater_lib::integrity::trust_of("module-palworld", &target),
+                saba_chan_updater_lib::integrity::Trust::Verified
+            );
+        });
     }
 }

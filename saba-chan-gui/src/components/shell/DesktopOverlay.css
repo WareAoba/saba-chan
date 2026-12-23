@@ -10,14 +10,30 @@ html[data-desktop-overlay] #root {
 
 /* 내용 크기를 재서 창을 맞추므로 내용만큼만 차지한다. 지금 창 폭에 눌리면 창이 넓어지지 못하므로 폭은 내용대로 잰다 */
 .desktop-overlay {
+    position: relative;
     display: inline-flex;
     width: max-content;
+    min-width: 0;
+    border: 0;
     flex-direction: column;
     align-items: center;
     justify-content: flex-end;
     user-select: none;
     -webkit-user-select: none;
     cursor: default;
+}
+
+/* 포인터 조작은 창에서 처리한다. 키보드는 익스텐션과 별개의 앱 열기 단추를 쓴다. */
+.desktop-overlay-open {
+    position: absolute;
+    inset: 0;
+    height: auto;
+    padding: 0;
+    pointer-events: none;
+}
+.desktop-overlay-open:focus-visible {
+    z-index: 1;
+    outline-offset: -2px;
 }
 
 .desktop-overlay-zoom {

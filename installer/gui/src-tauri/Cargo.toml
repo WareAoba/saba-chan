@@ -1,6 +1,6 @@
 [package]
 name = "saba-chan-installer"
-version = "0.1.14-rc.1"
+version = "0.1.14-rc.2"
 edition = "2024"
 authors = ["WareAoba"]
 description = "Saba-chan installer, uninstaller and update applier (Tauri)"
@@ -25,7 +25,7 @@ tauri-build = { version = "2", features = [], optional = true }
 serde_json = "1"
 
 [dependencies]
-tauri = { version = "2", features = [], optional = true }
+tauri = { version = "2.13", features = [], optional = true }
 tauri-plugin-shell = { version = "2", optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
 serde_json = "1"
@@ -37,7 +37,7 @@ saba-chan-installer-core = { path = "../../core" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # 창 바탕 반투명: GTK 창에서 X11 창을 얻는다 (Tauri가 쓰는 판과 같다, window 기능만)
-gtk = { version = "0.18", optional = true }
+gtk = { version = "0.19", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

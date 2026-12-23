@@ -37,8 +37,6 @@ export interface ServerState extends ServerActions {
     initStatus: string;
     initProgress: number;
     serversInitializing: boolean;
-    nowEpoch: number;
-    _uptimeInterval: ReturnType<typeof setInterval> | null;
 
     _resetForTest: () => void;
     setServers: (serversOrUpdater: Updater<Server[]>) => void;
@@ -47,10 +45,6 @@ export interface ServerState extends ServerActions {
     setInitStatus: (val: string) => void;
     setInitProgress: (val: Updater<number>) => void;
     setServersInitializing: (val: boolean) => void;
-    startUptimeClock: () => void;
-    stopUptimeClock: () => void;
-    /** 시작 시각(epoch 초)부터 지금까지 hh:mm:ss */
-    formatUptime: (startTime: number | null | undefined) => string | null;
     /** quiet: 실패해도 알리지 않는다 (받을 때까지 다시 받는 중) */
     fetchModules: (opts?: { quiet?: boolean }) => Promise<void>;
     _fetchModulesOnce: (quiet?: boolean) => Promise<void>;
@@ -73,14 +67,8 @@ export const useServerStore = create<ServerState>()((set, get) => ({
     initProgress: 0,
     serversInitializing: true,
 
-    // ── Uptime ──
-    nowEpoch: Math.floor(Date.now() / 1000),
-    _uptimeInterval: null,
-
     // Test-only: reset to initial state
     _resetForTest: () => {
-        const state = get();
-        if (state._uptimeInterval) clearInterval(state._uptimeInterval);
         resetServerActions();
         set({
             ...serverActions(set, get),
@@ -94,8 +82,6 @@ export const useServerStore = create<ServerState>()((set, get) => ({
             initStatus: '', // 비어 있으면 로딩 화면이 첫 단계 문구를 쓴다
             initProgress: 0,
             serversInitializing: true,
-            nowEpoch: Math.floor(Date.now() / 1000),
-            _uptimeInterval: null,
         });
     },
 
@@ -123,33 +109,6 @@ export const useServerStore = create<ServerState>()((set, get) => ({
     },
     setServersInitializing: (val) => set({ serversInitializing: val }),
 
-    startUptimeClock: () => {
-        const state = get();
-        if (state._uptimeInterval) return;
-        const interval = setInterval(() => {
-            set({ nowEpoch: Math.floor(Date.now() / 1000) });
-        }, 1000);
-        set({ _uptimeInterval: interval });
-    },
-
-    stopUptimeClock: () => {
-        const state = get();
-        if (state._uptimeInterval) {
-            clearInterval(state._uptimeInterval);
-            set({ _uptimeInterval: null });
-        }
-    },
-
-    formatUptime: (startTime) => {
-        if (!startTime) return null;
-        const nowEpoch = get().nowEpoch;
-        const elapsed = Math.max(0, nowEpoch - startTime);
-        const h = String(Math.floor(elapsed / 3600)).padStart(2, '0');
-        const m = String(Math.floor((elapsed % 3600) / 60)).padStart(2, '0');
-        const s = String(elapsed % 60).padStart(2, '0');
-        return `${h}:${m}:${s}`;
-    },
-
     // 데몬이 늦게 뜨거나 다시 켜지면 여러 곳에서 부를 수 있다: 이미 받는 중이면 그걸 기다린다
     fetchModules: (opts) => {
         if (!modulesFetch)
@@ -171,7 +130,7 @@ export const useServerStore = create<ServerState>()((set, get) => ({
 
             const data = await retryWithBackoff(() => window.api.moduleList(), 3, 800);
 
-            if (data && data.modules) {
+            if (data?.modules) {
                 set({ modules: data.modules, failedModules: data.failed || [], modulesLoaded: true });
 
                 // 번역과 메타데이터(별명)를 모듈마다 차례로 기다리지 않고 한꺼번에 받는다
@@ -236,7 +195,7 @@ export const useServerStore = create<ServerState>()((set, get) => ({
                     if (entry) aliasesMap[mod.name] = entry;
                 });
                 set({ moduleAliasesPerModule: aliasesMap });
-            } else if (data && data.error) {
+            } else if (data?.error) {
                 console.error('Module fetch error:', data.error);
                 const errMsg = translateError(data.error);
                 if (errMsg && !quiet) safeShowToast(t('modules.load_failed_toast', { error: errMsg }), 'error', 4000);
@@ -271,7 +230,6 @@ if (import.meta.hot) {
             initStatus: s.initStatus,
             initProgress: s.initProgress,
             serversInitializing: s.serversInitializing,
-            nowEpoch: s.nowEpoch,
         };
     });
     if (import.meta.hot.data?.prevState) {

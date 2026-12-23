@@ -5,6 +5,7 @@
  */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { required } from './assertions';
 import i18n from '../i18n';
 
 const toggleExtension = vi.fn().mockResolvedValue(true);
@@ -62,8 +63,8 @@ afterEach(() => {
 });
 
 describe('설정에서 익스텐션 탭을 뺀다', () => {
-    it('설정 탭 줄에 익스텐션 탭이 없다', () => {
-        render(<SettingsModal />);
+    it('설정 탭 줄에 익스텐션 탭이 없다', async () => {
+        await act(async () => render(<SettingsModal />));
         const labels = [...document.querySelectorAll('[role="tab"]')].map((b) => b.textContent);
         expect(labels).toEqual(
             [
@@ -139,7 +140,7 @@ describe('설정에서 익스텐션 탭을 뺀다', () => {
         render(<SettingsModal initialView="extensions" />);
         await waitFor(() => expect(document.querySelector('.saba-storage')).not.toBeNull());
         const active = document.querySelector('.saba-storage-tab.active');
-        expect(active!.textContent).toBe(i18n.t('gui:saba_storage.tab_extensions'));
+        expect(required(active).textContent).toBe(i18n.t('gui:saba_storage.tab_extensions'));
     });
 });
 
@@ -169,16 +170,16 @@ describe('작업 기록은 별도 페이지', () => {
         const tab = [...document.querySelectorAll('[role="tab"]')].find(
             (b) => b.textContent === i18n.t('gui:settings_modal.tab_troubleshoot'),
         );
-        await act(async () => fireEvent.click(tab!));
+        await act(async () => fireEvent.click(required(tab)));
         expect(document.querySelector('.settings-audit')).toBeNull();
         expect(window.api.auditList).not.toHaveBeenCalled();
     });
 
-    it('상단 탭에 작업 기록 페이지가 있다', () => {
+    it('상단 탭에 작업 기록 페이지가 있다', async () => {
         expect(APP_PAGES.map((p) => p.id)).toContain('activity');
         const onNavigate = vi.fn();
         render(<AppBar page="servers" onNavigate={onNavigate} noticeProps={{} as never} daemonProps={{} as never} />);
-        fireEvent.click(screen.getByRole('button', { name: i18n.t('gui:shell.nav_activity') }));
+        await act(async () => fireEvent.click(screen.getByRole('button', { name: i18n.t('gui:shell.nav_activity') })));
         expect(onNavigate).toHaveBeenCalledWith('activity');
     });
 });

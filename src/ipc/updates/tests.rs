@@ -207,34 +207,13 @@ fn old_settings_move_to_automatic_updates_once() {
 async fn launching_the_updater_closes_only_registered_gui_processes() {
     let tmp = tempfile::tempdir().unwrap();
     let gui_exe = tmp.path().join("saba-chan-gui");
-    // 리눅스는 sleep을 쓰지 않는다: uutils coreutils(우분투 러너)는 실행 파일 이름이 유틸리티 이름과 다르면 바로 끝난다.
-    // 셸 내장 read로 표준 입력이 닫힐 때까지 기다린다. 맥의 /bin/sh는 다른 셸을 다시 띄우는 실행기라 sleep을 쓴다
-    #[cfg(target_os = "linux")]
-    let (waiter, args): (&str, &[&str]) = ("/bin/sh", &["-c", "read _"]);
-    #[cfg(not(target_os = "linux"))]
-    let (waiter, args): (&str, &[&str]) = ("/bin/sleep", &["30"]);
-    std::fs::copy(waiter, &gui_exe).unwrap();
-    let spawn = |exe: &std::path::Path| {
-        // 방금 복사한 파일은 다른 테스트가 fork하는 동안 쓰기 핸들이 남아 ETXTBSY가 날 수 있다
-        let mut child = (0..50)
-            .find_map(|_| match std::process::Command::new(exe).args(args).stdin(std::process::Stdio::piped()).spawn() {
-                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                    None
-                }
-                other => Some(other.unwrap()),
-            })
-            .expect("executable stayed busy");
-        let pid = child.id();
-        let stdin = child.stdin.take(); // wait가 표준 입력을 닫으면 read가 끝나므로 기다리는 동안 쥐고 있는다
-        std::thread::spawn(move || {
-            let _stdin = stdin;
-            child.wait()
-        }); // 끝나면 바로 거둬 좀비로 남지 않게
-        pid
-    };
-    let gui = spawn(&gui_exe);
-    let other = spawn(std::path::Path::new(waiter));
+    let mut gui_child = crate::boot_selector::spawn_test_client(&gui_exe, None);
+    let mut other_child = crate::boot_selector::spawn_test_client(&tmp.path().join("other-client"), None);
+    let (gui, other) = (gui_child.id(), other_child.id());
+    // wait가 표준 입력을 닫지 않게 분리하고, 종료한 GUI를 바로 거둔다.
+    let _stdin = gui_child.stdin.take();
+    let reaper = std::thread::spawn(move || gui_child.wait().unwrap());
+
     let registry = crate::ipc::ClientRegistry::new();
     registry.register(crate::ipc::ClientKind::Gui, Some(gui), None).await;
     registry.register(crate::ipc::ClientKind::Gui, Some(other), None).await; // PID가 남의 프로그램에 다시 쓰인 경우
@@ -242,13 +221,40 @@ async fn launching_the_updater_closes_only_registered_gui_processes() {
 
     let guis = super::running_guis(&registry.list().await);
     // 맥은 임시 폴더를 링크(/var → /private/var)를 풀지 않은 경로로 알려 준다
-    let found: Vec<_> = guis.iter().map(|(pid, exe)| (*pid, std::fs::canonicalize(exe).unwrap())).collect();
+    let found: Vec<_> = guis
+        .iter()
+        .map(|(pid, exe)| (*pid, std::fs::canonicalize(exe).unwrap()))
+        .collect();
     assert_eq!(found, vec![(gui, std::fs::canonicalize(&gui_exe).unwrap())]);
 
     super::close_guis(&guis).await;
-    assert!(!crate::supervisor::process::is_process_alive(gui), "the registered GUI is closed");
-    assert!(crate::supervisor::process::is_process_alive(other), "other programs are left alone");
-    let _ = crate::supervisor::process::force_kill_pid(other);
+    assert!(
+        !crate::supervisor::process::is_process_alive(gui),
+        "the registered GUI is closed"
+    );
+    reaper.join().unwrap();
+    assert!(
+        other_child.try_wait().unwrap().is_none(),
+        "other programs are left alone"
+    );
+    other_child.kill().unwrap();
+    other_child.wait().unwrap();
+}
+
+/// 적용 가능 여부를 확인한 뒤 시작한 백업과 직접 업데이터 실행·되돌리기도 서로 엇갈리지 않는다.
+#[tokio::test]
+async fn backup_and_updater_handoff_do_not_overlap() {
+    use crate::service::backup::{take_backup, tests::{server_with, NO_BACKUP}};
+    let (server, id, _tmp) = server_with(NO_BACKUP, None).await;
+    let state = &server.update_state;
+    let active = state.backups.read().await;
+    let blocked = state.reserve_updater().unwrap_err();
+    assert_eq!(blocked.code().as_deref(), Some("backup_busy"));
+    assert!(!state.updater_launched());
+    drop(active);
+    state.reserve_updater().unwrap();
+    let blocked = take_backup(&server, &id, crate::backup::BackupKind::Scheduled).await.unwrap_err();
+    assert_eq!(blocked.code().as_deref(), Some("backup_busy"));
 }
 
 /// 업데이터를 띄운 뒤 다시 부르면 표를 새로 끊지 않고 409로 거절한다.

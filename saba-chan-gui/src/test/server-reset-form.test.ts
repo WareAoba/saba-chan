@@ -3,7 +3,7 @@
  */
 import { act } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { setupSettingsStore } from './serverStore';
+import { lastModal, setupSettingsStore } from './serverStore';
 
 const modules = [{ name: 'dl', settings: { fields: [{ name: 'motd', field_type: 'text' }] } }];
 
@@ -26,7 +26,7 @@ describe('초기화 뒤 설정 폼', () => {
         const { result } = setupSettingsStore({ servers: [server] as never, modules: modules as never, setModal, setProgressBar: vi.fn(), fetchServers: vi.fn() });
         await act(async () => result.current.handleOpenSettings(server as never));
         await act(async () => result.current.handleResetServer());
-        await act(async () => setModal.mock.calls.at(-1)![0].buttons[1].action());
+        await act(async () => lastModal(setModal).buttons[1].action());
         expect(result.current.settingsValues).toMatchObject({
             motd: 'hi',
             memory_limit_mb: '2048',

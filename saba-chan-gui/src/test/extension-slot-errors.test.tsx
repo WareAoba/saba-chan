@@ -92,7 +92,7 @@ describe('확장 슬롯 오류 격리', () => {
             realAppend(el);
             if ((el as HTMLElement).tagName === 'SCRIPT') {
                 window.SabaExtSlow = { registerSlots: () => ({}) };
-                (el as HTMLScriptElement).onload!(new Event('load'));
+                el.dispatchEvent(new Event('load'));
             }
             return el;
         });
