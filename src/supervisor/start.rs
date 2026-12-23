@@ -24,7 +24,8 @@ impl StartGuard {
     }
 
     fn begin_runner_handoff(&self) {
-        self.runtime.existing(&self.id, |r| r.runner_handoff = runtime::RunnerHandoff::Pending);
+        self.runtime
+            .existing(&self.id, |r| r.runner_handoff = runtime::RunnerHandoff::Pending);
     }
 
     /// 시작 준비 중에 정지(또는 삭제)가 들어왔는가
@@ -1055,7 +1056,11 @@ mod tests {
         assert_eq!(sup.tracker.get_pid(&id), None, "the runner still owns this start");
         drop(start);
         sup.monitor_processes_taken_at(snapshot, taken).await.unwrap();
-        assert_eq!(sup.tracker.get_pid(&id), None, "a late snapshot must not revive a failed start");
+        assert_eq!(
+            sup.tracker.get_pid(&id),
+            None,
+            "a late snapshot must not revive a failed start"
+        );
 
         // 익스텐션이 직접 시작하면 러너에 넘기지 않는다. 새 목록으로 찾은 PID는 추적한다.
         let _hook = StartGuard::claim(&sup.runtime, &id, 0).unwrap();

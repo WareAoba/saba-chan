@@ -362,6 +362,18 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # tauri-driver 2.2.0의 잠금 파일에서 배포가 철회된 두 의존성 묶음만 갱신한다.
+      - name: Install the WebDriver bridge
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://static.crates.io/crates/tauri-driver/tauri-driver-2.2.0.crate -o driver.crate
+          echo 'e30cb8c0fed79ad2b125538070ab988296d72dfb67db7acfb2c53a020b26ad31  driver.crate' | sha256sum -c
+          tar -xzf driver.crate
+          cd tauri-driver-2.2.0
+          cargo update -p serde --precise 1.0.230
+          cargo update -p pin-project-lite --precise 0.2.19
+          cargo install --locked --path .
+
       - name: Run offline E2E including GUI and slow cases
         env: &e2e-env
           SABA_E2E_ROOT: ${{ runner.temp }}/saba-e2e
@@ -369,7 +381,6 @@ jobs:
           SABA_E2E_EXTENSIONS_REPO: ${{ github.workspace }}/.e2e-deps/saba-chan-extensions
           SABA_E2E_REQUIRE_ALL: '1'
         run: |
-          cargo install tauri-driver --locked --version 2.2.0
           export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH"
           dbus-run-session -- bash tests/e2e/run-cloud.sh --slow --ci -q
 
