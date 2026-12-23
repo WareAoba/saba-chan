@@ -34,6 +34,7 @@ pub mod profile;
 pub mod python_runtime;
 pub mod relay;
 pub mod signature;
+mod state;
 pub mod timestamp;
 pub mod tls;
 pub mod uninstall_entry;
@@ -44,7 +45,6 @@ pub mod window_icon;
 mod apply;
 pub mod apply_session;
 pub mod autostart;
-mod state;
 
 #[cfg(test)]
 mod tests;

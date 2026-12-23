@@ -55,7 +55,14 @@ pub struct Phase {
 
 impl Phase {
     pub fn new(state: PhaseState, version: Option<String>, notes: Option<HashMap<String, String>>) -> Self {
-        Self { state, version, since: Some(timestamp::utc_now()), waiting_for: Vec::new(), reason: None, notes }
+        Self {
+            state,
+            version,
+            since: Some(timestamp::utc_now()),
+            waiting_for: Vec::new(),
+            reason: None,
+            notes,
+        }
     }
 
     pub fn ready(reason: ReadyReason, version: Option<String>, notes: Option<HashMap<String, String>>) -> Self {
@@ -508,8 +515,15 @@ mod tests {
         phase.since = Some("2026-01-01T00:00:00.001+09:00".into());
         let before = "2026-01-01T15:00:00Z".parse().unwrap();
         assert_eq!(phase.visible(before).state, PhaseState::Done);
-        assert_eq!(phase.visible("2026-01-01T15:00:00.001Z".parse().unwrap()), Phase::default());
-        for bad in ["2026-01-01T15:00:00", "2026-01-01T15:00:00Z[UTC]", "2026-02-29T15:00:00Z"] {
+        assert_eq!(
+            phase.visible("2026-01-01T15:00:00.001Z".parse().unwrap()),
+            Phase::default()
+        );
+        for bad in [
+            "2026-01-01T15:00:00",
+            "2026-01-01T15:00:00Z[UTC]",
+            "2026-02-29T15:00:00Z",
+        ] {
             phase.since = Some(bad.into());
             assert_eq!(phase.visible(before), Phase::default(), "{bad}");
         }

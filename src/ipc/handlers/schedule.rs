@@ -11,8 +11,8 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use serde::Deserialize;
 use jiff::ZonedDateTime;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -243,7 +243,9 @@ mod tests {
         let (state, id, _tmp) = server_with(NO_BACKUP, None).await;
         // 지금이 몇 시든 같은 순서가 되게 두 시간 뒤를 기준으로 잡는다
         let at = |minutes: i64| {
-            (ZonedDateTime::now() + jiff::SignedDuration::from_mins(120 + minutes)).strftime("%H:%M").to_string()
+            (ZonedDateTime::now() + jiff::SignedDuration::from_mins(120 + minutes))
+                .strftime("%H:%M")
+                .to_string()
         };
         let other = {
             let mut sup = state.supervisor.write().await;
@@ -361,8 +363,13 @@ mod tests {
         // N일마다는 세기 시작할 날을 오늘로 채운다
         let every = json!({ "action": "start", "at": "04:00", "every_days": 2 });
         assert_eq!(put(json!({ "schedule": [every] })).await, StatusCode::OK);
-        let got = crate::ipc::internal::into_internal(get_schedule(Path(id.clone()), State(state.clone())).await).await.body;
-        assert_eq!(got["schedule"][0]["start_date"], json!(ZonedDateTime::now().date().to_string()));
+        let got = crate::ipc::internal::into_internal(get_schedule(Path(id.clone()), State(state.clone())).await)
+            .await
+            .body;
+        assert_eq!(
+            got["schedule"][0]["start_date"],
+            json!(ZonedDateTime::now().date().to_string())
+        );
         assert!(got["next_runs"][0].as_i64().is_some(), "{got}");
         assert_eq!(got["save_supported"], json!(false));
     }

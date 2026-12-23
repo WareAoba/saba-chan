@@ -268,7 +268,10 @@ impl Clock {
         }
         // 따라잡은 차례 바로 뒤 차례의 예고가 이미 시작됐으면, 밀린 것은 건너뛰고 그 차례를 한다 (연달아 두 번 하지 않게)
         if fire < now {
-            if let Some(next) = task.next_fire(fire).filter(|next| now >= next.saturating_sub(task.lead())) {
+            if let Some(next) = task
+                .next_fire(fire)
+                .filter(|next| now >= next.saturating_sub(task.lead()))
+            {
                 fire = next;
             }
         }
@@ -336,12 +339,21 @@ const RUN_FORMAT: &str = "%Y-%m-%dT%H:%M:%S";
 
 /// 파일이 없거나 읽지 못하면 빈 것 (그 작업은 데몬 시작부터 센다)
 pub fn read_runs(path: &std::path::Path) -> HashMap<String, DateTime> {
-    let saved: HashMap<String, String> = std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    saved.into_iter().filter_map(|(k, v)| Some((k, DateTime::strptime(RUN_FORMAT, v).ok()?))).collect()
+    let saved: HashMap<String, String> = std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    saved
+        .into_iter()
+        .filter_map(|(k, v)| Some((k, DateTime::strptime(RUN_FORMAT, v).ok()?)))
+        .collect()
 }
 
 pub fn write_runs(path: &std::path::Path, runs: &HashMap<String, DateTime>) -> std::io::Result<()> {
-    let text: HashMap<&String, String> = runs.iter().map(|(k, v)| (k, v.strftime(RUN_FORMAT).to_string())).collect();
+    let text: HashMap<&String, String> = runs
+        .iter()
+        .map(|(k, v)| (k, v.strftime(RUN_FORMAT).to_string()))
+        .collect();
     saba_atomic_file::write(path, &serde_json::to_vec(&text)?, saba_atomic_file::Mode::Plain)
 }
 
@@ -741,7 +753,11 @@ mod tests {
         assert_eq!(tz.to_datetime(gap), t("2026-03-08 03:00"));
         // 11-01 02:00 → 01:00 (01:xx 두 번)
         let twice = instant(&tz, t("2026-11-01 01:30")).unwrap();
-        assert_eq!(TimeZone::UTC.to_datetime(twice), t("2026-11-01 00:30"), "the first, summer one");
+        assert_eq!(
+            TimeZone::UTC.to_datetime(twice),
+            t("2026-11-01 00:30"),
+            "the first, summer one"
+        );
         let summer = instant(&tz, t("2026-07-01 12:00")).unwrap();
         assert_eq!(TimeZone::UTC.to_datetime(summer), t("2026-07-01 11:00"));
     }
@@ -764,9 +780,8 @@ mod tests {
         fn any_day() -> impl Strategy<Value = Date> {
             prop_oneof![
                 (0i64..2920).prop_map(day),
-                (2024i16..2032, 1i8..=12, prop_oneof![Just(1i8), 28i8..=31]).prop_map(|(y, m, d)| {
-                    (0..4).find_map(|k| Date::new(y, m, d - k).ok()).unwrap()
-                }),
+                (2024i16..2032, 1i8..=12, prop_oneof![Just(1i8), 28i8..=31])
+                    .prop_map(|(y, m, d)| { (0..4).find_map(|k| Date::new(y, m, d - k).ok()).unwrap() }),
             ]
         }
 

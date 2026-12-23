@@ -104,16 +104,24 @@ fn day(value: &str, end: bool) -> Result<u64> {
     let today = now.date();
     let date = if value == "today" {
         today
-    } else if let Some(n) = value.strip_suffix('d').and_then(|n| n.parse::<u64>().ok()).filter(|n| *n >= 1) {
-        let days = Span::new().try_days(i64::try_from(n - 1).map_err(|_| bad())?).map_err(|_| bad())?;
+    } else if let Some(n) = value
+        .strip_suffix('d')
+        .and_then(|n| n.parse::<u64>().ok())
+        .filter(|n| *n >= 1)
+    {
+        let days = Span::new()
+            .try_days(i64::try_from(n - 1).map_err(|_| bad())?)
+            .map_err(|_| bad())?;
         today.checked_sub(days).map_err(|_| bad())?
     } else {
         let parts: Vec<&str> = value.split('-').collect();
         match parts[..] {
-            [y, m, d] if y.len() == 4 && m.len() == 2 && d.len() == 2 => {
-                Date::new(y.parse().map_err(|_| bad())?, m.parse().map_err(|_| bad())?, d.parse().map_err(|_| bad())?)
-                    .map_err(|_| bad())?
-            }
+            [y, m, d] if y.len() == 4 && m.len() == 2 && d.len() == 2 => Date::new(
+                y.parse().map_err(|_| bad())?,
+                m.parse().map_err(|_| bad())?,
+                d.parse().map_err(|_| bad())?,
+            )
+            .map_err(|_| bad())?,
             _ => return Err(bad()),
         }
     };
@@ -200,7 +208,15 @@ mod tests {
 
     #[test]
     fn a_wrong_date_is_refused() {
-        for bad in ["", "2026-13-01", "yesterday", "0d", "26-10-01", "2026-2-01", "18446744073709551615d"] {
+        for bad in [
+            "",
+            "2026-13-01",
+            "yesterday",
+            "0d",
+            "26-10-01",
+            "2026-2-01",
+            "18446744073709551615d",
+        ] {
             assert!(day(bad, false).is_err(), "{bad}");
         }
     }

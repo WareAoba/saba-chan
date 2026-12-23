@@ -475,7 +475,11 @@ fn component_name(c: &Value) -> String {
 /// RFC 3339 시각을 이 PC 시간대의 `2026-11-08 18:03`으로. 읽지 못하면 그대로
 fn local_time(at: &str) -> String {
     saba_chan_updater_lib::timestamp::parse_rfc3339(at)
-        .map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string())
+        .map(|t| {
+            t.to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M")
+                .to_string()
+        })
         .unwrap_or_else(|| at.to_string())
 }
 
@@ -914,8 +918,15 @@ mod tests {
         assert_eq!(component_state(&c(true, false, "0.1.13", "0.1.13")), ComponentState::Latest);
         assert_eq!(local_time("not a time"), "not a time");
         assert!(!local_time("2026-11-08T09:03:53Z").contains('T'));
-        assert_eq!(local_time("2026-11-08T18:03:53+09:00"), local_time("2026-11-08T09:03:53Z"));
-        for invalid in ["2026-11-08T09:03:53", "2026-11-08T09:03:53Z[UTC]", "2026-02-29T09:03:53Z"] {
+        assert_eq!(
+            local_time("2026-11-08T18:03:53+09:00"),
+            local_time("2026-11-08T09:03:53Z")
+        );
+        for invalid in [
+            "2026-11-08T09:03:53",
+            "2026-11-08T09:03:53Z[UTC]",
+            "2026-02-29T09:03:53Z",
+        ] {
             assert_eq!(local_time(invalid), invalid);
         }
     }

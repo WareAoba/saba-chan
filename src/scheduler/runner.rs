@@ -376,7 +376,10 @@ async fn count_down(
     marks.dedup();
     for minutes in marks {
         let at = fire.saturating_sub(SignedDuration::from_mins(i64::from(minutes)));
-        let wait = at.duration_since(ZonedDateTime::now().datetime()).try_into().unwrap_or_default();
+        let wait = at
+            .duration_since(ZonedDateTime::now().datetime())
+            .try_into()
+            .unwrap_or_default();
         tokio::time::sleep(wait).await;
         // 예고 시각이 이미 지났으면 (데몬이 그 사이 멈췄다 등) 그 예고는 건너뛴다
         if ZonedDateTime::now().datetime().duration_since(at) > SignedDuration::from_mins(1) {
@@ -392,7 +395,10 @@ async fn count_down(
         );
         let _ = announce(state, id, &catalog.t(message_key, &[("minutes", &minutes.to_string())])).await;
     }
-    let wait = fire.duration_since(ZonedDateTime::now().datetime()).try_into().unwrap_or_default();
+    let wait = fire
+        .duration_since(ZonedDateTime::now().datetime())
+        .try_into()
+        .unwrap_or_default();
     tokio::time::sleep(wait).await;
     let alive = still_scheduled(state, id, task_key).await;
     if !alive {
@@ -420,10 +426,28 @@ async fn run_task(state: &IPCServer, id: &str, task: &ScheduledTask, fire: DateT
     let outcome = crate::audit::with_origin(crate::audit::Origin::new("schedule"), Box::pin(run_task_now(state, id, task, fire, key))).await;
     // 예고 중에 지우거나 끈 작업은 남기지 않는다
     let Some((result, code)) = outcome else { return };
-    let Some(at) = crate::scheduler::instant(&TimeZone::system(), fire).map(|t| t.as_second()) else { return };
+    let Some(at) = crate::scheduler::instant(&TimeZone::system(), fire).map(|t| t.as_second()) else {
+        return;
+    };
     // 예고를 기다린 시간은 빼고 잰다
-    let seconds = ZonedDateTime::now().datetime().duration_since(called.max(fire)).as_secs().max(0) as u64;
-    if !record_run(state, id, key, crate::scheduler::Run { at, result, code: code.clone(), seconds }).await {
+    let seconds = ZonedDateTime::now()
+        .datetime()
+        .duration_since(called.max(fire))
+        .as_secs()
+        .max(0) as u64;
+    if !record_run(
+        state,
+        id,
+        key,
+        crate::scheduler::Run {
+            at,
+            result,
+            code: code.clone(),
+            seconds,
+        },
+    )
+    .await
+    {
         return;
     }
     let kind = match result {
@@ -440,7 +464,13 @@ async fn run_task(state: &IPCServer, id: &str, task: &ScheduledTask, fire: DateT
 }
 
 /// 작업을 하고 결과를 돌려준다. 예고 중에 작업이 지워지거나 꺼졌으면 None
-async fn run_task_now(state: &IPCServer, id: &str, task: &ScheduledTask, fire: DateTime, key: &str) -> Option<TaskOutcome> {
+async fn run_task_now(
+    state: &IPCServer,
+    id: &str,
+    task: &ScheduledTask,
+    fire: DateTime,
+    key: &str,
+) -> Option<TaskOutcome> {
     let running = is_running(state, id).await;
     match task.action {
         TaskAction::Backup => {
@@ -565,7 +595,13 @@ async fn run_task_now(state: &IPCServer, id: &str, task: &ScheduledTask, fire: D
 
 /// 업데이트가 있으면: (켜져 있으면) 예고 → 정지 → 업데이트(업데이트 전 백업 포함) → 다시 시작.
 /// 꺼져 있어도 정한 시각까지는 기다린다 (예고 시각에 바로 시작하지 않게)
-async fn run_update(state: &IPCServer, id: &str, task: &ScheduledTask, fire: DateTime, key: &str) -> Option<TaskOutcome> {
+async fn run_update(
+    state: &IPCServer,
+    id: &str,
+    task: &ScheduledTask,
+    fire: DateTime,
+    key: &str,
+) -> Option<TaskOutcome> {
     // 인스턴스가 없으면 업데이트할 것도 없다
     let check = crate::service::server_update::apply::server_update_status(state, id).await.unwrap_or_default();
     if check.get("update_available").and_then(Value::as_bool) != Some(true) {
@@ -632,10 +668,23 @@ mod tests {
         run_task(&state, &id, &restart, fire, &crate::scheduler::task_key(&id, &restart)).await;
         run_task(&state, &id, &backup, fire, &crate::scheduler::task_key(&id, &backup)).await;
 
-        let body = crate::ipc::internal::into_internal(get_schedule(Path(id.clone()), State(state.clone())).await).await.body;
-        let at = crate::scheduler::instant(&TimeZone::system(), fire).unwrap().as_second();
-        assert_eq!(body["history"][0], json!([{ "at": at, "result": "failed", "code": "not_running", "seconds": 0 }]), "{}", body);
-        assert_eq!(body["history"][1][0]["result"], "skipped", "a stopped server has nothing new to back up: {}", body);
+        let body = crate::ipc::internal::into_internal(get_schedule(Path(id.clone()), State(state.clone())).await)
+            .await
+            .body;
+        let at = crate::scheduler::instant(&TimeZone::system(), fire)
+            .unwrap()
+            .as_second();
+        assert_eq!(
+            body["history"][0],
+            json!([{ "at": at, "result": "failed", "code": "not_running", "seconds": 0 }]),
+            "{}",
+            body
+        );
+        assert_eq!(
+            body["history"][1][0]["result"], "skipped",
+            "a stopped server has nothing new to back up: {}",
+            body
+        );
         assert_eq!(body["history"][1][0]["code"], "not_running");
 
         let seen: Vec<_> = std::iter::from_fn(|| events.rx.try_recv().ok()).collect();
