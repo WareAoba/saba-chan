@@ -354,7 +354,8 @@ jobs:
         run: |
           bash .github/scripts/apt-install.sh libglib2.0-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev librsvg2-dev libasound2-dev patchelf \
-            webkitgtk-webdriver xvfb xauth dbus-daemon fonts-noto-cjk
+            webkitgtk-webdriver xvfb xauth dbus-daemon fonts-noto-cjk \
+            xdg-desktop-portal-gtk at-spi2-core rtkit pipewire
           npm --prefix saba-chan-gui ci --no-audit --no-fund
 
       - name: Cargo cache
@@ -383,6 +384,11 @@ jobs:
           SABA_E2E_REQUIRE_ALL: '1'
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH"
+          # 가상 화면에도 GTK 포털과 접근성·미디어 세션을 제공한다.
+          systemctl --user start pipewire.socket
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/xdg-config"
+          mkdir -p "$XDG_CONFIG_HOME/xdg-desktop-portal"
+          printf '[preferred]\ndefault=gtk\n' > "$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf"
           xvfb-run -a -s "-screen 0 1440x900x24 -nolisten tcp" dbus-run-session -- bash tests/e2e/run-cloud.sh --slow --ci -q
 
       - name: Upload E2E report
