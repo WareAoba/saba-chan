@@ -355,7 +355,7 @@ async fn show(ctx: &Ctx, server: Option<&str>, hours: Option<u32>) -> Result<()>
         }
         // 시각은 서버 PC 시계다: 이 PC와 시간대가 다르면 알린다 (다음 실행은 이 PC 시간)
         if let Some(offset) = cur.get("utc_offset_minutes").and_then(Value::as_i64) {
-            if offset != i64::from(jiff::ZonedDateTime::now().offset().seconds() / 60) {
+            if offset != i64::from(saba_chan_updater_lib::timestamp::local_now().offset().seconds() / 60) {
                 say!("{}", output::dim(&t!("schedule.server_clock", zone = zone_text(offset))));
             }
         }

@@ -11,7 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use jiff::ZonedDateTime;
+use saba_chan_updater_lib::timestamp::local_now;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -45,7 +45,7 @@ pub struct UpcomingQuery {
 /// GET /api/schedules/upcoming?hours= — 모든 인스턴스의 켜 둔 예약의 다음 실행을 가까운 순으로 (`scheduler::runner::upcoming`).
 /// `{upcoming: [{instance_id, instance, index, task, next, clash}], clashes: [{at, actions}], utc_offset_minutes}`
 pub async fn upcoming_schedules(axum::extract::Query(q): axum::extract::Query<UpcomingQuery>, State(state): State<IPCServer>) -> Response {
-    let now = ZonedDateTime::now();
+    let now = local_now();
     let until = now.timestamp().as_second() + i64::from(q.hours.unwrap_or(24).clamp(1, 720)) * 3600;
     let supervisor = state.supervisor.read().await;
     let rows: Vec<_> = upcoming(supervisor.instance_store.list()).into_iter().take_while(|run| run.next <= until).collect();
@@ -96,7 +96,7 @@ pub async fn get_schedule(Path(id): Path<String>, State(state): State<IPCServer>
             "save_supported": meta.as_ref().is_some_and(|m| save_command_of(m).is_some()),
             "next_runs": next_runs(&id, &instance.schedule),
             // 작업 시각(`at`·`date`)은 데몬 PC의 벽시계다: 다른 시간대에서 보는 화면이 그 차이를 알린다
-            "utc_offset_minutes": ZonedDateTime::now().offset().seconds() / 60,
+            "utc_offset_minutes": local_now().offset().seconds() / 60,
         });
         (body, supervisor.instance_store.instance_dir(&id), instance.schedule.clone())
     };
@@ -108,7 +108,7 @@ pub async fn get_schedule(Path(id): Path<String>, State(state): State<IPCServer>
 
 pub async fn put_schedule(Path(id): Path<String>, State(state): State<IPCServer>, Json(mut body): Json<ScheduleBody>) -> Response {
     // N일마다는 세기 시작할 날이 있어야 같은 날에 돈다: 없으면 오늘부터
-    let today = ZonedDateTime::now().date().to_string();
+    let today = local_now().date().to_string();
     for task in body.schedule.iter_mut().filter(|t| t.every_days.is_some() && t.start_date.is_none()) {
         task.start_date = Some(today.clone());
     }
@@ -214,7 +214,7 @@ pub async fn put_schedule(Path(id): Path<String>, State(state): State<IPCServer>
             .into_response();
     }
     // 이미 지난 날의 한 번 작업은 돌지 않는다: 받되 알린다 (그대로 다시 보낸 작업은 이미 알렸거나 돈 작업이다)
-    let now = ZonedDateTime::now().datetime();
+    let now = local_now().datetime();
     let warnings: Vec<Value> = body
         .schedule
         .iter()
@@ -243,7 +243,7 @@ mod tests {
         let (state, id, _tmp) = server_with(NO_BACKUP, None).await;
         // 지금이 몇 시든 같은 순서가 되게 두 시간 뒤를 기준으로 잡는다
         let at = |minutes: i64| {
-            (ZonedDateTime::now() + jiff::SignedDuration::from_mins(120 + minutes))
+            (local_now() + jiff::SignedDuration::from_mins(120 + minutes))
                 .strftime("%H:%M")
                 .to_string()
         };
@@ -368,7 +368,7 @@ mod tests {
             .body;
         assert_eq!(
             got["schedule"][0]["start_date"],
-            json!(ZonedDateTime::now().date().to_string())
+            json!(local_now().date().to_string())
         );
         assert!(got["next_runs"][0].as_i64().is_some(), "{got}");
         assert_eq!(got["save_supported"], json!(false));

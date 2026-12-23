@@ -2,7 +2,21 @@
 
 use jiff::civil::DateTime;
 use jiff::tz::{AmbiguousOffset, Offset, TimeZone};
-use jiff::Timestamp;
+use jiff::{Timestamp, ZonedDateTime};
+
+/// Windows에서는 실행 프로그램이 TZ를 넘겨도 PC의 시간대를 먼저 쓴다.
+/// 별도 값이 없을 때는 Jiff의 시스템 시간대 캐시를 그대로 쓴다.
+pub fn local_zone() -> TimeZone {
+    #[cfg(windows)]
+    if std::env::var_os("TZ").is_some() {
+        return TimeZone::try_system_with_tz_env(None).unwrap_or_else(|_| TimeZone::system());
+    }
+    TimeZone::system()
+}
+
+pub fn local_now() -> ZonedDateTime {
+    Timestamp::now().to_zoned_datetime(local_zone())
+}
 
 /// 기존 마커와 같은 `+00:00`과 초·밀리초·마이크로초·나노초 정밀도를 쓴다.
 pub fn utc_rfc3339(at: Timestamp) -> String {
@@ -52,6 +66,6 @@ pub fn first_instant(zone: &TimeZone, wall: DateTime) -> Option<Timestamp> {
 
 pub fn local_time(seconds: i64, format: &str) -> String {
     Timestamp::from_second(seconds)
-        .map(|at| at.to_zoned_datetime(TimeZone::system()).strftime(format).to_string())
+        .map(|at| at.to_zoned_datetime(local_zone()).strftime(format).to_string())
         .unwrap_or_default()
 }

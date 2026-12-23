@@ -98,9 +98,9 @@ fn in_period(e: &Value, since: Option<u64>, until: Option<u64>) -> bool {
 
 /// `2026-10-01`·`today`·`7d`(오늘 포함 7일) → 그날 0시(이 PC 시간대, unix 초). `end`면 그날 끝(다음 날 0시)
 fn day(value: &str, end: bool) -> Result<u64> {
-    use jiff::{civil::Date, Span, ZonedDateTime};
+    use jiff::{civil::Date, Span};
     let bad = || crate::error::usage(t!("audit.bad_date", value = value));
-    let now = ZonedDateTime::now();
+    let now = saba_chan_updater_lib::timestamp::local_now();
     let today = now.date();
     let date = if value == "today" {
         today

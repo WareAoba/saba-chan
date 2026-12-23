@@ -10,6 +10,7 @@
 //! 이 파일의 함수는 모두 블로킹이다 (호출자가 spawn_blocking).
 
 use anyhow::{bail, Context, Result};
+use saba_chan_updater_lib::timestamp;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io;
@@ -267,7 +268,7 @@ pub fn create_from(dir: &Path, kind: BackupKind, entries: &[(PathBuf, PathBuf)],
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     clear_stale_partials(dir);
     // 밀리초까지 넣어 이름순이 곧 만든 순서가 되게 한다 (같은 초에 만든 복원 전 백업이 더 오래돼 보이지 않게)
-    let stamp = jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S-%3f").to_string();
+    let stamp = timestamp::local_now().strftime("%Y%m%d-%H%M%S-%3f").to_string();
     let name = unique_name(dir, &stamp, kind);
     let final_path = dir.join(&name);
     let partial = dir.join(format!("{}.partial", name));
@@ -1014,7 +1015,7 @@ fn info_checked(path: &Path) -> io::Result<Option<BackupInfo>> {
 /// 이름 앞의 지역 시각(`YYYYMMDD-HHMMSS`)을 유닉스 나노초로
 fn name_time_ns(name: &str) -> Option<u64> {
     let wall = jiff::civil::DateTime::strptime("%Y%m%d-%H%M%S", name.get(..15)?).ok()?;
-    let at = saba_chan_updater_lib::timestamp::first_instant(&jiff::tz::TimeZone::system(), wall)?;
+    let at = timestamp::first_instant(&timestamp::local_zone(), wall)?;
     let nanos = i64::try_from(at.as_nanosecond()).ok()?;
     u64::try_from(nanos).ok()
 }
@@ -1590,7 +1591,7 @@ pub fn import(dir: &Path, source: &Path, bases: &Bases) -> Result<BackupInfo> {
     let lock = dir_lock(dir);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     clear_stale_partials(dir);
-    let stamp = jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S-%3f").to_string();
+    let stamp = timestamp::local_now().strftime("%Y%m%d-%H%M%S-%3f").to_string();
     let name = unique_name(dir, &stamp, BackupKind::Imported);
     let partial = dir.join(format!("{}.partial", name));
     let written = (|| -> Result<()> {

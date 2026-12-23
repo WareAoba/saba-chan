@@ -211,7 +211,7 @@ pub async fn export_handler(Path(id): Path<String>, State(state): State<IPCServe
     let path = session.path.clone();
     match tokio::task::spawn_blocking(move || export_lines(&path, since, until)).await {
         Ok(Ok((content, truncated))) => {
-            let stamp = jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M");
+            let stamp = saba_chan_updater_lib::timestamp::local_now().strftime("%Y%m%d-%H%M");
             let file_name = format!("{}-{}-{stamp}.log", file_safe(&name), file_safe(&session.id));
             Json(json!({ "success": true, "fileName": file_name, "bytes": content.len(), "truncated": truncated, "content": content })).into_response()
         }
