@@ -1,6 +1,7 @@
 import { act } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { setupSettingsStore } from './serverStore';
+import { required } from './assertions';
+import { lastModal, setupSettingsStore } from './serverStore';
 
 const modules = [
     {
@@ -59,7 +60,7 @@ describe('작업 중에 다른 서버 설정을 열었을 때', () => {
         await act(async () => result.current.handleInstallVersion());
         let running: Promise<unknown>;
         act(() => {
-            running = setModal.mock.calls.at(-1)![0].buttons[0].action();
+            running = lastModal(setModal).buttons[0].action();
         });
         await act(async () => result.current.handleOpenSettings(srvB as never));
         await act(async () => {
@@ -69,7 +70,7 @@ describe('작업 중에 다른 서버 설정을 열었을 때', () => {
         // A의 설치가 시작돼도 B 창은 닫히지 않고 B의 버전 그대로다
         expect(window.api.instanceUpdateSettings).not.toHaveBeenCalled();
         expect(result.current.showSettingsModal).toBe(true);
-        expect(result.current.settingsServer!.id).toBe('b');
+        expect(required(result.current.settingsServer).id).toBe('b');
         expect(result.current.settingsValues.server_version).toBe('2.0');
     });
 
@@ -81,7 +82,7 @@ describe('작업 중에 다른 서버 설정을 열었을 때', () => {
         await act(async () => result.current.handleResetServer());
         let running: Promise<unknown>;
         act(() => {
-            running = setModal.mock.calls.at(-1)![0].buttons[1].action();
+            running = lastModal(setModal).buttons[1].action();
         });
         await act(async () => result.current.handleOpenSettings(srvB as never));
         window.api.serverList = vi.fn().mockResolvedValue({ servers: [srvA, srvB] });
@@ -89,7 +90,7 @@ describe('작업 중에 다른 서버 설정을 열었을 때', () => {
             reset.resolve({ success: true, deleted: [] });
             await running;
         });
-        expect(result.current.settingsServer!.id).toBe('b');
+        expect(required(result.current.settingsServer).id).toBe('b');
         expect(result.current.settingsValues.server_version).toBe('2.0');
     });
 });

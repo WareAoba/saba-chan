@@ -1,5 +1,7 @@
+import { SERVER_CHANGING } from '@gui/api/events';
+import { startPoll } from '@gui/utils/poll';
 import clsx from 'clsx';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { art } from './art';
 import { DiscordTab } from './components/DiscordTab';
@@ -8,7 +10,6 @@ import { LanguageMenu } from './components/LanguageMenu';
 import { ModulesTab } from './components/ModulesTab';
 import { MoreTab } from './components/MoreTab';
 import { NeedsPc } from './components/NoPc';
-import { startPoll } from '@gui/utils/poll';
 import { ServersTab } from './components/ServersTab';
 import { SessionBar } from './components/SessionBar';
 import { ConfirmHost, ToastHost, Wordmark } from './components/ui';
@@ -26,50 +27,86 @@ const TABS = [
     { id: 'pc', icon: 'monitor' },
 ];
 
-/** 세션이 열린 동안 서버·모듈 목록을 맞춘다 (이벤트가 오면 바로, 아니면 4초마다) */
+const SERVER_REFRESH_MS = 4000;
+
+/** 세션이 열린 동안 서버·모듈 목록을 맞춘다. 서버 상태 변경은 바로 반영한다. */
 export function useLiveData(api: WebApi | undefined, ready: boolean) {
-    const busy = useRef(false);
+    const hostId = useApp((s) => s.session.hostId);
     useEffect(() => {
         if (!api || !ready) return;
         const { setServers, setModules } = useData.getState();
+        let alive = true;
+        const current = () => alive && !document.hidden && useApp.getState().session.hostId === hostId;
+        let revision = 0;
+        let nextPlayerRefresh = 0;
+        let needModules = true;
         let loadingModules = false;
+        // 모듈과 번역을 기다리는 동안에도 서버 상태는 갱신한다. 변경 신호가 겹치면 마지막에 한 번 더 읽는다.
         const loadModules = async () => {
+            if (!current() || loadingModules) return;
             loadingModules = true;
             try {
-                const res = await api.moduleList();
-                if (!Array.isArray(res?.modules)) return;
-                setModules(res.modules);
-                // 모듈 locales가 붙으면 번역된 게임·설정 이름으로 다시 그린다 (i18n `bindI18nStore`)
-                registerModuleLocales(api, res.modules).catch(() => {});
+                do {
+                    needModules = false;
+                    const res = await api.moduleList().catch(() => null);
+                    if (needModules || !current() || !Array.isArray(res?.modules)) continue;
+                    setModules(res.modules);
+                    await registerModuleLocales(
+                        {
+                            moduleGetLocales: async (name) => {
+                                const locales = await api.moduleGetLocales(name);
+                                return current() && !needModules ? locales : {};
+                            },
+                        },
+                        res.modules,
+                    ).catch(() => {});
+                } while (needModules && current());
             } finally {
                 loadingModules = false;
             }
         };
-        const loadServers = async () => {
-            if (busy.current) return;
-            busy.current = true;
-            try {
-                const res = await api.serverList();
-                if (res?.servers) {
-                    setServers(res.servers);
-                    // 모듈 목록을 아직 못 받았으면(첫 요청 실패) 연결이 되는 지금 다시 받는다
-                    if (!useData.getState().modulesLoaded && !loadingModules) loadModules();
-                } else setServers(useData.getState().servers, res?.error || 'error');
-            } finally {
-                busy.current = false;
-            }
+        const stopPoll = startPoll(async () => {
+            // 재연결 직후 resync가 이전 PC의 이벤트 구독 해제보다 먼저 올 수 있다.
+            if (!current()) return;
+            if (needModules || !useData.getState().modulesLoaded) void loadModules();
+            const sent = revision;
+            const res = await api.serverList();
+            if (!current() || sent !== revision) return;
+            if (res?.servers) setServers(res.servers);
+            else setServers(useData.getState().servers, res?.error || 'error');
+        }, SERVER_REFRESH_MS);
+        const onHidden = () => {
+            if (!document.hidden) return;
+            revision++;
+            if (loadingModules) needModules = true;
         };
-        loadModules();
-        const stopPoll = startPoll(loadServers, 4000);
+        document.addEventListener('visibilitychange', onHidden);
         const off = api.onDaemonEvent((e: PcEvent) => {
-            if (['action.run', 'resync'].includes(e?.type) || String(e?.type).startsWith('instance.')) loadServers();
-            if (e?.type === 'resync' || String(e?.type).startsWith('module.')) loadModules();
+            const type = String(e?.type);
+            if (type === 'resync' || type.startsWith('module.')) {
+                needModules = true;
+                void loadModules();
+            }
+            if (SERVER_CHANGING.includes(type)) {
+                if (type === 'instance.player') {
+                    // 입퇴장이 몰려도 진행 중인 목록은 유효하다. 주기마다 첫 입퇴장만 추가 조회한다.
+                    const now = performance.now();
+                    if (!current() || now < nextPlayerRefresh) return;
+                    nextPlayerRefresh = now + SERVER_REFRESH_MS;
+                } else {
+                    revision++;
+                }
+                stopPoll.refresh();
+            }
         });
         return () => {
+            alive = false;
             stopPoll();
+            document.removeEventListener('visibilitychange', onHidden);
             off?.();
+            useData.setState(useData.getInitialState());
         };
-    }, [api, ready]);
+    }, [api, ready, hostId]);
 }
 
 function Gate({ phase, reason }: Pick<SessionState, 'phase' | 'reason'>) {

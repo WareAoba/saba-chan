@@ -23,9 +23,9 @@ export interface ConsoleFeed {
     pid: number | null;
     /** 세대가 바뀐 뒤 처음 받는 줄은 이어 붙이지 않고 그 버퍼로 바꾼다 (다시 붙은 버퍼는 이미 본 줄을 다시 담는다) */
     replaceNext: boolean;
-    /** 꺼진 서버의 디스크 기록을 이미 받았다 (since와 상관없이 매번 같은 꼬리가 온다) */
-    diskLoaded: boolean;
-    /** 실행 중에 받은 마지막 몇 줄의 표시(lineMark). 꺼진 뒤 디스크 꼬리와 겹치는 곳을 찾는 데 쓴다 */
+    /** 마지막으로 받은 디스크 기록의 줄 수. 창이 다시 보이면 한 번 더 대조한다. */
+    diskLines: number;
+    /** 마지막으로 받은 몇 줄의 표시(lineMark). 꺼진 뒤 디스크 꼬리와 겹치는 곳을 찾는 데 쓴다 */
     seenTail: string[];
 }
 
@@ -58,15 +58,15 @@ export const newConsoleFeed = (): ConsoleFeed => ({
     epoch: null,
     pid: null,
     replaceNext: false,
-    diskLoaded: false,
+    diskLines: 0,
     seenTail: [],
 });
 
 /** 조회·스트림에 실어 보낼 자리 (데몬이 세대가 바뀌었는지, 디스크 기록을 다시 보낼지 정한다) */
-export const feedCursor = (feed: ConsoleFeed) => ({
+export const feedCursor = (feed: ConsoleFeed, resumed = false) => ({
     since: feed.since,
     epoch: feed.epoch ?? undefined,
-    diskSeen: feed.diskLoaded || undefined,
+    diskSeen: (!resumed && feed.diskLines > 0) || undefined,
 });
 
 /** 지금 PID를 기억하고, 앞서 본 것과 다른 프로세스인지 */
@@ -124,7 +124,7 @@ export function consoleStep<L extends FeedLine>(
         // 같은 프로세스에 다시 붙었으면 그 버퍼로 바꾼다
         if (epochChanged) {
             next.since = 0;
-            next.replaceNext = !pidChanged && !(rules.diskThenNewRun && feed.diskLoaded);
+            next.replaceNext = !pidChanged && !(rules.diskThenNewRun && feed.diskLines > 0);
             if (!fromStream) return { ...none, refetch: true };
         }
     }
@@ -133,15 +133,17 @@ export function consoleStep<L extends FeedLine>(
     const got = res.lines as L[];
     // 꺼진 서버의 디스크 기록은 since와 상관없이 매번 같은 꼬리가 온다: 한 번만 넣고, 줄 번호(0부터)로 since를 올리지 않는다
     if (res.source === 'disk') {
-        if (next.diskLoaded || !got.length) return { ...none, stdin };
-        next.diskLoaded = true;
+        if (!got.length) return { ...none, stdin };
+        const tail = got.slice(-5).map(lineMark);
+        if (feed.diskLines === got.length && tail.every((mark, i) => mark === feed.seenTail[i])) return { ...none, stdin };
+        next.diskLines = got.length;
+        next.seenTail = tail;
         if (!rules.diskUnseenOnly) return { ...none, stdin, lines: got, replace: true };
-        next.seenTail = [];
         return { ...none, stdin, lines: unseenDiskTail(feed.seenTail, got) };
     }
     if (!got.length) return { ...none, stdin };
     // 프로세스가 다시 줄을 낸다: 다음에 꺼지면 디스크 기록을 다시 받는다
-    next.diskLoaded = false;
+    next.diskLines = 0;
     const replace = next.replaceNext;
     next.replaceNext = false;
     next.seenTail = [...(replace ? [] : feed.seenTail), ...got.map(lineMark)].slice(-5);

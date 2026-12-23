@@ -1,5 +1,6 @@
 import clsx from 'clsx';
 import type { TFunction } from 'i18next';
+import { Dialog } from 'radix-ui';
 import { type CSSProperties, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useModalClose } from '../../hooks/useModalClose';
@@ -39,26 +40,32 @@ function GuideRow({ guide, onPick, current }: { guide: GuideItem; onPick: () => 
 }
 
 /** 더 보기: 끝낸 것까지 모든 가이드를 묶음별로. `from`: 가이드 카드가 창 가운데에서 떨어진 거리 (그 자리에서 커지며 열린다) */
-function GuideList({ guides, from, onClose }: { guides: GuideItem[]; from: { x: number; y: number }; onClose: () => void }) {
+interface GuideListProps {
+    guides: GuideItem[];
+    from: { x: number; y: number };
+    isClosing: boolean;
+    onClose: () => void;
+}
+
+function GuideList({ guides, from, isClosing, onClose }: GuideListProps) {
     const { t } = useTranslation('gui');
-    const { isClosing, requestClose } = useModalClose(onClose);
     // 데몬이 묶음 순서대로 준다
     const groups = [...new Set(guides.map((g) => g.group))];
     return (
-        <div className={clsx('modal-overlay', { closing: isClosing })} onClick={requestClose}>
-            <div
+        <Dialog.Overlay className={clsx('modal-overlay', { closing: isClosing })}>
+            <Dialog.Content
                 className="modal guide-sheet"
                 style={{ '--from-x': `${from.x}px`, '--from-y': `${from.y}px` } as CSSProperties}
-                role="dialog"
-                aria-label={t('guides.title')}
-                onClick={(e) => e.stopPropagation()}
+                aria-describedby={undefined}
             >
                 <div className="guide-sheet-head">
                     <Icon name="lightbulb" size="sm" />
-                    <strong>{t('guides.title')}</strong>
-                    <button type="button" className="icon-btn" onClick={requestClose} aria-label={t('guides.close')}>
+                    <Dialog.Title asChild>
+                        <strong>{t('guides.title')}</strong>
+                    </Dialog.Title>
+                    <Dialog.Close type="button" className="icon-btn" aria-label={t('guides.close')}>
                         <Icon name="close" size="xs" />
-                    </button>
+                    </Dialog.Close>
                 </div>
                 <div className="guide-sheet-groups">
                     {groups.map((group) => (
@@ -79,8 +86,8 @@ function GuideList({ guides, from, onClose }: { guides: GuideItem[]; from: { x: 
                         </section>
                     ))}
                 </div>
-            </div>
-        </div>
+            </Dialog.Content>
+        </Dialog.Overlay>
     );
 }
 
@@ -94,6 +101,8 @@ export function GuideCard() {
     const [open, setOpen] = useState(false);
     const [all, setAll] = useState<{ x: number; y: number } | null>(null);
     const ref = useRef<HTMLElement>(null);
+    const closeList = () => setAll(null);
+    const { isClosing, requestClose } = useModalClose(closeList);
     // 데몬이 새 가이드를 받으면 다시 읽는다 (받기는 목록을 부를 때 뒤에서 한다)
     useEffect(
         () =>
@@ -109,6 +118,16 @@ export function GuideCard() {
         if (!open) useGuideStore.getState().refreshGuides();
         setOpen(!open);
     };
+    const toggleList = (show: boolean) => {
+        if (!show) return requestClose();
+        useGuideStore.getState().refreshGuides();
+        const r = ref.current?.getBoundingClientRect();
+        setAll(
+            r
+                ? { x: r.left + r.width / 2 - window.innerWidth / 2, y: r.top + r.height / 2 - window.innerHeight / 2 }
+                : { x: 0, y: 0 },
+        );
+    };
     return (
         <section ref={ref} className={clsx('guide-dock', { open })}>
             <button type="button" className="guide-dock-head" aria-expanded={open} onClick={toggle}>
@@ -116,35 +135,25 @@ export function GuideCard() {
                 <span className="guide-dock-label">{t('guides.title')}</span>
                 <Icon name="chevronUp" size="xs" />
             </button>
-            {/* 접혀도 그려 두고 높이만 접는다: 펼치고 접는 움직임 */}
-            <div className="guide-dock-wrap" inert={!open}>
-                <div className="guide-dock-body">
-                    {pending.map((g) => (
-                        <GuideRow
-                            key={g.id}
-                            guide={g}
-                            current={g.step > 0 || (g.progress?.done ?? 0) > 0}
-                            onPick={() => startGuide(g.id)}
-                        />
-                    ))}
-                    <button
-                        type="button"
-                        className="guide-dock-more"
-                        onClick={() => {
-                            useGuideStore.getState().refreshGuides();
-                            const r = ref.current?.getBoundingClientRect();
-                            setAll(
-                                r
-                                    ? { x: r.left + r.width / 2 - window.innerWidth / 2, y: r.top + r.height / 2 - window.innerHeight / 2 }
-                                    : { x: 0, y: 0 },
-                            );
-                        }}
-                    >
-                        {t('guides.more')}
-                    </button>
+            <Dialog.Root open={all !== null} onOpenChange={toggleList}>
+                {/* 접혀도 그려 두고 높이만 접는다: 펼치고 접는 움직임 */}
+                <div className="guide-dock-wrap" inert={!open}>
+                    <div className="guide-dock-body">
+                        {pending.map((g) => (
+                            <GuideRow
+                                key={g.id}
+                                guide={g}
+                                current={g.step > 0 || (g.progress?.done ?? 0) > 0}
+                                onPick={() => startGuide(g.id)}
+                            />
+                        ))}
+                        <Dialog.Trigger type="button" className="guide-dock-more">
+                            {t('guides.more')}
+                        </Dialog.Trigger>
+                    </div>
                 </div>
-            </div>
-            {all && <GuideList guides={guides} from={all} onClose={() => setAll(null)} />}
+                {all && <GuideList guides={guides} from={all} isClosing={isClosing} onClose={closeList} />}
+            </Dialog.Root>
         </section>
     );
 }

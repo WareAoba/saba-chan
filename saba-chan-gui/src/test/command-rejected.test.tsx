@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import CommandModalImpl from '../components/Modals/CommandModal';
 import { useUIStore } from '../stores/useUIStore';
@@ -8,6 +8,7 @@ const CommandModal = CommandModalImpl as unknown as ComponentType<Record<string,
 const server = { id: 'm1', name: 'M', module: 'minecraft', status: 'running' };
 
 afterEach(() => {
+    cleanup();
     useUIStore.setState({ commandHistoryMap: {} });
     delete (window.api as Partial<typeof window.api>).executeCommand;
 });
@@ -23,7 +24,8 @@ it('서버가 거절한 명령은 실패로 기록한다', async () => {
     render(<CommandModal server={server} modules={[]} />);
     const input = screen.getByRole('textbox');
     fireEvent.change(input, { target: { value: 'gamerule keepInventory' } });
-    await act(async () => fireEvent.keyDown(input, { key: 'Enter' }));
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await screen.findByRole('button', { name: /gamerule keepInventory/ });
     const [entry] = useUIStore.getState().commandHistoryMap.m1;
     expect(entry.status).toBe('failure');
     expect(entry.message).toBe('Incorrect argument for command');

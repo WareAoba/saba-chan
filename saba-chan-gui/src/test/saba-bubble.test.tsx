@@ -176,8 +176,8 @@ describe('사바쨩 말풍선', () => {
         render(<SabaBubble />);
         await emit({ type: 'instance.exit', data: { instanceId: 'mc-1', kind: 'crash', restartInSecs: 5 } });
         await emit({ type: 'resync', data: {} });
-        // 목록을 다시 받기 전의 다른 갱신(시계 등)은 표시를 쓰지 않는다
-        await act(async () => useServerStore.setState({ nowEpoch: 123 }));
+        // 목록을 다시 받기 전의 다른 갱신은 표시를 쓰지 않는다
+        await act(async () => useServerStore.setState({ loading: true }));
         // 재시작 예정 시각(5초)이 지난 뒤의 목록
         await advance(6000);
         await act(async () => {

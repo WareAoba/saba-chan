@@ -1,8 +1,8 @@
 import { act } from '@testing-library/react';
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import { createApi } from '../api/createApi';
-import { setupServerStore } from './serverStore';
-import type { Server } from '../stores/useServerStore';
+import { toastCalls } from './assertions';
+import { lastModal, setupServerStore } from './serverStore';
 
 // 서버 jar를 찾지 못했을 때의 복구(경로 바꾸기, 새로 설치)는 설정 저장이 실패하면 성공이라고 하지 않는다
 describe('jar 복구의 설정 저장 실패', () => {
@@ -25,12 +25,12 @@ describe('jar 복구의 설정 저장 실패', () => {
         } as unknown as typeof window.api;
         window.showToast = vi.fn();
     });
-    const toastTypes = () => vi.mocked(window.showToast!).mock.calls.map((c) => c[1]);
+    const toastTypes = () => toastCalls().map((c) => c[1]);
 
     it('경로 바꾸기: 저장이 실패하면 오류를 보이고 다시 시작하지 않는다', async () => {
         const { result } = setup();
         await act(async () => result.current.startServer('a'));
-        await act(async () => setModal.mock.calls.at(-1)![0].buttons[0].action());
+        await act(async () => lastModal(setModal).buttons[0].action());
         expect(toastTypes()).toEqual(['error']);
         expect(window.api.instanceStart).toHaveBeenCalledTimes(1);
     });
@@ -44,7 +44,7 @@ describe('jar 복구의 설정 저장 실패', () => {
         });
         const { result } = setup();
         await act(async () => result.current.startServer('a'));
-        await act(async () => setModal.mock.calls.at(-1)![0].buttons[1].action());
+        await act(async () => lastModal(setModal).buttons[1].action());
         expect(toastTypes()).toEqual(['error']);
     });
 });

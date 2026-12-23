@@ -5,8 +5,7 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useMultiConsole } from '../hooks/useMultiConsole';
 import { useConsoleStore } from '../stores/useConsoleStore';
-import { useServerStore } from '../stores/useServerStore';
-import type { Server } from '../stores/useServerStore';
+import { type Server, useServerStore } from '../stores/useServerStore';
 
 const setHidden = (hidden: boolean) => {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
@@ -73,6 +72,30 @@ describe('콘솔 읽기 주기', () => {
         act(() => setHidden(false));
         await act(async () => vi.advanceTimersByTimeAsync(10));
         expect(read).toHaveBeenCalledTimes(1);
+        act(() => result.current.closeConsole('a'));
+    });
+
+    it('창을 숨기기 전에 요청한 답이 복귀 뒤에 도착하면 버리고 새로 읽는다', async () => {
+        read.mockResolvedValueOnce({ source: 'disk', lines: [{ id: 0, content: 'A' }] });
+        const { result } = await open();
+        let finish!: (value: unknown) => void;
+        read.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    finish = resolve;
+                }),
+        );
+        read.mockResolvedValueOnce({ source: 'disk', lines: [{ id: 0, content: 'B' }] });
+        await act(async () => vi.advanceTimersByTimeAsync(5000));
+        await act(async () => {
+            setHidden(true);
+            setHidden(false);
+            finish({ source: 'disk', lines: [{ id: 0, content: 'stale' }] });
+            await vi.advanceTimersByTimeAsync(10);
+        });
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(read.mock.calls[1][3].diskSeen).toBeFalsy();
+        expect(useConsoleStore.getState().consoles.a.lines.map((line) => line.content)).toEqual(['A', 'B']);
         act(() => result.current.closeConsole('a'));
     });
 

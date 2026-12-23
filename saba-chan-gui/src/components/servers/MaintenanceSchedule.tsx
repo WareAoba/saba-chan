@@ -307,8 +307,8 @@ export function ScheduleCard({
                                     </button>
                                 </div>
                                 <div className="mt-task-fields">
-                                    <label className="mt-field">
-                                        <span>{t('maintenance.when')}</span>
+                                    <fieldset className="mt-field mt-fieldset">
+                                        <legend>{t('maintenance.when')}</legend>
                                         <span className="mt-when">
                                             <CustomDropdown
                                                 value={d.mode}
@@ -361,10 +361,10 @@ export function ScheduleCard({
                                                 />
                                             )}
                                         </span>
-                                    </label>
+                                    </fieldset>
                                     {d.mode === 'days' && (
-                                        <label className="mt-field">
-                                            <span>{t('maintenance.start_date')}</span>
+                                        <fieldset className="mt-field mt-fieldset">
+                                            <legend>{t('maintenance.start_date')}</legend>
                                             <DateField
                                                 className="mt-date"
                                                 value={d.startDate}
@@ -372,7 +372,7 @@ export function ScheduleCard({
                                                 title={t('maintenance.start_date_hint')}
                                                 onChange={(v) => patch(d.key, { startDate: v })}
                                             />
-                                        </label>
+                                        </fieldset>
                                     )}
                                     {d.mode === 'weekdays' && (
                                         <fieldset className="mt-field mt-fieldset">

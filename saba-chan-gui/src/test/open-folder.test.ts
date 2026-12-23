@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openWithNotice } from '../utils/helpers';
+import { toastCalls } from './assertions';
 
 describe('폴더 열기: 실패를 사용자에게 알린다', () => {
     afterEach(() => {
@@ -16,6 +17,6 @@ describe('폴더 열기: 실패를 사용자에게 알린다', () => {
         window.showToast = vi.fn();
         await openWithNotice(() => Promise.reject(new Error('ipc down')));
         await openWithNotice(() => Promise.resolve({ success: true } as { error?: string }));
-        expect(vi.mocked(window.showToast!).mock.calls).toEqual([['ipc down', 'error', 4000, undefined]]);
+        expect(toastCalls()).toEqual([['ipc down', 'error', 4000, undefined]]);
     });
 });

@@ -15,6 +15,11 @@ import './PageFind.css';
 const HL = 'saba-find';
 const HL_CUR = 'saba-find-current';
 
+// search를 모르는 웹뷰에도 찾기 영역을 알린다.
+const SearchRegion = typeof HTMLUnknownElement !== 'undefined' && document.createElement('search') instanceof HTMLUnknownElement
+    ? 'div'
+    : 'search';
+
 /** CSS Custom Highlight API (없는 웹뷰는 글자도 얹은 층으로 칠한다) */
 // biome-ignore lint/suspicious/noExplicitAny: lib.dom에 아직 없는 웹뷰가 있어 있는지만 본다
 const highlightApi = (): { registry: any; Highlight: any } | null => {
@@ -370,10 +375,10 @@ export function PageFind({ rootRef, enabled, pageKey, anchorRef, modal = false }
                 </div>,
                 document.body,
             )}
-            <div
+            <SearchRegion
                 className={`page-find ${q && !total ? 'none' : ''} ${shake ? 'shake' : ''}`}
                 onAnimationEnd={() => setShake(false)}
-                role="search"
+                role={SearchRegion === 'div' ? 'search' : undefined}
                 aria-label={t('find.label')}
                 style={pos ? { top: pos.top, right: pos.right } : undefined}
             >
@@ -429,7 +434,7 @@ export function PageFind({ rootRef, enabled, pageKey, anchorRef, modal = false }
                 >
                     <Icon name="close" size="sm" />
                 </button>
-            </div>
+            </SearchRegion>
         </>
     );
 }

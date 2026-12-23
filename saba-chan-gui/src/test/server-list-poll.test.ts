@@ -3,7 +3,8 @@
  * 상태가 바뀌면 이벤트가 바로 다시 읽게 한다. 이벤트가 없는 경우(옛 셸, 익스텐션이 상태를 알려 주는 서버)는 사용자 주기 그대로.
  */
 import { describe, expect, it } from 'vitest';
-import { SERVER_CHANGING, serverListPollMs } from '../utils/daemonEvents';
+import { SERVER_CHANGING } from '../api/events';
+import { serverListPollMs } from '../utils/daemonEvents';
 
 describe('서버 목록 확인 주기', () => {
     it('이벤트를 받으면 느리게, 못 받으면 사용자 주기', () => {

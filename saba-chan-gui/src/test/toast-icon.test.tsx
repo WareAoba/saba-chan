@@ -1,12 +1,13 @@
 import { act, render } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import Toast from '../components/Toast/Toast';
+import { required } from './assertions';
 
 describe('Toast 종류 아이콘', () => {
     it.each(['success', 'error', 'warning', 'info'] as const)('%s 토스트는 앱 아이콘(svg)을 앞에 단다', (type) => {
         const { container } = render(<Toast />);
         act(() => {
-            window.showToast!('메시지', type, 3000);
+            required(window.showToast)('메시지', type, 3000);
         });
         const icon = container.querySelector(`.toast-${type} .toast-icon`);
         expect(icon?.classList.contains(`tone-${type}`)).toBe(true);

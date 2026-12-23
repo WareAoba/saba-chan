@@ -1,12 +1,11 @@
 import clsx from 'clsx';
-import { type MouseEvent, useCallback, useEffect, useState } from 'react';
+import { type MouseEvent, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { subscribeDaemonEvents } from '../../utils/daemonEvents';
 import {
     type PortCheckReport,
     portCheckHintKey,
     portCheckHost,
-    portCheckNeedsAttention,
     portCheckShown,
     portHelpUrl,
     portLabel,
@@ -35,18 +34,29 @@ const STATUS_ICON: Record<string, string> = {
 /** 마지막 확인 결과. 자동 확인이 끝나면(`instance.port_check`) 다시 읽는다 (접속 주소 상자도 쓴다) */
 export function useLastPortCheck(serverId: string): [PortCheckResult | null, SetReport] {
     const [report, setReport] = useState<PortCheckResult | null>(null);
-    const reload = useCallback(async () => {
-        const res = await window.api.instancePortCheckLast(serverId);
-        if (res?.verdict) setReport(res as PortCheckResult);
-    }, [serverId]);
+    const revision = useRef(0);
     useEffect(() => {
+        const reload = async () => {
+            const request = ++revision.current;
+            const res = await window.api.instancePortCheckLast(serverId);
+            if (request === revision.current && res?.verdict) setReport(res as PortCheckResult);
+        };
         setReport(null);
         reload();
-        return subscribeDaemonEvents((ev) => {
+        const unsubscribe = subscribeDaemonEvents((ev) => {
             if (ev.type === 'instance.port_check' && ev.data.instanceId === serverId) reload();
         });
-    }, [serverId, reload]);
-    return [report, setReport];
+        return () => {
+            revision.current++;
+            unsubscribe();
+        };
+    }, [serverId]);
+    // 직접 확인한 결과가 오면 그 전에 요청한 마지막 결과는 버린다.
+    const applyReport: SetReport = (result) => {
+        revision.current++;
+        setReport(result);
+    };
+    return [report, applyReport];
 }
 
 function HelpLink() {

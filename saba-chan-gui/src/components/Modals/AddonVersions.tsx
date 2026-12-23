@@ -1,3 +1,4 @@
+import { RadioGroup } from 'radix-ui';
 import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AddonPin, AddonPinResponse, AddonVersionsResponse, ApiBody, ApiResult } from '../../types/daemon';
@@ -5,10 +6,10 @@ import { useUpdateStore, watchUpdates } from '../../stores/useUpdateStore';
 import { failed } from '../../utils/apiResult';
 import { createTranslateError } from '../../utils/helpers';
 import { Icon } from '../Icon';
-import type { ContextMenuItem } from '../ui/ContextMenu';
+import { type ContextMenuItem, useContextMenu } from '../ui/ContextMenu';
 import { Dialog } from '../ui/Dialog';
 import { SabaSpinner } from '../ui/SabaUI';
-import { StatusChip } from '../ui/StatusChip';
+import { RadioOptions, StatusChip } from '../ui/StatusChip';
 import { QuestionModal } from './Modals';
 
 // 모듈·익스텐션 버전 고르기 (사바 스토리지 카드 우클릭 메뉴)와 업데이트 단추
@@ -27,6 +28,38 @@ export interface AddonCard {
     version?: string;
     pinned?: AddonPin;
     pending_version?: string;
+}
+
+/** 설치된 항목의 메뉴는 카드 우클릭 또는 아이콘 단추로 연다. */
+export function AddonMenuCard({
+    name,
+    icon,
+    items,
+    children,
+}: {
+    name: string;
+    icon: ReactNode;
+    items: () => ContextMenuItem[];
+    children: ReactNode;
+}) {
+    const openMenu = useContextMenu();
+    return (
+        <fieldset className="ss-card" aria-label={name} onContextMenu={(e) => openMenu(e, items())}>
+            <button
+                type="button"
+                className="ss-card-icon"
+                aria-label={name}
+                aria-haspopup="menu"
+                onClick={(e) => {
+                    const { left, bottom } = e.currentTarget.getBoundingClientRect();
+                    openMenu(new MouseEvent('contextmenu', { clientX: left, clientY: bottom }), items());
+                }}
+            >
+                {icon}
+            </button>
+            {children}
+        </fieldset>
+    );
 }
 
 interface Change {
@@ -53,33 +86,23 @@ export function VersionRadio({
     version,
     chips,
     hints,
-    checked,
+    value = version,
     disabled,
-    onChoose,
 }: {
     version: string;
     chips?: ReactNode;
     hints?: ReactNode;
-    checked: boolean;
+    value?: string;
     disabled?: boolean;
-    onChoose: () => void;
 }) {
     return (
-        // biome-ignore lint/a11y/useSemanticElements: 버전 줄은 버전과 표시를 함께 담는 버튼 모양 칸이다
-        <button
-            type="button"
-            role="radio"
-            aria-checked={checked}
-            className="radio-card"
-            disabled={disabled}
-            onClick={onChoose}
-        >
+        <RadioGroup.Item value={value} className="radio-card" disabled={disabled}>
             <span className="radio-card-title">
                 {version}
                 {chips}
             </span>
             {hints}
-        </button>
+        </RadioGroup.Item>
     );
 }
 
@@ -145,14 +168,17 @@ function VersionDialog({
                 <p className="ss-version-note">{reasonOf(t, res)}</p>
             ) : (
                 <>
-                    <div className="ss-versions" role="radiogroup" aria-label={t('saba_storage.version_choose')}>
+                    <RadioOptions
+                        className="ss-versions"
+                        aria-label={t('saba_storage.version_choose')}
+                        value={chosen ?? ''}
+                        onValueChange={setChosen}
+                    >
                         {versions.map((v) => (
                             <VersionRadio
                                 key={v.version}
                                 version={v.version}
-                                checked={chosen === v.version}
                                 disabled={v.yanked || v.installed}
-                                onChoose={() => setChosen(v.version)}
                                 chips={
                                     <>
                                         {v.installed && <StatusChip tone="ok" label={t('saba_storage.version_installed')} />}
@@ -163,7 +189,7 @@ function VersionDialog({
                                 hints={v.yanked && <span className="ss-version-hint">{t('saba_storage.version_yanked_hint')}</span>}
                             />
                         ))}
-                    </div>
+                    </RadioOptions>
                     {versions.length === 0 && <p className="ss-version-note">{t('saba_storage.version_none')}</p>}
                     {excluded.length > 0 && (
                         <p className="ss-version-note">

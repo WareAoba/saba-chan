@@ -1,4 +1,5 @@
 import clsx from 'clsx';
+import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSettingsStore } from '../../../stores/useSettingsStore';
 import {
@@ -33,6 +34,7 @@ interface ConsoleTabProps {
 
 /** 설정 › 콘솔: 구문 강조·시각·줄 접기·색·글꼴·글자 크기·버퍼 */
 export function ConsoleTab({ customTheme, handleCustomThemeChange }: ConsoleTabProps) {
+    const id = useId();
     const { t } = useTranslation(['gui', 'common']);
     const consoleBufferSize = useSettingsStore((s) => s.consoleBufferSize) || 2000;
     const consoleTimestamps = useSettingsStore((s) => s.consoleTimestamps);
@@ -45,16 +47,20 @@ export function ConsoleTab({ customTheme, handleCustomThemeChange }: ConsoleTabP
         <section className="saba-card">
             {/* ── 5-0. 콘솔 반투명: 창 반투명일 때 콘솔 바탕도 유리 (기본 켜짐) ── */}
             <div className="setting-item">
-                <label className="setting-label">
+                <label className="setting-label" htmlFor={`${id}-glass`}>
                     <span className="setting-title">{t('gui:settings_modal.console_glass_label')}</span>
                     <span className="setting-description">{t('gui:settings_modal.console_glass_description')}</span>
                 </label>
-                <SabaToggle checked={consoleGlass} onChange={(checked) => setOption({ consoleGlass: checked })} />
+                <SabaToggle
+                    id={`${id}-glass`}
+                    checked={consoleGlass}
+                    onChange={(checked) => setOption({ consoleGlass: checked })}
+                />
             </div>
 
             {/* ── 5-1. 콘솔 구문강조 토글 ── */}
             <div className="setting-item">
-                <label className="setting-label">
+                <label className="setting-label" htmlFor={`${id}-syntax`}>
                     <span className="setting-title">
                         {t('gui:settings_modal.console_syntax_label', 'Syntax Highlighting')}
                     </span>
@@ -66,6 +72,7 @@ export function ConsoleTab({ customTheme, handleCustomThemeChange }: ConsoleTabP
                     </span>
                 </label>
                 <SabaToggle
+                    id={`${id}-syntax`}
                     checked={customTheme.consoleSyntaxHighlight}
                     onChange={(checked) => handleCustomThemeChange({ consoleSyntaxHighlight: checked })}
                 />
@@ -75,14 +82,14 @@ export function ConsoleTab({ customTheme, handleCustomThemeChange }: ConsoleTabP
             {customTheme.consoleSyntaxHighlight && (
                 <div className="setting-item setting-item-vertical">
                     <div className="setting-label-row">
-                        <label className="setting-label">
-                            <span className="setting-title">
+                        <div className="setting-label">
+                            <span className="setting-title" id={`${id}-token-colors`}>
                                 {t('gui:settings_modal.console_token_colors_label')}
                             </span>
                             <span className="setting-description">
                                 {t('gui:settings_modal.console_token_colors_description')}
                             </span>
-                        </label>
+                        </div>
                         <button
                             type="button"
                             className="btn btn-ghost btn-sm"
@@ -92,14 +99,17 @@ export function ConsoleTab({ customTheme, handleCustomThemeChange }: ConsoleTabP
                             <Icon name="undo" size="sm" /> {t('gui:settings_modal.console_token_colors_reset')}
                         </button>
                     </div>
-                    <div className="console-token-grid">
+                    <fieldset className="console-token-grid" aria-labelledby={`${id}-token-colors`}>
                         {TOKENS.map((token) => {
                             const custom = customTheme.consoleTokenColors?.[token] || '';
                             const label = t(`gui:settings_modal.console_token_${token}`);
                             return (
                                 <div key={token} className={clsx('console-token-row', { custom })}>
-                                    <span className={`console-token-name tok-${token}`}>{label}</span>
+                                    <label className={`console-token-name tok-${token}`} htmlFor={`${id}-token-${token}`}>
+                                        {label}
+                                    </label>
                                     <OklchPicker
+                                        id={`${id}-token-${token}`}
                                         label={label}
                                         value={custom || tokenDefaultColor(token)}
                                         onChange={(hex) =>
@@ -111,13 +121,13 @@ export function ConsoleTab({ customTheme, handleCustomThemeChange }: ConsoleTabP
                                 </div>
                             );
                         })}
-                    </div>
+                    </fieldset>
                 </div>
             )}
 
             {/* 줄 앞 시각 (데몬이 받은 시각) */}
             <div className="setting-item">
-                <label className="setting-label">
+                <label className="setting-label" htmlFor={`${id}-timestamps`}>
                     <span className="setting-title">
                         {t('gui:settings_modal.console_timestamps_label')}
                     </span>
@@ -126,6 +136,7 @@ export function ConsoleTab({ customTheme, handleCustomThemeChange }: ConsoleTabP
                     </span>
                 </label>
                 <CustomDropdown
+                    id={`${id}-timestamps`}
                     className="setting-select"
                     value={consoleTimestamps}
                     onChange={(val) => setOption({ consoleTimestamps: val })}
@@ -137,12 +148,13 @@ export function ConsoleTab({ customTheme, handleCustomThemeChange }: ConsoleTabP
             </div>
             {consoleTimestamps !== 'off' && (
                 <div className="setting-item">
-                    <label className="setting-label">
+                    <label className="setting-label" htmlFor={`${id}-date`}>
                         <span className="setting-title">
                             {t('gui:settings_modal.console_timestamp_date_label')}
                         </span>
                     </label>
                     <SabaToggle
+                        id={`${id}-date`}
                         checked={consoleTimestampDate}
                         onChange={(checked) => setOption({ consoleTimestampDate: checked })}
                     />
@@ -151,16 +163,20 @@ export function ConsoleTab({ customTheme, handleCustomThemeChange }: ConsoleTabP
 
             {/* ── 긴 줄 접기 · 새 줄 따라가기 ── */}
             <div className="setting-item">
-                <label className="setting-label">
+                <label className="setting-label" htmlFor={`${id}-wrap`}>
                     <span className="setting-title">
                         {t('gui:settings_modal.console_wrap_label')}
                     </span>
                     <span className="setting-description">{t('gui:settings_modal.console_wrap_description')}</span>
                 </label>
-                <SabaToggle checked={consoleWrap} onChange={(checked) => setOption({ consoleWrap: checked })} />
+                <SabaToggle
+                    id={`${id}-wrap`}
+                    checked={consoleWrap}
+                    onChange={(checked) => setOption({ consoleWrap: checked })}
+                />
             </div>
             <div className="setting-item">
-                <label className="setting-label">
+                <label className="setting-label" htmlFor={`${id}-auto-scroll`}>
                     <span className="setting-title">
                         {t('gui:settings_modal.console_auto_scroll_label')}
                     </span>
@@ -169,6 +185,7 @@ export function ConsoleTab({ customTheme, handleCustomThemeChange }: ConsoleTabP
                     </span>
                 </label>
                 <SabaToggle
+                    id={`${id}-auto-scroll`}
                     checked={consoleAutoScroll}
                     onChange={(checked) => setOption({ consoleAutoScroll: checked })}
                 />
@@ -176,7 +193,7 @@ export function ConsoleTab({ customTheme, handleCustomThemeChange }: ConsoleTabP
 
             {/* ── 5-2. 콘솔 뒷배경색 ── */}
             <div className="setting-item">
-                <label className="setting-label">
+                <label className="setting-label" htmlFor={`${id}-background`}>
                     <span className="setting-title">
                         {t('gui:settings_modal.console_bg_label', 'Console Background')}
                     </span>
@@ -185,6 +202,7 @@ export function ConsoleTab({ customTheme, handleCustomThemeChange }: ConsoleTabP
                     </span>
                 </label>
                 <OklchPicker
+                    id={`${id}-background`}
                     label={t('gui:settings_modal.console_bg_label', 'Console Background')}
                     value={customTheme.consoleBgColor}
                     onChange={(hex) => handleCustomThemeChange({ consoleBgColor: hex })}
@@ -193,7 +211,7 @@ export function ConsoleTab({ customTheme, handleCustomThemeChange }: ConsoleTabP
 
             {/* ── 5-3. 콘솔 기본 폰트 컬러 ── */}
             <div className="setting-item">
-                <label className="setting-label">
+                <label className="setting-label" htmlFor={`${id}-text`}>
                     <span className="setting-title">
                         {t('gui:settings_modal.console_text_label', 'Console Text Color')}
                     </span>
@@ -202,6 +220,7 @@ export function ConsoleTab({ customTheme, handleCustomThemeChange }: ConsoleTabP
                     </span>
                 </label>
                 <OklchPicker
+                    id={`${id}-text`}
                     label={t('gui:settings_modal.console_text_label', 'Console Text Color')}
                     value={customTheme.consoleTextColor}
                     onChange={(hex) => handleCustomThemeChange({ consoleTextColor: hex })}
@@ -211,18 +230,19 @@ export function ConsoleTab({ customTheme, handleCustomThemeChange }: ConsoleTabP
             {/* 콘솔 글꼴: 글자마다 하나 (utils/consoleFonts.ts) */}
             <div className="setting-item setting-item-vertical">
                 <div className="setting-label">
-                    <span className="setting-title">
+                    <span className="setting-title" id={`${id}-fonts`}>
                         {t('gui:settings_modal.console_fonts_label')}
                     </span>
                     <span className="setting-description">{t('gui:settings_modal.console_fonts_description')}</span>
                 </div>
-                <div className="console-font-grid">
+                <fieldset className="console-font-grid" aria-labelledby={`${id}-fonts`}>
                     {CONSOLE_FONT_SLOTS.map((slot) => (
                         <div key={slot} className="console-font-slot">
-                            <span className="console-font-slot-label">
+                            <label className="console-font-slot-label" htmlFor={`${id}-font-${slot}`}>
                                 {t(`gui:settings_modal.console_fonts_${slot}`)}
-                            </span>
+                            </label>
                             <CustomDropdown
+                                id={`${id}-font-${slot}`}
                                 className="setting-select"
                                 ariaLabel={t(`gui:settings_modal.console_fonts_${slot}`)}
                                 value={consoleFonts[slot]}
@@ -234,12 +254,12 @@ export function ConsoleTab({ customTheme, handleCustomThemeChange }: ConsoleTabP
                             />
                         </div>
                     ))}
-                </div>
+                </fieldset>
             </div>
 
             {/* ── 5-4. 콘솔 텍스트 크기 ── */}
             <div className="setting-item setting-item-vertical">
-                <label className="setting-label">
+                <label className="setting-label" htmlFor={`${id}-font-scale`}>
                     <span className="setting-title">
                         {t('gui:settings_modal.console_font_scale_label', 'Console Text Size')}
                     </span>
@@ -252,6 +272,7 @@ export function ConsoleTab({ customTheme, handleCustomThemeChange }: ConsoleTabP
                 </label>
                 <div className="font-scale-row">
                     <SabaSlider
+                        id={`${id}-font-scale`}
                         aria-label={t('gui:settings_modal.console_font_scale_label', 'Console Text Size')}
                         min={50}
                         max={200}
@@ -301,13 +322,14 @@ export function ConsoleTab({ customTheme, handleCustomThemeChange }: ConsoleTabP
 
             {/* 콘솔 버퍼 크기 설정 */}
             <div className="setting-item">
-                <label className="setting-label">
+                <label className="setting-label" htmlFor={`${id}-buffer`}>
                     <span className="setting-title">
                         {t('gui:settings_modal.console_buffer_label')}
                     </span>
                     <span className="setting-description">{t('gui:settings_modal.console_buffer_description')}</span>
                 </label>
                 <CustomDropdown
+                    id={`${id}-buffer`}
                     className="setting-select"
                     value={consoleBufferSize}
                     onChange={(val) => setOption({ consoleBufferSize: Number(val) })}

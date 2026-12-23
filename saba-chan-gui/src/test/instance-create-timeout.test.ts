@@ -4,6 +4,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { createApi } from '../api/createApi';
+import { required } from './assertions';
 
 describe('instanceCreate 기다리는 시간', () => {
     const timeoutOf = async (data: Parameters<typeof window.api.instanceCreate>[0]) => {
@@ -11,7 +12,7 @@ describe('instanceCreate 기다리는 시간', () => {
         const { api } = createApi({ invoke, hub: { dispatch: vi.fn() } as never });
         await api.instanceCreate(data);
         const call = invoke.mock.calls.find(([, args]) => args?.path === '/api/instances');
-        return call![1].timeoutMs;
+        return required(call)[1].timeoutMs;
     };
 
     it('가져오기는 오래 기다린다', async () => {

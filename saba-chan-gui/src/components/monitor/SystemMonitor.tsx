@@ -12,6 +12,7 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
+import { startPoll } from '../../utils/poll';
 import { usePageActive } from '../../hooks/usePageActive';
 import { useSettingsStore } from '../../stores/useSettingsStore';
 import type { Server } from '../../stores/useServerStore';
@@ -83,32 +84,28 @@ export function useSystemMetrics(intervalMs: number, sizes = true, gpu = false) 
     useEffect(() => {
         if (!active) return undefined;
         let alive = true;
-        let timer: ReturnType<typeof setTimeout> | null = null;
-        const tick = async () => {
-            if (!document.hidden) {
-                try {
-                    const target = await currentTarget();
-                    const snap = (await window.api.systemMetrics({ sizes, gpu })) as MetricsSnapshot;
-                    if (!alive) return;
-                    if (snap?.cpu) {
-                        lastTarget = target;
-                        const peaks = nextPeaks(sessionPeaks.get(target) ?? noPeaks, snap);
-                        sessionPeaks.set(target, peaks);
-                        setState({ snapshot: snap, peaks });
-                        setError(false);
-                    } else {
-                        setError(true);
-                    }
-                } catch {
-                    if (alive) setError(true);
+        const stop = startPoll(async () => {
+            try {
+                const target = await currentTarget();
+                if (!alive || document.hidden) return;
+                const snap = (await window.api.systemMetrics({ sizes, gpu })) as MetricsSnapshot;
+                if (!alive) return;
+                if (snap?.cpu) {
+                    lastTarget = target;
+                    const peaks = nextPeaks(sessionPeaks.get(target) ?? noPeaks, snap);
+                    sessionPeaks.set(target, peaks);
+                    setState({ snapshot: snap, peaks });
+                    setError(false);
+                } else {
+                    setError(true);
                 }
+            } catch {
+                if (alive) setError(true);
             }
-            if (alive) timer = setTimeout(tick, intervalMs);
-        };
-        tick();
+        }, intervalMs);
         return () => {
             alive = false;
-            clearTimeout(timer as ReturnType<typeof setTimeout>);
+            stop();
         };
     }, [intervalMs, sizes, gpu, active]);
 

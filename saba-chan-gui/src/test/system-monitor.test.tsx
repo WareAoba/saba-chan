@@ -1,5 +1,6 @@
-import { fireEvent, render, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { required, toastCalls } from './assertions';
 import { buildRings, colorSlots, defaultItems, type MetricsSnapshot, nextPeaks, pickerGroups, portRows } from '../components/monitor/systemMetrics';
 import { FloatingMonitor, monitorPlacement, SystemMonitor, useSystemMetrics } from '../components/monitor/SystemMonitor';
 import { useSettingsStore } from '../stores/useSettingsStore';
@@ -42,7 +43,7 @@ const snapshot = (overrides = {}) => ({
 });
 
 type Ring = ReturnType<typeof buildRings>[number];
-const ring = (rings: Ring[], key: string) => rings.find((r) => r.key === key)!;
+const ring = (rings: Ring[], key: string) => required(rings.find((r) => r.key === key));
 const values = (r: Ring) => Object.fromEntries(r.segments.map((s) => [s.key, s.value]));
 
 describe('시스템 모니터 원형 그래프 계산', () => {
@@ -127,14 +128,14 @@ describe('시스템 모니터 항목 고르기', () => {
 
     it('고르기 창은 표본의 디스크·네트워크 카드를 줄로 보이고 데이터 디스크를 표시한다', () => {
         const groups = pickerGroups(snapshot());
-        const disk = groups.find((g) => g.key === 'disk')!;
+        const disk = required(groups.find((g) => g.key === 'disk'));
         expect(disk.rows.map((r) => r.id)).toEqual(['volume:C:\\', 'volume:D:\\', 'volume.kind', 'disk_io']);
         expect(disk.rows[0].noteKey).toBe('monitor.data_disk');
-        expect(groups.find((g) => g.key === 'net')!.rows.map((r) => r.id)).toEqual(['network', 'adapter:Ethernet', 'adapter:Wi-Fi']);
-        expect(groups.find((g) => g.key === 'gpu')!.rows).toHaveLength(3);
-        expect(pickerGroups(snapshot({ gpus: [] })).find((g) => g.key === 'gpu')!.rows).toEqual([]);
+        expect(required(groups.find((g) => g.key === 'net')).rows.map((r) => r.id)).toEqual(['network', 'adapter:Ethernet', 'adapter:Wi-Fi']);
+        expect(required(groups.find((g) => g.key === 'gpu')).rows).toHaveLength(3);
+        expect(required(pickerGroups(snapshot({ gpus: [] })).find((g) => g.key === 'gpu')).rows).toEqual([]);
         // GPU를 아직 묻지 않은 표본(gpus: null)도 켤 수 있게 줄을 보인다 (못 잰다는 안내 없이)
-        const unasked = pickerGroups(snapshot({ gpus: null })).find((g) => g.key === 'gpu')!.rows;
+        const unasked = required(pickerGroups(snapshot({ gpus: null })).find((g) => g.key === 'gpu')).rows;
         expect(unasked.map((r) => r.id)).toEqual(['gpu', 'gpu.clock', 'gpu.temp']);
         expect(unasked.every((r) => !r.noteKey)).toBe(true);
         // 기본 항목에는 GPU가 없다: 켜기 전까지 데몬이 NVIDIA 라이브러리(약 20MB)를 올리지 않게
@@ -183,7 +184,7 @@ describe('포트·서버별 네트워크 (고급 옵션)', () => {
 
     it('서버별로 셀 때는 가운데 숫자와 받기·보내기도 조각과 같은 ETW 값이다', () => {
         const snap = traced() as MetricsSnapshot;
-        const loopback = { ...snap, network: { rx_bps: 0, tx_bps: 0, per_instance: false }, net_trace: { ...snap.net_trace!, rx_bps: 6 * MB, tx_bps: 2 * MB } };
+        const loopback = { ...snap, network: { rx_bps: 0, tx_bps: 0, per_instance: false }, net_trace: { ...required(snap.net_trace), rx_bps: 6 * MB, tx_bps: 2 * MB } };
         const net = ring(buildRings(loopback, colorSlots(['a', 'b']), { diskIo: 0, network: 0 }), 'network');
         expect([net.value, net.unit]).toEqual(['8.0', 'MB/s']);
         expect(net.pills.map((p) => p.vars?.value)).toEqual(['6.0 MB/s', '2.0 MB/s']);
@@ -191,7 +192,7 @@ describe('포트·서버별 네트워크 (고급 옵션)', () => {
 
     it('서버별로 셀 때는 ETW 합도 최고값 눈금에 넣는다 (루프백이 있으면 카드 값보다 크다)', () => {
         const snap = traced() as MetricsSnapshot;
-        const loopback = { ...snap, net_trace: { ...snap.net_trace!, rx_bps: 6 * MB } };
+        const loopback = { ...snap, net_trace: { ...required(snap.net_trace), rx_bps: 6 * MB } };
         expect(nextPeaks({ diskIo: 0, network: 0 }, loopback).network).toBe(7 * MB);
     });
 
@@ -211,7 +212,19 @@ describe('SystemMonitor', () => {
         useSettingsStore.setState({ systemMonitorExpanded: true });
     });
     afterEach(() => {
+        cleanup();
+        useSettingsStore.setState({ monitorItems: null });
         delete (window.api as unknown as Record<string, unknown>).systemMetrics;
+    });
+
+    it('창이 다시 보이면 다음 주기를 기다리지 않고 표본을 갱신한다', async () => {
+        const view = renderHook(() => useSystemMetrics(60_000));
+        await waitFor(() => expect(view.result.current.snapshot).not.toBeNull());
+        for (const hidden of [true, false]) {
+            Object.defineProperty(document, 'hidden', { value: hidden, configurable: true });
+            fireEvent(document, new Event('visibilitychange'));
+        }
+        await waitFor(() => expect(window.api.systemMetrics).toHaveBeenCalledTimes(2));
     });
 
     it('데몬 값을 받아 기본 항목 그래프와 범례를 그린다', async () => {
@@ -220,20 +233,20 @@ describe('SystemMonitor', () => {
         // 기본 항목은 GPU를 묻지 않는다
         expect(document.querySelector('[data-metric="gpu"]')).toBeNull();
         expect(window.api.systemMetrics).toHaveBeenLastCalledWith({ sizes: true, gpu: false });
-        const legend = document.querySelector('.monitor-legend')!.textContent;
+        const legend = required(document.querySelector('.monitor-legend')).textContent;
         expect(legend).toContain('A');
         // 꺼진 인스턴스는 범례에 없다
         expect(legend).not.toContain('B');
-        expect(document.querySelector('[data-metric="cpu"]')!.textContent).toContain('50%');
+        expect(required(document.querySelector('[data-metric="cpu"]')).textContent).toContain('50%');
     });
 
     it('접으면 요약 한 줄만 보이고 설정에 남긴다', async () => {
         render(<SystemMonitor servers={[{ id: 'a', name: 'A' }]} />);
         await waitFor(() => expect(document.querySelector('.monitor-ring')).not.toBeNull());
-        fireEvent.click(document.querySelector('.monitor-toggle')!);
+        fireEvent.click(required(document.querySelector('.monitor-toggle')));
         expect(useSettingsStore.getState().systemMonitorExpanded).toBe(false);
         expect(document.querySelector('.monitor-ring')).toBeNull();
-        expect(document.querySelector('.monitor-summary')!.textContent).toContain('50%');
+        expect(required(document.querySelector('.monitor-summary')).textContent).toContain('50%');
         // 요약만 볼 때는 데몬이 폴더 크기를 재지 않게 한다
         await waitFor(() => expect(window.api.systemMetrics).toHaveBeenLastCalledWith({ sizes: false, gpu: false }));
     });
@@ -242,21 +255,20 @@ describe('SystemMonitor', () => {
         useSettingsStore.setState({ monitorItems: null });
         render(<SystemMonitor servers={[{ id: 'a', name: 'A' }]} />);
         await waitFor(() => expect(document.querySelector('.monitor-ring')).not.toBeNull());
-        fireEvent.click(document.querySelector('.monitor-pick-toggle')!);
+        fireEvent.click(required(document.querySelector('.monitor-pick-toggle')));
         const gpu = document.querySelector('input[data-item="gpu"]') as HTMLInputElement;
         expect(gpu.checked).toBe(false);
         fireEvent.click(gpu);
         expect(useSettingsStore.getState().monitorItems).toContain('gpu');
         await waitFor(() => expect(window.api.systemMetrics).toHaveBeenLastCalledWith({ sizes: true, gpu: true }));
         await waitFor(() => expect(document.querySelector('[data-metric="gpu"]')).not.toBeNull());
-        useSettingsStore.setState({ monitorItems: null });
     });
 
     it('항목 고르기에서 끈 항목은 사라지고 설정에 남는다', async () => {
         useSettingsStore.setState({ monitorItems: ['cpu', 'gpu', 'gpu.clock', 'gpu.temp', 'volume:C:\\'] });
         render(<SystemMonitor servers={[{ id: 'a', name: 'A' }]} />);
         await waitFor(() => expect(document.querySelector('[data-metric="gpu"]')).not.toBeNull());
-        fireEvent.click(document.querySelector('.monitor-pick-toggle')!);
+        fireEvent.click(required(document.querySelector('.monitor-pick-toggle')));
         const gpu = document.querySelector('input[data-item="gpu"]') as HTMLInputElement;
         expect(gpu.checked).toBe(true);
         fireEvent.click(gpu);
@@ -264,10 +276,9 @@ describe('SystemMonitor', () => {
         expect(useSettingsStore.getState().monitorItems).not.toContain('gpu');
         // 원을 끄면 그 원의 보조 값은 고를 수 없다
         expect((document.querySelector('input[data-item="gpu.clock"]') as HTMLInputElement).disabled).toBe(true);
-        const byItem = (id: string) => [...document.querySelectorAll<HTMLInputElement>('input[data-item]')].find((i) => i.dataset.item === id)!;
+        const byItem = (id: string) => required([...document.querySelectorAll<HTMLInputElement>('input[data-item]')].find((i) => i.dataset.item === id));
         fireEvent.click(byItem('volume:D:\\'));
         await waitFor(() => expect([...document.querySelectorAll<HTMLElement>('[data-metric]')].some((f) => f.dataset.metric === 'volume:D:\\')).toBe(true));
-        useSettingsStore.setState({ monitorItems: null });
     });
 
     it('다룰 데몬을 바꾸면 다른 데몬의 최고값이 눈금으로 이어지지 않는다', async () => {
@@ -315,6 +326,7 @@ describe('시스템 모니터 표시 방식 (끔·고정·떠 있는 창)', () =
         useSettingsStore.setState({ systemMonitorExpanded: true, systemMonitorMode: 'docked', systemMonitorFloat: null });
     });
     afterEach(() => {
+        cleanup();
         delete (window.api as unknown as Record<string, unknown>).systemMetrics;
         useSettingsStore.setState({ systemMonitorMode: 'docked', systemMonitorFloat: null });
     });
@@ -330,11 +342,11 @@ describe('시스템 모니터 표시 방식 (끔·고정·떠 있는 창)', () =
     it('끄기 버튼은 끔으로 두고, 알림의 되돌리기로 원래 방식으로 돌아간다', async () => {
         render(<SystemMonitor servers={[{ id: 'a', name: 'A' }]} />);
         await waitFor(() => expect(document.querySelector('.monitor-ring')).not.toBeNull());
-        fireEvent.click(document.querySelector('.monitor-hide')!);
+        fireEvent.click(required(document.querySelector('.monitor-hide')));
         expect(useSettingsStore.getState().systemMonitorMode).toBe('off');
-        const options = vi.mocked(window.showToast!).mock.calls[0][3]!;
+        const options = required(toastCalls()[0][3]);
         expect(options.action?.label).toBeTruthy();
-        options.action!.onClick();
+        act(() => required(options.action).onClick());
         expect(useSettingsStore.getState().systemMonitorMode).toBe('docked');
     });
 
@@ -343,8 +355,8 @@ describe('시스템 모니터 표시 방식 (끔·고정·떠 있는 창)', () =
         render(<FloatingMonitor servers={[{ id: 'a', name: 'A' }]} />);
         await waitFor(() => expect(document.querySelector('.monitor-float .monitor-ring')).not.toBeNull());
         expect(document.querySelector('.monitor-float .monitor-grip')).not.toBeNull();
-        fireEvent.click(document.querySelector('.monitor-float .monitor-toggle')!);
-        const pill = document.querySelector('.monitor-float.monitor-summary')!;
+        await act(async () => fireEvent.click(required(document.querySelector('.monitor-float .monitor-toggle'))));
+        const pill = required(document.querySelector('.monitor-float.monitor-summary'));
         expect(pill.querySelector('.monitor-grip')).not.toBeNull();
         expect(pill.querySelector('.monitor-chips.grid')).not.toBeNull();
         expect(pill.querySelector('.monitor-hide')).not.toBeNull();
@@ -358,7 +370,7 @@ describe('시스템 모니터 표시 방식 (끔·고정·떠 있는 창)', () =
         const box = document.querySelector('.monitor-float') as HTMLElement;
         Object.defineProperties(layer, { clientWidth: { value: 1000 }, clientHeight: { value: 600 } });
         Object.defineProperties(box, { offsetWidth: { value: 200 }, offsetHeight: { value: 100 } });
-        const head = box.querySelector('.monitor-head')!;
+        const head = required(box.querySelector('.monitor-head'));
         // 기본 자리(오른쪽 위 = left 788, top 12)에서 왼쪽 가운데쯤으로 끌어 놓는다
         // 끌기 시작이 글자 선택을 시작하지 않아야 아래 콘솔 등이 함께 선택되지 않는다
         const notPrevented = fireEvent.pointerDown(head, { clientX: 800, clientY: 20, pointerId: 1, button: 0 });

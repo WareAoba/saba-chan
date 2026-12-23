@@ -7,6 +7,7 @@ import i18n from 'i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MaintenanceTab } from '../components/servers/MaintenanceTab';
 import type { Server } from '../stores/useServerStore';
+import { toastCalls } from './assertions';
 
 const server = { id: 'srv1', status: 'stopped' } as unknown as Server;
 
@@ -38,7 +39,7 @@ describe('지난 날짜의 한 번 작업', () => {
         fireEvent.click(screen.getByRole('button', { name: /Save/ }));
         const passed = i18n.t('gui:maintenance.schedule_date_passed', { n: 1 });
         expect(passed).not.toBe('maintenance.schedule_date_passed');
-        const shown = () => vi.mocked(window.showToast!).mock.calls.map(([message, type]) => [message, type]);
+        const shown = () => toastCalls().map(([message, type]) => [message, type]);
         await waitFor(() => expect(shown()).toContainEqual([passed, 'warning']));
         expect(shown()).toContainEqual([i18n.t('gui:maintenance.schedule_saved'), 'success']);
     });

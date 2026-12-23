@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { TFunction } from 'i18next';
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
+import { required } from './assertions';
 import { changedForCli } from '../utils/cliValues';
 import { SettingsField } from '../components/ServerSettingsParts';
 import { settleLaunchArgs } from '../stores/useServerSettingsStore';
@@ -320,7 +321,7 @@ describe('데몬과 같은 기준 (리뷰 후속)', () => {
             }),
         } as unknown as typeof window.api;
         const res = await settleLaunchArgs('s1', [], {});
-        expect(res!.settings).toEqual({ admins: ['a,b', 'c'], ram: '6' });
+        expect(required(res).settings).toEqual({ admins: ['a,b', 'c'], ram: '6' });
     });
 });
 

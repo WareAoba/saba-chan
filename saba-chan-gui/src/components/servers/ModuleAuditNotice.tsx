@@ -5,14 +5,13 @@ import { Icon } from '../Icon';
 import { Disclosure } from '../ui/Disclosure';
 
 // 모듈 코드는 바뀔 때만 다시 검사하면 된다: 이 창이 떠 있는 동안 모듈 이름별로 한 번
-// 설치·업데이트·삭제 뒤에는 비우고, 떠 있는 경고도 다시 묻게 세대를 올린다
-const cache = new Map<string, Promise<ApiBody | null>>();
-let generation = 0;
+// 설치·업데이트·삭제 뒤에는 새 캐시를 쓴다. 이전 요청의 실패가 새 결과를 지울 수 없다.
+type AuditCache = Map<string, Promise<ApiBody | null>>;
+let currentCache: AuditCache = new Map();
 const listeners = new Set<() => void>();
 
 export function clearModuleAuditCache() {
-    cache.clear();
-    generation += 1;
+    currentCache = new Map();
     for (const l of listeners) l();
 }
 
@@ -36,21 +35,19 @@ const SOURCES = {
     extension: { api: 'extensionAudit', title: 'module_audit.ext_title', summary: 'module_audit.ext_summary' },
 } as const;
 
-function loadAudit(kind: AuditKind, id: string) {
+function loadAudit(cache: AuditCache, kind: AuditKind, id: string) {
     const key = `${kind}:${id}`;
-    if (!cache.has(key)) {
-        cache.set(
-            key,
-            Promise.resolve(window.api[SOURCES[kind].api](id))
-                .catch(() => null)
-                .then((res) => {
-                    // 실패(데몬 꺼짐·4xx/5xx)는 기억하지 않는다: 다음에 이 서버를 열 때 다시 묻는다
-                    if (!Array.isArray(res?.undeclared)) cache.delete(key);
-                    return res;
-                }),
-        );
-    }
-    return cache.get(key) as Promise<ApiBody | null>;
+    const existing = cache.get(key);
+    if (existing) return existing;
+    const pending = Promise.resolve(window.api[SOURCES[kind].api](id))
+        .catch(() => null)
+        .then((res) => {
+            // 실패(데몬 꺼짐·4xx/5xx)는 기억하지 않는다: 다음에 이 서버를 열 때 다시 묻는다
+            if (!Array.isArray(res?.undeclared)) cache.delete(key);
+            return res;
+        });
+    cache.set(key, pending);
+    return pending;
 }
 
 /**
@@ -70,7 +67,7 @@ export function ExtensionAuditNotice({ extId, name }: { extId: string; name?: st
 function AuditNotice({ kind, id, name }: { kind: AuditKind; id: string; name: string }) {
     const { t } = useTranslation('gui');
     const source = SOURCES[kind];
-    const gen = useSyncExternalStore(subscribe, () => generation);
+    const cache = useSyncExternalStore(subscribe, () => currentCache);
     const [undeclared, setUndeclared] = useState<UndeclaredFinding[]>([]);
     const [failed, setFailed] = useState(false);
 
@@ -79,7 +76,7 @@ function AuditNotice({ kind, id, name }: { kind: AuditKind; id: string; name: st
         setFailed(false);
         if (!id) return;
         let alive = true;
-        loadAudit(kind, id).then((res) => {
+        loadAudit(cache, kind, id).then((res) => {
             if (!alive) return;
             if (Array.isArray(res?.undeclared)) setUndeclared(res.undeclared);
             else setFailed(true);
@@ -87,7 +84,7 @@ function AuditNotice({ kind, id, name }: { kind: AuditKind; id: string; name: st
         return () => {
             alive = false;
         };
-    }, [kind, id, source.api, gen]);
+    }, [kind, id, cache]);
 
     // 검사하지 못한 것을 깨끗한 것처럼 보이지 않게 한다
     if (failed) {

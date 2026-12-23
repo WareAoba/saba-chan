@@ -1,6 +1,6 @@
 import { act } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { setupSettingsStore } from './serverStore';
+import { lastModal, setupSettingsStore } from './serverStore';
 
 // 창을 연 뒤 다른 곳(CLI·디스코드·다른 창)이 같은 서버 설정을 바꿨으면 덮어쓰지 않는다.
 // 연 때의 revision을 함께 보내고, 데몬이 settings_changed로 거절하면 알리고 목록을 다시 읽는다
@@ -56,7 +56,7 @@ describe('서버 설정 저장은 연 때의 revision을 확인한다', () => {
         const result = await open(setModal, fetchServers);
         act(() => result.current.handleSettingChange('description', '새 설명'));
         await act(async () => result.current.handleSaveSettings());
-        const modal = setModal.mock.calls.at(-1)![0];
+        const modal = lastModal(setModal);
         expect(modal.type).toBe('failure');
         expect(modal.message).toMatch(/server_settings.settings_changed|changed elsewhere/);
         expect(fetchServers).toHaveBeenCalled();

@@ -9,6 +9,7 @@ import { createApi } from '../api/createApi';
 import { createEventHub } from '../api/events';
 import { SwitchToCliButton } from '../components/shell/SwitchToCli';
 import { useUIStore } from '../stores/useUIStore';
+import { required } from './assertions';
 
 const flush = () => act(async () => {});
 
@@ -16,7 +17,7 @@ describe('전환 브리지', () => {
     const setup = (data: unknown) => {
         const invoke = vi.fn().mockResolvedValue({ status: 200, data });
         const { api } = createApi({ invoke, hub: { dispatch: vi.fn() } as never });
-        return { api, sent: () => invoke.mock.calls.at(-1)![1] };
+        return { api, sent: () => required(invoke.mock.lastCall)[1] };
     };
 
     it('clientsLaunchable은 GET, clientLaunch는 종류와 서버를 POST한다', async () => {

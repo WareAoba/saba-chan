@@ -7,6 +7,7 @@ import ExtensionSlot, { SlotView, useSlotPages } from '../components/ExtensionSl
 import { ExtensionProvider, useExtensions } from '../contexts/ExtensionContext';
 import { type ExtensionHost, HostWindowContext, isAppRoute } from '../extensions/host';
 import { declaredSlots, loadsOn, SLOT_TABLE, slotProblems } from '../extensions/slotTable';
+import { required } from './assertions';
 
 const gui = (slots: Record<string, unknown>, bundle: string | null = 'x.js') => ({ bundle, styles: null, builtin: null, slots });
 const ext = (id: string, slots: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
@@ -122,9 +123,9 @@ describe('host 통로', () => {
     });
 
     it('slot 컴포넌트는 자기 익스텐션 id가 붙은 host와 창의 동작을 받는다', async () => {
-        let got: ExtensionHost | null = null;
+        const captured: { host?: ExtensionHost } = {};
         const Comp = ({ host }: { host: ExtensionHost }) => {
-            got = host;
+            captured.host = host;
             return <span>in slot</span>;
         };
         const run = vi.fn().mockResolvedValue(true);
@@ -135,9 +136,10 @@ describe('host 통로', () => {
             </HostWindowContext.Provider>,
         );
         expect(await screen.findByText('in slot')).toBeTruthy();
-        expect(got!.extension).toBe('demo');
-        expect(got!.version).toBe(1);
-        await got!.run('srv-1', 'stop');
+        const got = required(captured.host);
+        expect(got.extension).toBe('demo');
+        expect(got.version).toBe(1);
+        await got.run('srv-1', 'stop');
         expect(run).toHaveBeenCalledWith('srv-1', 'stop');
     });
 
@@ -148,14 +150,14 @@ describe('host 통로', () => {
             emit = cb;
             return off;
         }) as never;
-        let got: ExtensionHost | null = null;
+        const captured: { host?: ExtensionHost } = {};
         const Comp = ({ host }: { host: ExtensionHost }) => {
-            got = host;
+            captured.host = host;
             return null;
         };
         render(<SlotView entry={{ ext: 'demo', Component: Comp, meta: {} }} />);
         const seen: string[] = [];
-        const stop = got!.on('instance.started', (data) => seen.push(String(data.instance)));
+        const stop = required(captured.host).on('instance.started', (data) => seen.push(String(data.instance)));
         emit({ type: 'instance.stopped', data: { instance: 'A' } });
         emit({ type: 'instance.started', data: { instance: 'B' } });
         stop();

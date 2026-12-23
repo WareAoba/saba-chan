@@ -54,6 +54,46 @@ describe('콘솔: 화면에 보이는 콘솔은 스트림으로 받는다', () =
 
         act(() => unwatch());
         expect(close).toHaveBeenCalledTimes(1);
+        act(() => update({ epoch: 1, lines: [{ id: 2, content: 'late' }] }));
+        expect(contents()).toEqual(['again']);
+        result.current.closeConsole('a');
+    });
+
+    it.each(['스트림 종료', '조회 오류', '조회 예외'])('%s 뒤 놓친 디스크 기록만 한 번 잇는다', async (failure) => {
+        useServerStore.setState({ servers: [{ id: 'a', name: 'A', pid: 0 }] as Server[] });
+        const history = ['old'];
+        const tail = vi.fn(() => history.map((content, id) => ({ id, content })));
+        let end: (() => void) | undefined;
+        const stream: typeof window.api.managedConsoleStream = async (_id, _opts, update, onEnd) => {
+            if (failure !== '스트림 종료') return null;
+            if (end) {
+                const timer = setTimeout(onEnd, 10);
+                return () => clearTimeout(timer);
+            }
+            end = onEnd;
+            update({ source: 'disk', lines: tail() });
+            return () => {};
+        };
+        const { result } = setup(stream);
+        const read = vi.fn<typeof window.api.managedConsole>(async (_id, _since, _count, opts) => ({
+            source: 'disk',
+            lines: opts?.diskSeen ? [] : tail(),
+        }));
+        window.api.managedConsole = read;
+        act(() => {
+            result.current.openConsole('a', 'A');
+            result.current.watchConsole('a');
+        });
+        await act(async () => vi.advanceTimersByTimeAsync(10));
+        expect(contents()).toEqual(['old']);
+        if (failure === '스트림 종료') act(() => end?.());
+        else if (failure === '조회 오류') read.mockResolvedValueOnce({ error: 'remote_host_gone' });
+        else read.mockRejectedValueOnce(new Error('lost connection'));
+        history.push('new');
+        // 스트림을 다시 열 수 없어도 정상 조회가 이어지면 디스크를 매번 읽지 않는다.
+        await act(async () => vi.advanceTimersByTimeAsync(40_000));
+        expect(contents()).toEqual(['old', 'new']);
+        expect(tail).toHaveBeenCalledTimes(2);
         result.current.closeConsole('a');
     });
 

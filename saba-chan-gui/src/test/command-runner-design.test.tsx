@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import CommandModalImpl from '../components/Modals/CommandModal';
 import { useUIStore } from '../stores/useUIStore';
@@ -22,6 +22,7 @@ const modules = [
 ];
 
 afterEach(() => {
+    cleanup();
     useUIStore.setState({ commandHistoryMap: {} });
     delete (window.api as Partial<typeof window.api>).executeCommand;
 });
@@ -42,8 +43,8 @@ describe('명령 탭 디자인', () => {
         render(<CommandModal server={server} modules={modules} />);
         const input = screen.getByRole('textbox');
         fireEvent.change(input, { target: { value: 'say hi' } });
-        await act(async () => fireEvent.keyDown(input, { key: 'Enter' }));
-        const row = screen.getByRole('button', { name: /say hi/ });
+        fireEvent.keyDown(input, { key: 'Enter' });
+        const row = await screen.findByRole('button', { name: /say hi/ });
         expect(row.getAttribute('aria-expanded')).toBe('false');
         fireEvent.click(row);
         expect(row.getAttribute('aria-expanded')).toBe('true');

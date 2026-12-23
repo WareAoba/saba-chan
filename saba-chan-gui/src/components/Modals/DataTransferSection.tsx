@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import type { ApiBody } from '../../types/daemon';
@@ -26,6 +26,8 @@ const names = (list?: ApiBody[]) => (list || []).map((i) => i.name || i.id).join
  */
 export function DataTransferSection({ defaultOpen = true }: { defaultOpen?: boolean }) {
     const { t } = useTranslation('gui');
+    const secretsId = useId();
+    const overwriteId = useId();
     const [secrets, setSecrets] = useState(false);
     const [overwrite, setOverwrite] = useState(false);
     const [busy, setBusy] = useState<'export' | 'preview' | 'import' | null>(null); // 'export' | 'preview' | 'import'
@@ -79,7 +81,8 @@ export function DataTransferSection({ defaultOpen = true }: { defaultOpen?: bool
     };
 
     const doImport = async () => {
-        const res = await run('import', () => window.api.dataImport({ path: preview!.path, dryRun: false, overwrite }));
+        if (!preview) return;
+        const res = await run('import', () => window.api.dataImport({ path: preview.path, dryRun: false, overwrite }));
         if (res) {
             setPreview(null);
             setImported(res);
@@ -102,11 +105,17 @@ export function DataTransferSection({ defaultOpen = true }: { defaultOpen?: bool
                 <p className="setting-description">{t('data_transfer.description')}</p>
 
                 <div className="setting-item">
-                    <label className="setting-label">
+                    <label className="setting-label" htmlFor={secretsId}>
                         <span className="setting-title">{t('data_transfer.secrets_label')}</span>
-                        <span className="setting-description">{t('data_transfer.secrets_description')}</span>
+                        <span className="setting-description" id={`${secretsId}-description`}>{t('data_transfer.secrets_description')}</span>
                     </label>
-                    <SabaToggle checked={secrets} onChange={setSecrets} aria-label={t('data_transfer.secrets_label')} />
+                    <SabaToggle
+                        id={secretsId}
+                        checked={secrets}
+                        onChange={setSecrets}
+                        aria-label={t('data_transfer.secrets_label')}
+                        aria-describedby={`${secretsId}-description`}
+                    />
                 </div>
 
                 {/* 미리보기 중에는 그 아래 가져오기·취소만 (같은 이름의 단추가 둘 보이지 않게) */}
@@ -191,13 +200,15 @@ export function DataTransferSection({ defaultOpen = true }: { defaultOpen?: bool
                         {preview && (
                             <>
                                 <div className="setting-item">
-                                    <label className="setting-label">
+                                    <label className="setting-label" htmlFor={overwriteId}>
                                         <span className="setting-title">{t('data_transfer.overwrite_label')}</span>
-                                        <span className="setting-description">
+                                        <span className="setting-description" id={`${overwriteId}-description`}>
                                             {t('data_transfer.overwrite_description')}
                                         </span>
                                     </label>
                                     <SabaToggle
+                                        id={overwriteId}
+                                        aria-describedby={`${overwriteId}-description`}
                                         checked={overwrite}
                                         onChange={changeOverwrite}
                                         disabled={busy !== null}

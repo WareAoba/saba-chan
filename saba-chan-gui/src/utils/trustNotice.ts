@@ -36,11 +36,11 @@ export function blockedText(result: ApiBody | null | undefined, t: TFunction) {
         return t('trust.start_blocked.extension_not_verified', { extensions: ids.join(', ') || '?' });
     }
     const code = result?.action_required;
-    if (!START_BLOCKED.includes(code)) return null;
+    if (!result || !START_BLOCKED.includes(code)) return null;
     return (
         t(`trust.start_blocked.${code}`, {
-            file: result!.file || '?',
-            component: result!.component || '?',
+            file: result.file || '?',
+            component: result.component || '?',
             defaultValue: '',
         }) || null
     );

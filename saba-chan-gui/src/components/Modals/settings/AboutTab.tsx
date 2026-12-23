@@ -57,7 +57,7 @@ export function FitHeight({ children }: { children: ReactNode }) {
         const box = el?.closest<HTMLElement>('.settings-modal-content');
         if (!el || !box) return;
         // zoom은 폭까지 다시 계산해 그림이 커지므로, 배치는 그대로 두고 그리기만 줄인다(transform)
-        const fit = () => {
+        const fitHeight = () => {
             const padBottom = Number.parseFloat(getComputedStyle(box).paddingBottom) || 0;
             const room =
                 box.getBoundingClientRect().bottom - padBottom - (el.getBoundingClientRect().top - shiftedY(el, box));
@@ -65,16 +65,16 @@ export function FitHeight({ children }: { children: ReactNode }) {
             const scale = need > room && room > 0 ? Math.max(0.4, room / need) : 1;
             el.style.transform = scale < 1 ? `scale(${scale})` : '';
         };
-        fit();
+        fitHeight();
         // 테스트 환경(jsdom)에는 ResizeObserver가 없다
-        const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
+        const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fitHeight);
         observer?.observe(box);
-        el.addEventListener('load', fit, true);
-        document.fonts?.addEventListener?.('loadingdone', fit);
+        el.addEventListener('load', fitHeight, true);
+        document.fonts?.addEventListener?.('loadingdone', fitHeight);
         return () => {
             observer?.disconnect();
-            el.removeEventListener('load', fit, true);
-            document.fonts?.removeEventListener?.('loadingdone', fit);
+            el.removeEventListener('load', fitHeight, true);
+            document.fonts?.removeEventListener?.('loadingdone', fitHeight);
         };
     }, []);
     return (

@@ -240,6 +240,7 @@ function PickerPanel({ value, onChange }: { value: string; onChange: (hex: strin
  * variant: 'swatch' (강조색 무지개 견본) | 'field' (견본 + hex 글자)
  */
 interface OklchPickerProps {
+    id?: string;
     value: string;
     onChange: (hex: string) => void;
     variant?: 'swatch' | 'field';
@@ -247,7 +248,7 @@ interface OklchPickerProps {
     className?: string;
 }
 
-export function OklchPicker({ value, onChange, variant = 'field', label, className }: OklchPickerProps) {
+export function OklchPicker({ id, value, onChange, variant = 'field', label, className }: OklchPickerProps) {
     const [open, setOpen] = useState(false);
     return (
         <Popover
@@ -255,6 +256,7 @@ export function OklchPicker({ value, onChange, variant = 'field', label, classNa
             onOpenChange={setOpen}
             trigger={
                 <button
+                    id={id}
                     type="button"
                     className={clsx('oklch-trigger', `oklch-trigger-${variant}`, className, { open })}
                     aria-label={label}

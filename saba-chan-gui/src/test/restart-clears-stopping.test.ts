@@ -1,6 +1,6 @@
 import { act } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { setupServerStore } from './serverStore';
+import { lastModal, setupServerStore } from './serverStore';
 
 describe('재시작이 끝난 뒤 상태', () => {
     beforeEach(() => {
@@ -20,7 +20,7 @@ describe('재시작이 끝난 뒤 상태', () => {
         const { result, setModal } = setupServerStore({ servers: list });
         await act(async () => result.current.fetchServers());
         await act(async () => result.current.restartServer('a'));
-        await act(async () => setModal.mock.calls.at(-1)![0].onConfirm());
+        await act(async () => lastModal(setModal).onConfirm());
         await act(async () => result.current.fetchServers());
         expect(result.current.servers[0].status).toBe('running');
     });

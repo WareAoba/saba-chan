@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createApi } from '../api/createApi';
+import { required } from './assertions';
 
 // 화면(진단 패널·서버 점검·익스텐션 설정)이 찾는 브리지가 없으면 그 화면이 숨겨진다
 const setup = (res: { status: number; data: Record<string, unknown> } = { status: 200, data: { success: true } }) => {
     const invoke = vi.fn().mockResolvedValue(res);
     const { api } = createApi({ invoke, hub: { dispatch: vi.fn() } as never });
-    const sent = () => invoke.mock.calls.at(-1)![1];
+    const sent = () => required(invoke.mock.lastCall)[1];
     return { api, sent };
 };
 

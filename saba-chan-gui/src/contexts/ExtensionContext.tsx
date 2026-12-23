@@ -240,7 +240,7 @@ export function ExtensionProvider({ children, surface = 'main' }: { children: Re
     /** 이 창에서 번역을 쓰는 익스텐션 (언어를 바꾸면 그 언어로 다시 받는다) */
     const i18nExtsRef = useRef(new Map<string, ExtensionListItem>());
     /** 아직 읽지 않은 언어만 받는다. 새로 받은 것이 있으면 true */
-    const loadI18nOnce = async (ext: ExtensionListItem, lang = i18n.language || 'en') => {
+    const loadI18nOnce = useCallback(async (ext: ExtensionListItem, lang = i18n.language || 'en') => {
         i18nExtsRef.current.set(ext.id, ext);
         let loaded = false;
         for (const l of new Set([lang, 'en'])) {
@@ -251,15 +251,13 @@ export function ExtensionProvider({ children, surface = 'main' }: { children: Re
             loaded = true;
         }
         return loaded;
-    };
-    const loadI18nOnceRef = useRef(loadI18nOnce);
-    loadI18nOnceRef.current = loadI18nOnce;
+    }, []);
     useEffect(() => {
         let announcing = false;
         const onLanguage = async (lng: string) => {
             if (announcing) return;
             const exts = [...i18nExtsRef.current.values()].filter((ext) => enabledIdsRef.current.has(ext.id));
-            const loaded = await Promise.all(exts.map((ext) => loadI18nOnceRef.current(ext, lng)));
+            const loaded = await Promise.all(exts.map((ext) => loadI18nOnce(ext, lng)));
             if (!loaded.includes(true) || i18n.language !== lng) return;
             // 화면은 언어가 바뀔 때만 다시 그려진다(번역이 늦게 들어온 것은 모른다): 받은 뒤 한 번 더 알린다
             announcing = true;
@@ -268,10 +266,10 @@ export function ExtensionProvider({ children, surface = 'main' }: { children: Re
         };
         i18n.on('languageChanged', onLanguage);
         return () => i18n.off('languageChanged', onLanguage);
-    }, []);
+    }, [loadI18nOnce]);
     /** 지금 켜진 확장 id (늦게 끝난 번들 읽기가 그 사이 꺼졌는지 본다) */
     const enabledIdsRef = useRef(new Set<string>());
-    const unloadBundle = (id: string) => {
+    const unloadBundle = useCallback((id: string) => {
         document.querySelectorAll(`style[data-extension="${id}"]`).forEach((el) => {
             el.remove();
         });
@@ -280,7 +278,7 @@ export function ExtensionProvider({ children, surface = 'main' }: { children: Re
         loadedRef.current.delete(id);
         delete loadedVersionsRef.current[id];
         forgetAssets(id);
-    };
+    }, []);
     /** GUI 번들을 허락받아야 하는 활성 익스텐션 (확인 안 됨, 이 PC에서 허락 안 함) */
     const [guiPending, setGuiPending] = useState<ExtensionListItem[]>([]);
     /** 원격 데몬을 고른 동안, 이 PC 데몬에서 허락을 기다리는 다른 창(바탕화면·트레이) 번들. 그 창들은 이 PC 데몬을 본다 */
@@ -481,7 +479,7 @@ export function ExtensionProvider({ children, surface = 'main' }: { children: Re
         return () => {
             cancelled = true;
         };
-    }, [extensions, surface]);
+    }, [extensions, surface, loadI18nOnce, unloadBundle]);
 
     // 익스텐션 활성/비활성 토글
     const toggleExtension = useCallback(

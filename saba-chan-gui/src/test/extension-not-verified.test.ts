@@ -1,6 +1,7 @@
 import { act } from '@testing-library/react';
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
-import { setupServerStore, setupSettingsStore } from './serverStore';
+import { toastCalls } from './assertions';
+import { lastModal, setupServerStore, setupSettingsStore } from './serverStore';
 import type { Server } from '../stores/useServerStore';
 import type { ModuleInfo } from '../types/daemon';
 
@@ -17,7 +18,7 @@ const setup = () => setupServerStore({ servers: [{ id: 'a', name: 'A', module: '
 const shown = (setModal: Mock) =>
     [
         ...setModal.mock.calls.map(([m]) => m?.message || ''),
-        ...vi.mocked(window.showToast!).mock.calls.map(([msg]) => msg),
+        ...toastCalls().map(([msg]) => msg),
     ].join('\n');
 
 describe('익스텐션 파일이 바뀌어 확인되지 않았을 때', () => {
@@ -51,7 +52,7 @@ describe('익스텐션 파일이 바뀌어 확인되지 않았을 때', () => {
         window.api.instanceStop = vi.fn().mockResolvedValue(notVerified);
         const { result, setModal } = setup();
         await act(async () => result.current.stopServer('a'));
-        await act(async () => setModal.mock.calls.at(-1)![0].onConfirm());
+        await act(async () => lastModal(setModal).onConfirm());
         expect(shown(setModal)).toMatch(/ue4-ini, steamcmd/);
     });
 
@@ -121,7 +122,7 @@ describe('서버 설정 창에서 익스텐션이 확인되지 않았을 때', (
         const { result, setModal } = await open();
         act(() => result.current.handleSettingChange('server_version', '1.0'));
         await act(async () => result.current.handleInstallVersion());
-        await act(async () => setModal.mock.calls.at(-1)![0].buttons[0].action());
+        await act(async () => lastModal(setModal).buttons[0].action());
         const text = shown(setModal);
         expect(text).toMatch(/ue4-ini, steamcmd/);
         expect(text).not.toMatch(/Required extension/);

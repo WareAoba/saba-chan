@@ -2,7 +2,7 @@
  * #4: 직접 치는 게임(콘솔로 가는 명령)은 입력 줄을 색으로 나누고 무엇이 맞고 틀렸는지 아래에 알린다.
  * API로 요청하는 명령(rest·module)은 누르면 칸이 있는 입력 창이 뜬다. 칸 정보가 없는 모듈은 평범한 입력 줄이다.
  */
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { ComponentType } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import CommandModalImpl from '../components/Modals/CommandModal';
@@ -47,6 +47,7 @@ const open = (module: string) =>
     render(<CommandModal server={{ id: 's1', name: 'S', module, status: 'running' }} modules={modules} />);
 
 afterEach(() => {
+    cleanup();
     useUIStore.setState({ commandHistoryMap: {} });
     delete (window.api as Partial<typeof window.api>).executeCommand;
 });
@@ -79,9 +80,10 @@ describe('명령 입력 안내', () => {
         open('mc');
         const line = screen.getByRole('textbox');
         fireEvent.change(line, { target: { value: 'say こんにちは' } });
-        await act(async () => fireEvent.keyDown(line, { key: 'Enter', keyCode: 229 }));
+        fireEvent.keyDown(line, { key: 'Enter', keyCode: 229 });
         expect(window.api.executeCommand).not.toHaveBeenCalled();
-        await act(async () => fireEvent.keyDown(line, { key: 'Enter', keyCode: 13 }));
+        fireEvent.keyDown(line, { key: 'Enter', keyCode: 13 });
+        await screen.findByRole('button', { name: /say こんにちは/ });
         expect(window.api.executeCommand).toHaveBeenCalledTimes(1);
     });
 
@@ -91,7 +93,8 @@ describe('명령 입력 안내', () => {
         const line = screen.getByRole('textbox');
         fireEvent.change(line, { target: { value: 'tp Steve Alex' } });
         expect(screen.getByRole('status').textContent).toMatch(/Sent to the server exactly as typed/);
-        await act(async () => fireEvent.keyDown(line, { key: 'Enter' }));
+        fireEvent.keyDown(line, { key: 'Enter' });
+        await screen.findByRole('button', { name: /tp Steve Alex/ });
         expect(window.api.executeCommand).toHaveBeenCalledWith('s1', { command: 'tp Steve Alex' });
     });
 
@@ -102,7 +105,8 @@ describe('명령 입력 안내', () => {
         const send = screen.getByRole('button', { name: 'Execute' });
         expect((send as HTMLButtonElement).disabled).toBe(true);
         fireEvent.change(screen.getByLabelText(/Message/), { target: { value: 'hello all' } });
-        await act(async () => fireEvent.click(send));
+        fireEvent.click(send);
+        await screen.findByRole('button', { name: /announce hello all/ });
         expect(window.api.executeCommand).toHaveBeenCalledWith('s1', {
             command: 'announce',
             args: { message: 'hello all' },

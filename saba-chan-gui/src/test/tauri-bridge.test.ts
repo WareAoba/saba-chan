@@ -5,6 +5,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { installTauriBridge } from '../api/install';
 import { setRemotePathPicker } from '../api/remotePathPicker';
+import { required } from './assertions';
 
 // biome-ignore lint/suspicious/noExplicitAny: 가짜 __TAURI__ 응답·요청 인자는 명령마다 모양이 달라 느슨하게 둔다
 type Loose = any;
@@ -21,11 +22,15 @@ function fakeTauri(handlers: Record<string, Loose> = {}) {
         return typeof h === 'function' ? h(args) : h;
     });
     const listen = vi.fn(async (name: string, cb: Loose, options?: Loose) => {
-        if (!listeners.has(name)) listeners.set(name, new Set());
+        let subs = listeners.get(name);
+        if (!subs) {
+            subs = new Set();
+            listeners.set(name, subs);
+        }
         const t = options?.target;
         const entry = { cb, label: typeof t === 'string' ? t : (t?.label ?? null) };
-        listeners.get(name)!.add(entry);
-        return () => listeners.get(name)!.delete(entry);
+        subs.add(entry);
+        return () => subs.delete(entry);
     });
     const emitTo = (label: string | null, name: string, payload: Loose) => {
         for (const { cb, label: l } of [...(listeners.get(name) || [])]) {
@@ -84,7 +89,7 @@ describe('Tauri 브리지 설치', () => {
         const got: unknown[] = [];
         const close = await target.api.daemonConsoleStream({}, (b: unknown) => got.push(b), () => {});
         expect(typeof close).toBe('function');
-        const { id } = tauri.invoke.mock.calls.find((c: Loose[]) => c[0] === 'daemon_stream_open')![1];
+        const { id } = required(tauri.invoke.mock.calls.find((c: Loose[]) => c[0] === 'daemon_stream_open'))[1];
         tauri.emit('daemon:stream', { id, event: 'message', data: { lines: [] } });
         expect(got).toEqual([{ lines: [] }]);
     });
@@ -159,7 +164,7 @@ describe('데몬 응답 가공', () => {
         const second = api.settingsSave({ theme: 'new' });
         await flush();
         expect(puts).toEqual(['old']);
-        releaseFirst!();
+        required(releaseFirst)();
         await Promise.all([first, second]);
         expect(puts).toEqual(['old', 'new']);
     });
@@ -397,7 +402,7 @@ describe('원격 데몬 (G1)', () => {
         expect(asked[2].extensions).toEqual(['zip']);
         expect(asked[2].defaultName).toMatch(/^saba-chan-export-.*\.zip$/);
         const exported = tauri.invoke.mock.calls.find(([cmd, a]) => cmd === 'daemon_request' && a.path === '/api/migration/export');
-        expect(exported![1].body.path).toBe('/srv/out.zip');
+        expect(required(exported)[1].body.path).toBe('/srv/out.zip');
 
         // 고르기 창이 없으면(띄우기 전) 이 PC 경로를 보내지 않고 그만둔다
         setRemotePathPicker(null);

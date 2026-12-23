@@ -8,6 +8,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
+import { required } from './assertions';
 
 // 처음 사용자 가이드처럼 메인 화면이 처음 그려질 때 소리를 오프닝에 맡기는 화면을 흉내 낸다 (window.__claimGuide가 있을 때만)
 vi.mock('../components/servers/ServersPage', async (importOriginal) => {
@@ -48,6 +49,7 @@ function createApiMock(overrides: Record<string, unknown> = {}): typeof window.a
         discordBotStart: vi.fn().mockResolvedValue({ success: true }),
         discordBotStop: vi.fn().mockResolvedValue({ success: true }),
         daemonStatus: vi.fn().mockResolvedValue({ running: true }),
+        extensionList: vi.fn().mockResolvedValue({ extensions: [] }),
         moduleList: vi.fn().mockResolvedValue({
             modules: [
                 {
@@ -92,14 +94,14 @@ function createApiMock(overrides: Record<string, unknown> = {}): typeof window.a
         serverList: vi.fn().mockResolvedValue({
             servers: [
                 {
-                    instance_id: 'srv-1',
+                    id: 'srv-1',
                     name: 'PW-Main',
                     module: 'palworld',
                     status: 'running',
                     start_time: Math.floor(Date.now() / 1000) - 3600,
                 },
                 {
-                    instance_id: 'srv-2',
+                    id: 'srv-2',
                     name: 'MC-Creative',
                     module: 'minecraft',
                     status: 'stopped',
@@ -221,7 +223,7 @@ describe('앱 부팅 파이프라인', () => {
             render(<App />);
         });
         await waitFor(() => expect(window.api.daemonStatus).toHaveBeenCalled(), { timeout: 6000 });
-        await new Promise((r) => setTimeout(r, 800));
+        await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 800)));
         expect(window.api.updaterLaunchApply).not.toHaveBeenCalled();
     }, 15000);
 
@@ -314,7 +316,7 @@ describe('로딩 스크린 상태 머신', () => {
 
         // ready 단계 전송
         await act(async () => {
-            statusCallback!({ step: 'ready', message: '준비' });
+            required(statusCallback)({ step: 'ready', message: '준비' });
         });
 
         // 아직 Checking servers (3.5s 대기 전)
@@ -347,7 +349,7 @@ describe('로딩 스크린 상태 머신', () => {
             render(<App />);
         });
         await act(async () => {
-            statusCallback!({ step: 'daemon_failed', message: '데몬 시작 실패' });
+            required(statusCallback)({ step: 'daemon_failed', message: '데몬 시작 실패' });
         });
 
         expect(screen.getByText(/데몬 시작 실패/)).toBeInTheDocument();
@@ -370,7 +372,7 @@ describe('로딩 스크린 상태 머신', () => {
         });
         const { container } = await act(async () => render(<App />));
         await act(async () => {
-            statusCallback!({ step: 'daemon_failed', message: '데몬 시작 실패' });
+            required(statusCallback)({ step: 'daemon_failed', message: '데몬 시작 실패' });
         });
         await act(async () => {
             fireEvent.click(screen.getByRole('button', { name: /Open anyway/i }));
@@ -401,7 +403,7 @@ describe('로딩 스크린 상태 머신', () => {
             render(<App />);
         });
         await act(async () => {
-            statusCallback!({ step: 'daemon_failed', message: '데몬 시작 실패' });
+            required(statusCallback)({ step: 'daemon_failed', message: '데몬 시작 실패' });
         });
 
         await act(async () => {
@@ -416,7 +418,7 @@ describe('로딩 스크린 상태 머신', () => {
         await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
         expect(screen.queryByText('Saba-chan', { selector: '.sr-only' })).not.toBeInTheDocument();
         await act(async () => {
-            statusCallback!({ step: 'ready', message: 'Ready!' });
+            required(statusCallback)({ step: 'ready', message: 'Ready!' });
         });
         // 이후는 보통 기동과 같은 흐름 (위 테스트가 메인 UI까지 확인한다)
         expect(screen.getByText(/Checking servers/i)).toBeInTheDocument();
@@ -437,14 +439,14 @@ describe('로딩 스크린 상태 머신', () => {
                 render(<App />);
             });
             await act(async () => {
-                statusCallback!({ step: 'daemon', message: '데몬을 시작합니다...' });
+                required(statusCallback)({ step: 'daemon', message: '데몬을 시작합니다...' });
             });
             // 단계가 바뀌면 다시 센다
             await act(async () => {
                 vi.advanceTimersByTime(50_000);
             });
             await act(async () => {
-                statusCallback!({ step: 'daemon', message: '데몬을 시작했어요' });
+                required(statusCallback)({ step: 'daemon', message: '데몬을 시작했어요' });
             });
             await act(async () => {
                 vi.advanceTimersByTime(50_000);
@@ -475,7 +477,7 @@ describe('로딩 스크린 상태 머신', () => {
         });
         expect(closeRequestCb).not.toBeNull();
         act(() => {
-            closeRequestCb!();
+            required(closeRequestCb)();
         });
 
         await waitFor(() => {
@@ -565,10 +567,14 @@ describe('로딩 스크린 상태 머신', () => {
         const soundHold = vi.fn();
         const { container } = await coldBoot({ soundHold });
         expect(soundHold.mock.calls).toEqual([[true]]);
-        await waitFor(() => expect(container.querySelector('.loading-screen')).not.toBeInTheDocument(), {
-            timeout: 15000,
-        });
-        expect(soundHold.mock.calls).toEqual([[true], [false]]);
+        // 로딩 화면을 걷은 뒤 실행되는 효과가 셸의 알림 보류를 해제할 때까지 기다린다.
+        await waitFor(
+            () => {
+                expect(container.querySelector('.loading-screen')).not.toBeInTheDocument();
+                expect(soundHold.mock.calls).toEqual([[true], [false]]);
+            },
+            { timeout: 15000 },
+        );
     }, 20000);
 
     // 오프닝은 데몬까지 모두 준비한 기동에서만
@@ -644,7 +650,7 @@ describe('로딩 스크린 상태 머신', () => {
         try {
             // 데몬 상태 답이 늦어도(처음 그릴 때) 로딩 화면을 거치지 않는다
             window.api = createApiMock({ daemonStatus: vi.fn(() => new Promise(() => {})) });
-            const { container } = render(<App />);
+            const { container } = await act(async () => render(<App />));
             expect(container.querySelector('.loading-screen')).not.toBeInTheDocument();
             expect(container.querySelector('.console-popout-app')).toBeInTheDocument();
         } finally {
@@ -781,7 +787,7 @@ describe('설정 자동저장 크로스 플로우', () => {
 
         // 초기 로드 직후에는 설정이 변경되지 않았으므로 save 호출 없음 (또는 최소한)
         // prevSettingsRef에 의해 첫 값은 skip하므로 save 0회
-        await new Promise((r) => setTimeout(r, 1000));
+        await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 1000)));
         // Note: 로드 직후 즉시 save가 불리면 bug
         const callCount = settingsSave.mock.calls.length;
         expect(callCount).toBeLessThanOrEqual(1);
@@ -855,7 +861,7 @@ describe('uptime 포맷팅 통합', () => {
             serverList: vi.fn().mockResolvedValue({
                 servers: [
                     {
-                        instance_id: 'srv-1',
+                        id: 'srv-1',
                         name: 'Uptime-Test',
                         module: 'palworld',
                         status: 'running',
@@ -987,7 +993,7 @@ describe('업데이트 알림 이벤트', () => {
 
         // 업데이트 완료 이벤트 발생
         await act(async () => {
-            updateHandler!({ message: 'palworld 모듈 업데이트 완료!' });
+            required(updateHandler)({ message: 'palworld 모듈 업데이트 완료!' });
         });
 
         // 1.5초 지연 후 토스트
@@ -1096,7 +1102,7 @@ describe('게임 서버 업데이트 배지', () => {
 
         await act(async () => {
             const updateBtn = document.querySelector<HTMLElement>('.update-notice .btn-primary');
-            updateBtn!.click();
+            required(updateBtn).click();
         });
 
         expect(applyUpdateMock).toHaveBeenCalledWith('steam-apply');
@@ -1133,7 +1139,7 @@ describe('게임 서버 업데이트 배지', () => {
         );
 
         // 약간의 대기 후 배지가 없음을 확인
-        await new Promise((r) => setTimeout(r, 2000));
+        await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 2000)));
         const badge = document.querySelector('.server-row-flag');
         expect(badge).toBeNull();
     }, 20000);
@@ -1163,7 +1169,7 @@ describe('종료 다이얼로그', () => {
             });
             await waitFor(() => expect(useSettingsStore.getState().closeAction).toBe(closeAction), { timeout: 5000 });
             act(() => {
-                closeRequestCb!();
+                required(closeRequestCb)();
             });
             expect(window.api.closeResponse).toHaveBeenCalledWith(answer);
             expect(screen.queryByText(/exit interface|인터페이스만 종료/i)).toBeNull();
@@ -1190,7 +1196,7 @@ describe('종료 다이얼로그', () => {
         // close 요청 트리거
         expect(closeRequestCb).not.toBeNull();
         act(() => {
-            closeRequestCb!();
+            required(closeRequestCb)();
         });
 
         // 다이얼로그에 두 선택지가 버튼으로 표시되어야 함
@@ -1222,7 +1228,7 @@ describe('종료 다이얼로그', () => {
         await waitFor(() => expect(window.api.settingsLoad).toHaveBeenCalled(), { timeout: 5000 });
 
         act(() => {
-            closeRequestCb!();
+            required(closeRequestCb)();
         });
 
         let exitInterfaceBtn: HTMLElement | undefined;
@@ -1237,7 +1243,7 @@ describe('종료 다이얼로그', () => {
 
         // "인터페이스만 종료" 클릭
         act(() => {
-            exitInterfaceBtn!.click();
+            required(exitInterfaceBtn).click();
         });
 
         expect(window.api.closeResponse).toHaveBeenCalledWith('exit-interface');
@@ -1253,7 +1259,7 @@ describe('종료 다이얼로그', () => {
             // 모든 서버 stopped
             serverList: vi.fn().mockResolvedValue({
                 servers: [
-                    { instance_id: 'srv-1', name: 'Test', module: 'palworld', status: 'stopped', start_time: null },
+                    { id: 'srv-1', name: 'Test', module: 'palworld', status: 'stopped', start_time: null },
                 ],
             }),
         });
@@ -1265,7 +1271,7 @@ describe('종료 다이얼로그', () => {
         await waitFor(() => expect(window.api.settingsLoad).toHaveBeenCalled(), { timeout: 5000 });
 
         act(() => {
-            closeRequestCb!();
+            required(closeRequestCb)();
         });
 
         let quitAllBtn: HTMLElement | undefined;
@@ -1279,7 +1285,7 @@ describe('종료 다이얼로그', () => {
         );
 
         act(() => {
-            quitAllBtn!.click();
+            required(quitAllBtn).click();
         });
 
         expect(window.api.closeResponse).toHaveBeenCalledWith('quit');

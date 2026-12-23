@@ -1,5 +1,6 @@
 import { act, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { required, toastCalls } from './assertions';
 import { setupSettingsStore } from './serverStore';
 
 function deferred() {
@@ -105,7 +106,7 @@ describe('서버 설정 창: 실제 설정', () => {
             firstLive.resolve({ success: true, settings: { title: '첫 번째' } });
             await firstOpen;
         });
-        expect(result.current.settingsServer!.id).toBe('b');
+        expect(required(result.current.settingsServer).id).toBe('b');
         expect(result.current.settingsValues).toMatchObject({ title: '두 번째', port: '4000' });
     });
 
@@ -125,7 +126,7 @@ describe('서버 설정 창: 실제 설정', () => {
             await save;
         });
         expect(result.current.showSettingsModal).toBe(true);
-        expect(result.current.settingsServer!.id).toBe('b');
+        expect(required(result.current.settingsServer).id).toBe('b');
     });
 
     it('먼저 연 서버의 버전 목록과 감지한 버전은 나중에 연 다른 서버 창에 들어가지 않는다', async () => {
@@ -157,7 +158,7 @@ describe('서버 설정 창: 실제 설정', () => {
             firstDetect.resolve({ success: true, version: '1.0' });
             await firstOpen;
         });
-        expect(result.current.settingsServer!.id).toBe('b');
+        expect(required(result.current.settingsServer).id).toBe('b');
         expect(result.current.availableVersions).toEqual(['2.0']);
         expect(result.current.settingsValues.server_version).toBe('2.0');
     });
@@ -176,7 +177,7 @@ describe('서버 설정 창: 실제 설정', () => {
             firstList.resolve({ servers: [{ id: 'a', name: 'A', module: 'game' }] });
             await firstOpen;
         });
-        expect(result.current.settingsServer!.id).toBe('b');
+        expect(required(result.current.settingsServer).id).toBe('b');
     });
 
     it('고친 추가 인자를 데몬이 나누지 못하면 저장하지 않고 알린다 (인자가 조용히 빠지지 않게)', async () => {
@@ -192,7 +193,7 @@ describe('서버 설정 창: 실제 설정', () => {
         await act(async () => result.current.handleSaveSettings());
         await act(async () => result.current.handleSaveSettings());
         expect(window.api.instanceUpdateSettings).not.toHaveBeenCalled();
-        const warned = vi.mocked(window.showToast!).mock.calls.map((c) => c[0]);
+        const warned = toastCalls().map((c) => c[0]);
         expect(warned).toEqual(['Invalid format', "Not saved: extra arguments could not be checked"]);
         delete (window.api as unknown as Record<string, unknown>).instanceLaunchPreview;
     });
@@ -231,7 +232,7 @@ describe('서버 설정 창: 실제 설정', () => {
         act(() => result.current.handleSettingChange('_launch_extra_args', '-Xmx4096'));
         await act(async () => result.current.handleSaveSettings());
         expect(window.api.instanceUpdateSettings).not.toHaveBeenCalled();
-        expect(vi.mocked(window.showToast!).mock.calls.map((c) => c[0])).toEqual(['Invalid format']);
+        expect(toastCalls().map((c) => c[0])).toEqual(['Invalid format']);
         delete (window.api as unknown as Record<string, unknown>).instanceLaunchPreview;
     });
 

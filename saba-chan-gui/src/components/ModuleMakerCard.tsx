@@ -72,7 +72,7 @@ export function ModuleMakerCard({ defaultOpen = false }: { defaultOpen?: boolean
                 </div>
             </div>
             {open && info?.error && <p className="ss-empty">{info.error}</p>}
-            {open && info?.repo && (
+            {open && info && install && (
                 <div className="ss-maker-panel">
                     <div className="ss-maker-agents" role="tablist">
                         {agents.map(([id, label]) => (
@@ -89,10 +89,10 @@ export function ModuleMakerCard({ defaultOpen = false }: { defaultOpen?: boolean
                         ))}
                     </div>
                     <p className="ss-maker-step">{t('saba_storage.maker_step_install')}</p>
-                    {install!.lines.map((line) => (
+                    {install.lines.map((line) => (
                         <CliText key={line} line={line} />
                     ))}
-                    {install!.note && <p className="ss-maker-note">{install!.note}</p>}
+                    {install.note && <p className="ss-maker-note">{install.note}</p>}
                     <label className="ss-maker-step" htmlFor="ss-maker-game">
                         {t('saba_storage.maker_game_label')}
                     </label>

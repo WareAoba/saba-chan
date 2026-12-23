@@ -1,4 +1,5 @@
 import clsx from 'clsx';
+import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ACCENT_PRESETS, type ThemeConfig, type ThemeMode } from '../../../utils/themeManager';
 import CustomDropdown from '../../CustomDropdown/CustomDropdown';
@@ -22,18 +23,20 @@ export function AppearanceTab({
     handleCustomThemeChange,
     handleResetTheme,
 }: AppearanceTabProps) {
+    const id = useId();
     const { t } = useTranslation(['gui', 'common']);
     return (
         <section className="saba-card">
             {/* ── 1. 라이트/다크 테마 ── */}
             <div data-spot="settings.theme" className="setting-item">
-                <label className="setting-label">
+                <label className="setting-label" htmlFor={`${id}-theme`}>
                     <span className="setting-title">
                         {t('gui:settings_modal.theme_label')}
                     </span>
                     <span className="setting-description">{t('gui:settings_modal.theme_description')}</span>
                 </label>
                 <CustomDropdown
+                    id={`${id}-theme`}
                     className="setting-select"
                     value={selectedTheme}
                     onChange={(val) => handleThemeChange(val)}
@@ -47,8 +50,8 @@ export function AppearanceTab({
 
             {/* ── 2. 강조색 프리셋 ── */}
             <div data-spot="settings.accent" className="setting-item setting-item-vertical">
-                <label className="setting-label">
-                    <span className="setting-title">
+                <div className="setting-label">
+                    <span className="setting-title" id={`${id}-accent`}>
                         {t('gui:settings_modal.accent_color_label', 'Accent Color')}
                     </span>
                     <span className="setting-description">
@@ -57,11 +60,13 @@ export function AppearanceTab({
                             'Choose a brand color for buttons, highlights, and accents',
                         )}
                     </span>
-                </label>
-                <div className="accent-preset-grid">
+                </div>
+                <fieldset className="accent-preset-grid" aria-labelledby={`${id}-accent`}>
                     {ACCENT_PRESETS.map((preset) => (
                         <button
                             key={preset.name}
+                            type="button"
+                            aria-pressed={customTheme.accentColor === preset.primary}
                             className={clsx('accent-preset-btn', {
                                 active: customTheme.accentColor === preset.primary,
                             })}
@@ -85,12 +90,12 @@ export function AppearanceTab({
                         value={customTheme.accentColor}
                         onChange={(hex) => handleCustomThemeChange({ accentColor: hex, accentSecondary: hex })}
                     />
-                </div>
+                </fieldset>
             </div>
 
             {/* ── 2-1. 그라데이션 토글 ── */}
             <div className="setting-item">
-                <label className="setting-label">
+                <label className="setting-label" htmlFor={`${id}-gradient`}>
                     <span className="setting-title">
                         {t('gui:settings_modal.gradient_label', 'Gradient Effect')}
                     </span>
@@ -102,6 +107,7 @@ export function AppearanceTab({
                     </span>
                 </label>
                 <SabaToggle
+                    id={`${id}-gradient`}
                     checked={customTheme.useGradient}
                     onChange={(checked) => handleCustomThemeChange({ useGradient: checked })}
                 />
@@ -112,7 +118,7 @@ export function AppearanceTab({
 
             {/* ── 3. 문자 크기 배율 ── */}
             <div className="setting-item setting-item-vertical">
-                <label className="setting-label">
+                <label className="setting-label" htmlFor={`${id}-font-scale`}>
                     <span className="setting-title">
                         {t('gui:settings_modal.font_scale_label', 'Font Size')}
                     </span>
@@ -122,6 +128,7 @@ export function AppearanceTab({
                 </label>
                 <div className="font-scale-row">
                     <SabaSlider
+                        id={`${id}-font-scale`}
                         aria-label={t('gui:settings_modal.font_scale_label', 'Font Size')}
                         min={50}
                         max={200}
@@ -135,7 +142,7 @@ export function AppearanceTab({
 
             {/* ── 4. 트랜지션 토글 ── */}
             <div className="setting-item">
-                <label className="setting-label">
+                <label className="setting-label" htmlFor={`${id}-transitions`}>
                     <span className="setting-title">
                         {t('gui:settings_modal.transitions_label', 'Animations')}
                     </span>
@@ -144,6 +151,7 @@ export function AppearanceTab({
                     </span>
                 </label>
                 <SabaToggle
+                    id={`${id}-transitions`}
                     checked={customTheme.enableTransitions}
                     onChange={(checked) => handleCustomThemeChange({ enableTransitions: checked })}
                 />
@@ -151,29 +159,30 @@ export function AppearanceTab({
 
             {/* ── 사이드바 좁게 ── */}
             <div className="setting-item">
-                <label className="setting-label">
+                <label className="setting-label" htmlFor={`${id}-sidebar`}>
                     <span className="setting-title">
                         {t('gui:settings_modal.sidebar_compact_label')}
                     </span>
                     <span className="setting-description">{t('gui:settings_modal.sidebar_compact_description')}</span>
                 </label>
                 <SabaToggle
+                    id={`${id}-sidebar`}
                     checked={!!customTheme.sidebarCompact}
                     onChange={(checked) => handleCustomThemeChange({ sidebarCompact: checked })}
                 />
             </div>
 
             {/* ── 초기화 버튼 ── */}
-            <div className="setting-item setting-item-clickable" onClick={handleResetTheme}>
-                <label className="setting-label" style={{ cursor: 'pointer' }}>
+            <button type="button" className="setting-item setting-item-clickable" onClick={handleResetTheme}>
+                <span className="setting-label">
                     <span className="setting-title">
                         {t('gui:settings_modal.reset_theme_label', 'Reset to Default')}
                     </span>
                     <span className="setting-description">
                         {t('gui:settings_modal.reset_theme_description', 'Restore all appearance settings to defaults')}
                     </span>
-                </label>
-            </div>
+                </span>
+            </button>
         </section>
     );
 }

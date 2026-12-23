@@ -1,6 +1,7 @@
 import { act, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ServerLogs } from '../components/servers/ServerLogs';
+import { required } from './assertions';
 import { pickOption } from './dropdown';
 
 const flush = () => act(async () => {});
@@ -15,8 +16,9 @@ describe('ServerLogs (지난 로그)', () => {
         delete (window.api as unknown as Record<string, unknown>).instanceLogsSave;
     });
 
-    it('연결 함수가 없으면 그리지 않는다', () => {
-        render(<ServerLogs server={{ id: 'a' } as never} />);
+    it('지난 로그를 읽지 못하면 그리지 않는다', async () => {
+        window.api.instanceLogs = vi.fn().mockResolvedValue({ success: false, error: 'offline' });
+        await act(async () => render(<ServerLogs server={{ id: 'a' } as never} />));
         expect(document.querySelector('.server-logs')).toBeNull();
     });
 
@@ -29,13 +31,13 @@ describe('ServerLogs (지난 로그)', () => {
         render(<ServerLogs server={{ id: 'a', name: 'Mc' } as never} />);
         await flush();
         expect(window.api.instanceLogs).toHaveBeenCalledWith('a', { source: undefined, lines: 200 });
-        expect(document.querySelector('.server-logs pre')!.textContent).toBe('c');
-        fireEvent.click(document.querySelector('.server-logs-more')!);
+        expect(required(document.querySelector('.server-logs pre')).textContent).toBe('c');
+        fireEvent.click(required(document.querySelector('.server-logs-more')));
         await flush();
         expect(window.api.instanceLogs).toHaveBeenLastCalledWith('a', { source: 'r2', lines: 200, before: 5 });
-        expect(document.querySelector('.server-logs pre')!.textContent).toBe('a\nb\nc');
+        expect(required(document.querySelector('.server-logs pre')).textContent).toBe('a\nb\nc');
         expect(document.querySelector('.server-logs-more')).toBeNull();
-        fireEvent.click(document.querySelector('.server-logs-export')!);
+        fireEvent.click(required(document.querySelector('.server-logs-export')));
         await flush();
         expect(window.api.instanceLogsSave).toHaveBeenCalledWith('a', { source: 'r2', defaultName: 'Mc-r2.log' });
     });
@@ -51,6 +53,6 @@ describe('ServerLogs (지난 로그)', () => {
         await flush();
         pickOption(document.querySelector('.server-logs [role="combobox"]') as HTMLElement, '11-02 19:00');
         await flush();
-        expect(document.querySelector('.server-logs pre')!.textContent).toBe('r1');
+        expect(required(document.querySelector('.server-logs pre')).textContent).toBe('r1');
     });
 });

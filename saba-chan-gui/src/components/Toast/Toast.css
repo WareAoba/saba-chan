@@ -16,6 +16,7 @@
 }
 
 .toast {
+    position: relative;
     background: var(--bg-2);
     color: var(--text-1);
     padding: var(--sp-1-5) var(--sp-3);
@@ -63,10 +64,28 @@
 
 .toast-message {
     flex: 1;
+    min-width: 0;
+    height: auto;
+    padding: 0;
+    font: inherit;
+    word-break: break-word;
+    line-height: 1.4;
+    overflow-wrap: break-word;
+    white-space: pre-line; /* 문구 안의 줄바꿈(\n)만 살린다 */
+    text-align: start;
+    justify-content: flex-start;
+}
+
+/* 문구와 여백을 눌러 닫되, 실행 단추는 별도 클릭 영역으로 둔다. */
+.toast-message::after {
+    content: '';
+    position: absolute;
+    inset: 0;
 }
 
 /* 알림 안의 버튼 (되돌리기 등) */
 .toast-action {
+    position: relative;
     flex: none;
     color: var(--accent);
 }
@@ -119,14 +138,6 @@
 
 .toast.toast-status-ui {
     background: var(--bg-2);
-}
-
-.toast-message {
-    flex: 1;
-    word-break: break-word;
-    line-height: 1.4;
-    overflow-wrap: break-word;
-    white-space: pre-line; /* 문구 안의 줄바꿈(\n)만 살린다 */
 }
 
 .toast-close {

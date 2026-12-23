@@ -87,12 +87,7 @@ function BackgroundModal({ onClose, isClosing, ipcPort }: BackgroundModalProps) 
     const address = `${t('background_modal.ipc_host_value')}:${port}`;
 
     return (
-        <div
-            className={clsx('background-modal-container', 'bg-pop', { closing: isClosing })}
-            onClick={(e) => e.stopPropagation()}
-            role="dialog"
-            aria-label={t('background_modal.title')}
-        >
+        <div className={clsx('background-modal-container', 'bg-pop', { closing: isClosing })}>
             {/* 1. 지금 상태 한 줄 + 이게 뭔지 한 줄 */}
             <div className={clsx('bg-pop-head', `tone-${tone}`)}>
                 <span className={clsx('bg-pop-orb', { pulse: tone === 'idle' })} aria-hidden="true">

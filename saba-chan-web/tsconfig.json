@@ -11,6 +11,8 @@
         "resolveJsonModule": true,
         "skipLibCheck": true,
         "noFallthroughCasesInSwitch": true,
+        "noUnusedLocals": true,
+        "noUnusedParameters": true,
         "types": ["vite/client", "vitest/globals", "node"],
         "paths": {
             "@gui/*": ["../saba-chan-gui/src/*"],

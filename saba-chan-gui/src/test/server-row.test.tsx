@@ -1,6 +1,7 @@
 import type { ComponentProps, ComponentType } from 'react';
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { required } from './assertions';
 
 vi.mock('../components/ExtensionSlot', () => ({ default: () => null, SlotView: () => null, useSlotPages: () => [] }));
 
@@ -29,7 +30,7 @@ describe('서버 목록 한 줄', () => {
         useServerStore.setState({ modulesLoaded: true });
         row({ id: 'a', name: 'A', module: 'mc', status: 'running', players: { online: 3, max: 20 } });
         const players = screen.getByText('3/20').closest('.server-row-players');
-        expect(players!.getAttribute('data-tooltip')).toContain('3/20');
+        expect(required(players).getAttribute('data-tooltip')).toContain('3/20');
         expect(document.querySelector('.server-row-sub .status-chip')).toBeNull();
     });
 
@@ -44,7 +45,7 @@ describe('서버 목록 한 줄', () => {
     it('정지된 서버는 회색(idle)으로 보인다', () => {
         useServerStore.setState({ modulesLoaded: true });
         row({ id: 'c', name: 'C', module: 'mc', status: 'stopped' });
-        expect(document.querySelector('.server-row-dot')!.classList.contains('tone-idle')).toBe(true);
-        expect(document.querySelector('.server-row-sub .status-chip')!.classList.contains('tone-idle')).toBe(true);
+        expect(required(document.querySelector('.server-row-dot')).classList.contains('tone-idle')).toBe(true);
+        expect(required(document.querySelector('.server-row-sub .status-chip')).classList.contains('tone-idle')).toBe(true);
     });
 });

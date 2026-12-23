@@ -1,5 +1,6 @@
 import clsx from 'clsx';
-import type { ReactNode } from 'react';
+import { RadioGroup, Tabs } from 'radix-ui';
+import type { ComponentProps, ReactNode } from 'react';
 
 /**
  * 상태 점 + 글자 (gui-design-reference §8 status-chip, N4: 색·점·글자 3중 표시)
@@ -38,43 +39,74 @@ interface SegmentedProps {
 
 export function Segmented({ items, value, onChange, ariaLabel, spot }: SegmentedProps) {
     return (
-        <div className="segmented" role="tablist" aria-label={ariaLabel}>
-            {items.map((item) => (
-                <button
-                    key={item.id}
-                    data-spot={spot ? `${spot}.${item.id}` : undefined}
-                    type="button"
-                    role="tab"
-                    aria-selected={value === item.id}
-                    className={clsx('segmented-item', { active: value === item.id })}
-                    onClick={() => onChange(item.id)}
-                >
-                    {item.icon}
-                    <span>{item.label}</span>
-                </button>
-            ))}
-        </div>
+        <Tabs.Root asChild value={value} activationMode="manual">
+            <Tabs.List className="segmented" aria-label={ariaLabel}>
+                {items.map((item) => (
+                    <Tabs.Trigger
+                        key={item.id}
+                        value={item.id}
+                        data-spot={spot ? `${spot}.${item.id}` : undefined}
+                        aria-controls={undefined}
+                        className={clsx('segmented-item', { active: value === item.id })}
+                        onClick={() => onChange(item.id)}
+                    >
+                        {item.icon}
+                        <span>{item.label}</span>
+                    </Tabs.Trigger>
+                ))}
+            </Tabs.List>
+        </Tabs.Root>
+    );
+}
+
+/** Radix가 포커스를 옮기기 전에 키를 떼도 이동과 선택은 한 번에 이뤄져야 한다. */
+export function RadioOptions(props: ComponentProps<typeof RadioGroup.Root>) {
+    return (
+        <RadioGroup.Root
+            {...props}
+            onKeyDownCapture={(e) => {
+                if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                const previous = e.key === 'ArrowUp' || e.key === 'ArrowLeft';
+                if (!previous && e.key !== 'ArrowDown' && e.key !== 'ArrowRight') return;
+                const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]:enabled'));
+                const at = items.indexOf(e.target as HTMLButtonElement);
+                if (at < 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const next = items[(at + (previous ? -1 : 1) + items.length) % items.length];
+                next.focus();
+                next.click();
+            }}
+        />
     );
 }
 
 /** 세그먼트 모양으로 설정 값 하나를 고른다 (화면을 바꾸는 탭이 아니다) */
-export function SegmentedChoice({ items, value, onChange, ariaLabel }: SegmentedProps) {
+export function SegmentedChoice({
+    items,
+    value,
+    onChange,
+    ariaLabel,
+    ariaLabelledBy,
+}: SegmentedProps & { ariaLabelledBy?: string }) {
     return (
-        <div className="segmented" role="radiogroup" aria-label={ariaLabel}>
+        <RadioOptions
+            className="segmented"
+            aria-label={ariaLabel}
+            aria-labelledby={ariaLabelledBy}
+            value={value}
+            onValueChange={onChange}
+        >
             {items.map((item) => (
-                // biome-ignore lint/a11y/useSemanticElements: 세그먼트 칸은 버튼 모양(.segmented-item)을 그대로 쓴다
-                <button
+                <RadioGroup.Item
                     key={item.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={value === item.id}
+                    value={item.id}
                     className={clsx('segmented-item', { active: value === item.id })}
-                    onClick={() => onChange(item.id)}
                 >
                     {item.icon}
                     <span>{item.label}</span>
-                </button>
+                </RadioGroup.Item>
             ))}
-        </div>
+        </RadioOptions>
     );
 }

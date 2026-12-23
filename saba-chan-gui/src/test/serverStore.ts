@@ -7,6 +7,12 @@ import { useServerSettingsStore } from '../stores/useServerSettingsStore';
 import { type Server, useServerStore } from '../stores/useServerStore';
 import { type ModalConfig, useUIStore } from '../stores/useUIStore';
 import type { ModuleInfo } from '../types/daemon';
+import { required } from './assertions';
+
+/** 마지막 호출이 창 닫기이거나 창을 한 번도 열지 않았으면 테스트를 실패시킨다. */
+export function lastModal(setModal: Pick<Mock, 'mock'>): ModalConfig {
+    return required(setModal.mock.lastCall?.[0]);
+}
 
 /**
  * 서버 동작(useServerStore 액션) 시험 준비: 서버 스토어를 비우고 서버·모듈을 채운 뒤 스토어를 구독한다

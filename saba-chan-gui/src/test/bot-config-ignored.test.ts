@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApi } from '../api/createApi';
 import { setDiscordI18n, useDiscordStore } from '../stores/useDiscordStore';
+import { required } from './assertions';
 
 describe('봇 설정 저장의 ignored', () => {
     afterEach(() => {
@@ -40,7 +41,7 @@ describe('봇 설정 저장의 ignored', () => {
                 nodeSettings: { 1: { permissions: { x: 2 } } },
             });
             expect(await useDiscordStore.getState().saveConfig()).toBe(true);
-            expect(vi.mocked(window.showToast).mock.calls.at(-1)!.slice(0, 2)).toEqual([
+            expect(required(vi.mocked(window.showToast).mock.lastCall).slice(0, 2)).toEqual([
                 'discord.permission_keys_ignored',
                 'warning',
             ]);

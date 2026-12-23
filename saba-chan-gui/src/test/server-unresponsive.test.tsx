@@ -1,6 +1,7 @@
 import type { ComponentProps, ComponentType } from 'react';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { required } from './assertions';
 
 vi.mock('../components/ExtensionSlot', () => ({ default: () => null, SlotView: () => null, useSlotPages: () => [] }));
 vi.mock('../components/servers/ServerConsole', () => ({ ServerConsole: () => null }));
@@ -42,9 +43,9 @@ const detail = (server: Record<string, unknown>) =>
     );
 
 describe('실행 중이지만 응답이 없는 서버', () => {
-    it('상세 화면에 경고와 모듈이 알린 이유를 보인다', () => {
+    it('상세 화면에 경고와 모듈이 알린 이유를 보인다', async () => {
         useServerStore.setState({ modulesLoaded: true });
-        detail({ ...base, unresponsive: 'connection refused' });
+        await act(async () => detail({ ...base, unresponsive: 'connection refused' }));
         expect(screen.getByText(/running but not responding.*connection refused/i)).toBeTruthy();
     });
 
@@ -53,12 +54,12 @@ describe('실행 중이지만 응답이 없는 서버', () => {
         row({ ...base, unresponsive: 'connection refused' });
         const flag = document.querySelector('.server-row-flag.tone-warn');
         expect(flag).not.toBeNull();
-        expect(flag!.getAttribute('data-tooltip')).toMatch(/connection refused/);
+        expect(required(flag).getAttribute('data-tooltip')).toMatch(/connection refused/);
     });
 
-    it('필드가 없으면(답하는 중) 아무것도 보이지 않는다', () => {
+    it('필드가 없으면(답하는 중) 아무것도 보이지 않는다', async () => {
         useServerStore.setState({ modulesLoaded: true });
-        detail(base);
+        await act(async () => detail(base));
         row(base);
         expect(screen.queryByText(/not responding/i)).toBeNull();
         expect(document.querySelector('.server-row-flag.tone-warn')).toBeNull();

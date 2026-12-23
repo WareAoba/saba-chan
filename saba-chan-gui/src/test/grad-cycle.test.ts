@@ -1,8 +1,8 @@
 /**
  * 그라데이션 버튼 호버 순환: 올리면 흐르고, 내리면 최소 한 바퀴를 채워 원래 그림에 부드럽게 선다.
  */
-import { afterEach, describe, expect, it } from 'vitest';
-import { createCycleMotion, GRAD_CYCLE_SELECTOR, LAP_SEC } from '../utils/gradCycle';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createCycleMotion, GRAD_CYCLE_SELECTOR, installGradCycle, LAP_SEC } from '../utils/gradCycle';
 import { applyCustomTheme, THEME_DEFAULTS } from '../utils/themeManager';
 
 const FRAME = 1 / 60;
@@ -27,6 +27,27 @@ function run(hoverSec: number) {
 }
 
 describe('순환 움직임', () => {
+    it('호버 중 버튼이 사라지면 다음 프레임을 예약하지 않는다', () => {
+        const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1);
+        const button = document.createElement('button');
+        button.className = 'remove-during-hover';
+        document.body.append(button);
+        try {
+            installGradCycle(document, '.remove-during-hover');
+            button.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+            const now = performance.now();
+            frames.mock.calls[0][0](now + 16);
+            expect(button.style.getPropertyValue('--gs')).not.toBe('');
+            button.remove();
+            frames.mock.calls[1][0](now + 32);
+            expect(frames).toHaveBeenCalledTimes(2);
+            expect(button.style.getPropertyValue('--gs')).toBe('');
+        } finally {
+            button.remove();
+            frames.mockRestore();
+        }
+    });
+
     it('잠깐 스쳐도 한 바퀴를 다 돌고 원래 자리에 선다', () => {
         const { m, laps } = run(0.05);
         expect(laps).toBeGreaterThan(0.999);

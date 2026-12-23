@@ -1,6 +1,6 @@
 import { act } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { setupServerStore } from './serverStore';
+import { lastModal, setupServerStore } from './serverStore';
 
 describe('서버 만들기: 같은 이름', () => {
     beforeEach(() => {
@@ -19,7 +19,7 @@ describe('서버 만들기: 같은 이름', () => {
         });
         // 만들기 화면이 입력을 지우지 않도록 실패를 돌려준다
         expect(created).toBe(false);
-        const modal = setModal.mock.calls.at(-1)![0];
+        const modal = lastModal(setModal);
         expect(modal.type).toBe('failure');
         expect(modal.message).toBe("'A' name already in use");
     });

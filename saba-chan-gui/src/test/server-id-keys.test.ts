@@ -1,6 +1,7 @@
 import { act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useServerStore } from '../stores/useServerStore';
+import { required } from './assertions';
 import { setupServerStore } from './serverStore';
 
 // 화면은 서버를 인스턴스 id로 찾는다: 이름은 표시에만 쓰므로 이름이 같은 서버가 있어도 누른 서버만 움직인다
@@ -20,7 +21,7 @@ describe('서버 동작은 id로 서버를 찾는다', () => {
             serverList: vi.fn().mockResolvedValue({ servers: list }),
             // 데몬은 켜는 중인 서버에 transition을 싣는다
             instanceStart: vi.fn(async (id: string) => {
-                list.find((s) => s.id === id)!.transition = 'starting';
+                required(list.find((s) => s.id === id)).transition = 'starting';
                 return { success: true };
             }),
             instanceStatus: vi.fn().mockResolvedValue({ status: 'starting' }),

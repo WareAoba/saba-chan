@@ -2,7 +2,7 @@
  * 서버쨩(릴레이)이 이 PC의 상태 보고(heartbeat)를 검증에서 거절하면 데몬 상태에 `heartbeatRejected`
  * {code, field, max?, actual?}가 실린다. 연결 화면은 "연결 실패"와 어떤 값 때문인지를 짧게 보인다.
  */
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import i18n from 'i18next';
 import type { ComponentProps } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -50,20 +50,18 @@ describe('릴레이가 거절한 상태 보고', () => {
     });
 
     it('연결 화면이 연결 실패와 어떤 값 때문인지를 짧게 보인다', () => {
-        const { rerender } = render(<ConnectionView {...viewProps} />);
+        render(<ConnectionView {...viewProps} />);
         expect(screen.queryByText(tr('heartbeat_rejected_title'))).toBeNull();
         expect(screen.getByText(tr('relay_connected'))).toBeInTheDocument();
 
-        useDiscordStore.setState({ discordHeartbeatReject: TOO_MANY });
-        rerender(<ConnectionView {...viewProps} />);
+        act(() => useDiscordStore.setState({ discordHeartbeatReject: TOO_MANY }));
         expect(screen.getByText(tr('relay_failed'))).toBeInTheDocument();
         expect(screen.queryByText(tr('relay_connected'))).toBeNull();
         expect(screen.getByText(tr('heartbeat_rejected_title'))).toBeInTheDocument();
         expect(screen.getByText(tr('heartbeat_rejected_too_big', { what: tr('heartbeat_what_servers'), actual: 201, max: 200 }))).toBeInTheDocument();
 
         // 이름을 모르는 값은 칸 이름 그대로 알린다
-        useDiscordStore.setState({ discordHeartbeatReject: { code: 'INVALID', field: 'metadataUnchanged' } });
-        rerender(<ConnectionView {...viewProps} />);
+        act(() => useDiscordStore.setState({ discordHeartbeatReject: { code: 'INVALID', field: 'metadataUnchanged' } }));
         expect(screen.getByText(tr('heartbeat_rejected_invalid', { what: 'metadataUnchanged' }))).toBeInTheDocument();
     });
 });

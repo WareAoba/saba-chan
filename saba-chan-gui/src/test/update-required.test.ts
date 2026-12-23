@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ExtensionProvider, useExtensions } from '../contexts/ExtensionContext';
 import { failedModuleReason } from '../utils/failedModules';
 import { updateRequiredText } from '../utils/updateRequired';
+import { toastCalls } from './assertions';
 
 const t = i18n.t.bind(i18n);
 
@@ -95,7 +96,7 @@ describe('업데이트가 필요해요', () => {
             await result.current.toggleExtension('steamcmd', true);
             await result.current.installExtension('steamcmd');
         });
-        const errors = vi.mocked(window.showToast!).mock.calls.filter((c) => c[1] === 'error').map((c) => c[0]);
+        const errors = toastCalls().filter((c) => c[1] === 'error').map((c) => c[0]);
         expect(errors).toHaveLength(2);
         for (const text of errors) {
             expect(text).toMatch(/^Update required/);
@@ -118,7 +119,7 @@ describe('업데이트가 필요해요', () => {
         await act(async () => {
             await result.current.installExtension('parent');
         });
-        const text = vi.mocked(window.showToast!).mock.calls.find((c) => c[1] === 'error')?.[0];
+        const text = toastCalls().find((c) => c[1] === 'error')?.[0];
         expect(text).toContain('helper');
         expect(text).not.toContain('parent');
     });

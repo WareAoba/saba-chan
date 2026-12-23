@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setupServerStore } from './serverStore';
 import i18n from '../i18n';
 import { showEventToast } from '../utils/daemonEvents';
-import { type Server, useServerStore } from '../stores/useServerStore';
+import { useServerStore } from '../stores/useServerStore';
 
 const t = i18n.getFixedT('en', 'gui');
 
@@ -35,7 +35,7 @@ describe('크래시 알림은 한 번만', () => {
         await act(async () => result.current.fetchServers());
         await act(async () => vi.advanceTimersByTime(31_000));
         vi.mocked(window.api.serverList).mockResolvedValue({ servers: [{ ...running, id: 'c2', status: 'stopped' }] } as never);
-        useServerStore.setState({ servers: useServerStore.getState().servers.map((s: Server) => ({ ...s, id: 'c2' })) });
+        act(() => useServerStore.setState(({ servers }) => ({ servers: servers.map((s) => ({ ...s, id: 'c2' })) })));
         await act(async () => result.current.fetchServers());
         showEventToast({ type: 'instance.exit', data: { instanceId: 'c2', instance: 'Crashy', kind: 'crash' } }, t);
         expect(errorToasts()).toHaveLength(1);

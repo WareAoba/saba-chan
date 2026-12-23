@@ -8,7 +8,6 @@ import { createApi } from '../api/createApi';
 import { createEventHub } from '../api/events';
 import { setupServerStore } from './serverStore';
 import i18n from '../i18n';
-import type { Server } from '../stores/useServerStore';
 import { eventsLive, showEventToast } from '../utils/daemonEvents';
 
 const t = i18n.getFixedT('en', 'gui');

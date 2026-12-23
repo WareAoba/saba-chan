@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import { ServersPage } from '../components/servers/ServersPage';
@@ -6,6 +6,7 @@ import { OtherDaemons } from '../components/shell/OtherDaemons';
 import { useServerStore } from '../stores/useServerStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { useUIStore } from '../stores/useUIStore';
+import { toastCalls } from './assertions';
 
 const LIST = {
     daemons: [
@@ -38,6 +39,9 @@ describe('합쳐 보기: 다른 데몬의 서버 (G1c)', () => {
         } as unknown as typeof window.api;
     });
     afterEach(() => {
+        cleanup();
+        useServerStore.setState({ modules: [] });
+        useSettingsStore.setState({ daemonView: 'switch' });
         vi.useRealTimers();
         delete window.showToast;
     });
@@ -106,7 +110,6 @@ describe('합쳐 보기: 다른 데몬의 서버 (G1c)', () => {
         useServerStore.setState({ modules: [{ name: 'palworld', game_name: 'Palworld' }] as never });
         await act(async () => render(<OtherDaemons currentTarget="host-b" onSwitched={switched} />));
         expect(screen.getByRole('region', { name: 'This PC' })).toHaveTextContent('Palworld');
-        useServerStore.setState({ modules: [] });
     });
 
     it('행 왼쪽에 서버 목록과 같은 아이콘 칸을 둔다: 게임 아이콘이 없으면 게임 이름 첫 글자', async () => {
@@ -115,7 +118,6 @@ describe('합쳐 보기: 다른 데몬의 서버 (G1c)', () => {
         const icon = screen.getByRole('region', { name: 'This PC' }).querySelector('.server-row-icon');
         expect(icon).toHaveTextContent('P');
         expect(icon?.querySelector('.server-row-dot')).toHaveClass('tone-idle');
-        useServerStore.setState({ modules: [] });
     });
 
     it('켜지 못하면 데몬이 준 문구를 알린다', async () => {
@@ -124,7 +126,7 @@ describe('합쳐 보기: 다른 데몬의 서버 (G1c)', () => {
         const pc = screen.getByRole('region', { name: 'This PC' });
         await act(async () => fireEvent.click(within(pc).getByRole('button', { name: 'test-pal Start' })));
         expect(window.api.remoteInstanceAction).toHaveBeenCalledWith(null, 'l1', 'start');
-        expect(vi.mocked(window.showToast!).mock.calls[0].slice(0, 3)).toEqual(['동의가 필요해요', 'error', 5000]);
+        expect(toastCalls()[0].slice(0, 3)).toEqual(['동의가 필요해요', 'error', 5000]);
     });
 
     it('error_code만 실린 답도 실패로 알린다 (앱의 다른 켜기·끄기와 같은 판정)', async () => {
@@ -132,7 +134,7 @@ describe('합쳐 보기: 다른 데몬의 서버 (G1c)', () => {
         await act(async () => render(<OtherDaemons currentTarget="host-b" onSwitched={switched} />));
         const pc = screen.getByRole('region', { name: 'This PC' });
         await act(async () => fireEvent.click(within(pc).getByRole('button', { name: 'test-pal Start' })));
-        expect(vi.mocked(window.showToast!).mock.calls[0].slice(1, 3)).toEqual(['error', 5000]);
+        expect(toastCalls()[0].slice(1, 3)).toEqual(['error', 5000]);
     });
 
     it('"이 데몬 열기"는 그 데몬으로 바꾸고 화면을 다시 읽는다', async () => {
@@ -169,6 +171,5 @@ describe('합쳐 보기: 다른 데몬의 서버 (G1c)', () => {
         );
         expect(screen.getByText('No servers added')).toBeTruthy();
         expect(screen.getByRole('region', { name: '게임 PC' })).toHaveTextContent('test-pal');
-        useSettingsStore.setState({ daemonView: 'switch' });
     });
 });

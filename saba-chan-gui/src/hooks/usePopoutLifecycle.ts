@@ -24,24 +24,27 @@ export function usePopoutLifecycle({ enabled, servers, popoutIds }: UsePopoutLif
     const openRef = useRef(popoutIds);
     openRef.current = popoutIds;
     const serversRef = useRef(servers);
-    serversRef.current = servers;
-    /** 비동기 응답이 온 뒤 쓸 최신 상태: 아직 켜져 있으면 그 서버 */
-    const startedNow = (id: string) => serversRef.current.find((x) => x.id === id && STARTED.has(x.status));
-    /** 다시 띄우고, 창이 생기는 사이 서버가 꺼졌으면 곧바로 닫는다 (다음에 켜면 다시 띄우도록 기억은 남긴다) */
-    const reopen = (id: string, name: string) => {
-        const api = window.api;
-        Promise.resolve(api?.consolePopout?.(id, name))
-            .then(() => {
-                if (!startedNow(id) && typeof api?.consolePopoutClose === 'function') {
-                    return api.consolePopoutClose(id, true);
-                }
-            })
-            .catch(() => {});
-    };
 
     useEffect(() => {
-        if (!enabled) return;
+        if (!enabled) {
+            prevRef.current.clear();
+            return;
+        }
+        serversRef.current = servers;
         const api = window.api;
+        /** 비동기 응답이 온 뒤 쓸 최신 상태: 아직 켜져 있으면 그 서버 */
+        const startedNow = (id: string) => serversRef.current.find((x) => x.id === id && STARTED.has(x.status));
+        /** 다시 띄우고, 창이 생기는 사이 서버가 꺼졌으면 곧바로 닫는다 (다음에 켜면 다시 띄우도록 기억은 남긴다) */
+        const reopen = (id: string, name: string) => {
+            Promise.resolve(api?.consolePopout?.(id, name))
+                .then(() => {
+                    if (!startedNow(id) && typeof api?.consolePopoutClose === 'function') {
+                        return api.consolePopoutClose(id, true);
+                    }
+                })
+                .catch(() => {});
+        };
+
         const prev = prevRef.current;
         const started: PopoutServer[] = [];
         for (const s of servers) {
@@ -62,18 +65,22 @@ export function usePopoutLifecycle({ enabled, servers, popoutIds }: UsePopoutLif
                 started.push(s);
             }
         }
-        if (!started.length || typeof api?.consolePopoutSaved !== 'function') return;
-        Promise.resolve(api.consolePopoutSaved()).then(
-            (saved: unknown) => {
-                if (!Array.isArray(saved)) return;
-                for (const s of started) {
-                    const now = startedNow(s.id);
-                    if (now && saved.includes(s.id) && !openRef.current.includes(s.id)) {
-                        reopen(s.id, now.name);
+        if (started.length && typeof api?.consolePopoutSaved === 'function') {
+            Promise.resolve(api.consolePopoutSaved()).then(
+                (saved: unknown) => {
+                    if (!Array.isArray(saved)) return;
+                    for (const s of started) {
+                        const now = startedNow(s.id);
+                        if (now && saved.includes(s.id) && !openRef.current.includes(s.id)) {
+                            reopen(s.id, now.name);
+                        }
                     }
-                }
-            },
-            () => {},
-        );
+                },
+                () => {},
+            );
+        }
+        return () => {
+            serversRef.current = [];
+        };
     }, [enabled, servers]);
 }

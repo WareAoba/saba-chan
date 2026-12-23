@@ -177,6 +177,7 @@ export function InstallDialog({ onClose, onPaired, errorText }: InstallDialogPro
     }, [id, running, onPaired]);
 
     useEffect(() => {
+        if (!output) return;
         const el = consoleRef.current;
         if (el && typeof el.scrollTo === 'function') el.scrollTo({ top: el.scrollHeight });
     }, [output]);
@@ -344,11 +345,11 @@ export function InstallDialog({ onClose, onPaired, errorText }: InstallDialogPro
                                 ? t('remote_daemon.install_phase_done', { name: view?.name || '' })
                                 : t(`remote_daemon.install_phase_${phase || 'connecting'}`)}
                         </p>
-                        <pre className="remote-install-console" ref={consoleRef} aria-label={t('remote_daemon.install_console')}>
+                        <pre className="remote-install-console" ref={consoleRef} role="log" aria-label={t('remote_daemon.install_console')}>
                             {output}
                         </pre>
                         {prompt && running && (
-                            <div className="remote-install-prompt" role="group" aria-label={t('remote_daemon.install_prompt')}>
+                            <fieldset className="remote-install-prompt" aria-label={t('remote_daemon.install_prompt')}>
                                 {prompt.kind === 'host_key' ? (
                                     <>
                                         <p>{t('remote_daemon.prompt_host_key')}</p>
@@ -386,7 +387,7 @@ export function InstallDialog({ onClose, onPaired, errorText }: InstallDialogPro
                                         </button>
                                     </form>
                                 )}
-                            </div>
+                            </fieldset>
                         )}
                     </>
                 )}

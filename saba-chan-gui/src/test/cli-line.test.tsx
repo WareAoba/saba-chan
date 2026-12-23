@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { required } from './assertions';
 import { CliLine, commandCli, fillCli, resetCliCache, splitQuoted } from '../components/CliLine';
 import { changedForCli } from '../utils/cliValues';
 import { summaryValue } from '../components/shell/CommandPalette';
@@ -88,7 +89,7 @@ describe('CLI로 보기 (P2 후속 §5)', () => {
         expect(head.getAttribute('aria-expanded')).toBe('false');
         const body = container.querySelector('.cli-line .saba-disclosure-body') as HTMLElement;
         expect(body.hidden).toBe(true);
-        expect(body.querySelector('code')!.textContent).toBe('saba do instance.settings.set --server mc');
+        expect(required(body.querySelector('code')).textContent).toBe('saba do instance.settings.set --server mc');
         fireEvent.click(head);
         expect(body.hidden).toBe(false);
     });

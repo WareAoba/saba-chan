@@ -9,7 +9,7 @@ import { useDaemonTarget } from '../shell/DaemonSwitcher';
 import { RestartDialog, restartError } from '../shell/UpdatePill';
 import { Dialog } from '../ui/Dialog';
 import { SabaSpinner } from '../ui/SabaUI';
-import { StatusChip } from '../ui/StatusChip';
+import { RadioOptions, StatusChip } from '../ui/StatusChip';
 import { type Banner, reasonOf, StatusBanner, VersionRadio } from './AddonVersions';
 import { QuestionModal } from './Modals';
 
@@ -113,21 +113,26 @@ function AppVersionDialog({
             }
         >
             {/* 새 버전부터: 기다리는 새 버전 > 지금 > 남겨 둔 직전 */}
-            <div className="ss-versions" role="radiogroup" aria-label={t('saba_storage.app_version_choose')}>
+            <RadioOptions
+                className="ss-versions"
+                aria-label={t('saba_storage.app_version_choose')}
+                value={chosen ?? ''}
+                onValueChange={(choice) => {
+                    if (choice === 'latest' || choice === 'previous') setChosen(choice);
+                }}
+            >
                 {latest && (
                     <VersionRadio
                         version={latest}
-                        checked={chosen === 'latest'}
-                        onChoose={() => setChosen('latest')}
+                        value="latest"
                         chips={latestChip}
                         hints={held && hint(t('saba_storage.app_version_latest_held_hint'))}
                     />
                 )}
                 <VersionRadio
                     version={installed}
-                    checked={false}
+                    value="installed"
                     disabled
-                    onChoose={() => {}}
                     chips={
                         <>
                             <StatusChip tone="ok" label={t('saba_storage.version_installed')} />
@@ -139,8 +144,7 @@ function AppVersionDialog({
                 {kept && (
                     <VersionRadio
                         version={kept.version}
-                        checked={chosen === 'previous'}
-                        onChoose={() => setChosen('previous')}
+                        value="previous"
                         hints={
                             <>
                                 {hint(t('saba_storage.app_version_previous'))}
@@ -149,7 +153,7 @@ function AppVersionDialog({
                         }
                     />
                 )}
-            </div>
+            </RadioOptions>
             {!kept && !latest && <p className="ss-version-note">{t('saba_storage.app_version_none')}</p>}
             <p className="ss-version-note">
                 {t('saba_storage.app_version_older_note', { lowest: kept?.version ?? installed })}

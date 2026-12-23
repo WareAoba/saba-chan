@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { required } from './assertions';
 import { DiscordPage as DiscordPageImpl } from '../components/discord/DiscordPage';
 import { useDiscordStore } from '../stores/useDiscordStore';
 import type { ComponentType } from 'react';
@@ -75,9 +76,9 @@ describe('디스코드 화면과 데몬 설정', () => {
 
         await act(async () => fireEvent.click(screen.getByLabelText('야생 서버')));
         await act(async () => fireEvent.click(screen.getByLabelText('팰 서버')));
-        await act(async () => saves.shift()!());
+        await act(async () => required(saves.shift())());
         await waitFor(() => expect(saves).toHaveLength(1));
-        await act(async () => saves.shift()!());
+        await act(async () => required(saves.shift())());
 
         expect(vi.mocked(window.api.guildAllowedInstancesSave).mock.calls.map((c) => c[1])).toEqual([['s2'], []]);
         expect((useDiscordStore.getState().nodeSettings.g1 as Record<string, unknown>).allowedInstances).toEqual([]);

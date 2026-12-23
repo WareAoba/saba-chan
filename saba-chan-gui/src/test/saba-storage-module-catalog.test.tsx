@@ -7,6 +7,7 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../i18n';
+import { required } from './assertions';
 
 vi.mock('../contexts/ExtensionContext', () => ({
     useExtensions: () => ({ extensions: [], manifestExtensions: [], installingIds: new Set(), loading: false, refresh: vi.fn() }),
@@ -64,6 +65,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+    cleanup();
     delete (window as { api?: unknown }).api;
     await i18n.changeLanguage('en');
 });
@@ -82,7 +84,7 @@ const section = (title: string) =>
 describe('받을 수 있는 모듈 목록', () => {
     it('누르지 않아도 목록을 받아 앱 언어의 이름·설명과 데몬이 받아 둔 그림으로 보인다', async () => {
         await openModules();
-        const card = document.querySelector('.ss-catalog-card')!;
+        const card = required(document.querySelector('.ss-catalog-card'));
         expect(card).toHaveTextContent('마인크래프트');
         expect(card).toHaveTextContent('마인크래프트 서버 관리 모듈');
         await waitFor(() => expect(card.querySelector('img')?.getAttribute('src')).toBe(ICON));
@@ -106,10 +108,10 @@ describe('받을 수 있는 모듈 목록', () => {
         for (const title of ['section_installed', 'section_available', 'section_unsupported']) {
             const el = section(title);
             expect(el, title).toBeDefined();
-            expect(el!.querySelector('.saba-disclosure-body')).toHaveProperty('hidden', false);
+            expect(required(el).querySelector('.saba-disclosure-body')).toHaveProperty('hidden', false);
         }
         expect(document.querySelectorAll('.ss-catalog-card')).toHaveLength(1);
-        const group = section('section_unsupported')!;
+        const group = required(section('section_unsupported'));
         expect(group.querySelector('.ss-section-count')).toHaveTextContent('2');
         expect(group.querySelector('.ss-install-btn')).toBeNull();
         const rows = group.querySelectorAll('.ss-unsupported-row');
@@ -120,11 +122,11 @@ describe('받을 수 있는 모듈 목록', () => {
 
     it('목록 새로고침은 데몬도 새로 받게 한다', async () => {
         await openModules();
-        const refresh = section('section_available')!.querySelector<HTMLButtonElement>('.saba-disclosure-actions button')!;
+        const refresh = required(section('section_available')?.querySelector<HTMLButtonElement>('.saba-disclosure-actions button'));
         await act(async () => fireEvent.click(refresh));
         expect(window.api.moduleManifest).toHaveBeenLastCalledWith(true);
         // 머리의 단추는 묶음을 접지 않는다
-        expect(section('section_available')!.querySelector('.saba-disclosure-body')).toHaveProperty('hidden', false);
+        expect(required(section('section_available')).querySelector('.saba-disclosure-body')).toHaveProperty('hidden', false);
     });
 
     it('모두 이 기기에서 돌면 실행 불가 묶음을 그리지 않는다', async () => {

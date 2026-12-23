@@ -1,5 +1,6 @@
 import { act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toastCalls } from './assertions';
 import { setupServerStore } from './serverStore';
 
 // 시작·정지가 끝났는지 0.5초마다 묻고, 그 서버의 이벤트가 오면 기다리지 않고 바로 묻는다
@@ -15,7 +16,7 @@ describe('시작·정지 완료 확인 (이벤트)', () => {
     const tick = async (ms: number, times = 1) => {
         for (let i = 0; i < times; i++) await act(async () => vi.advanceTimersByTimeAsync(ms));
     };
-    const toastTypes = () => vi.mocked(window.showToast!).mock.calls.map((c) => c[1]);
+    const toastTypes = () => toastCalls().map((c) => c[1]);
 
     beforeEach(() => {
         vi.useFakeTimers({ shouldAdvanceTime: true });

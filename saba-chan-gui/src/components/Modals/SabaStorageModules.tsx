@@ -11,19 +11,17 @@ import { Icon } from '../Icon';
 import { ModuleMakerCard } from '../ModuleMakerCard';
 import { clearModuleAuditCache } from '../servers/ModuleAuditNotice';
 import { AddonIcon } from '../ui/AddonIcon';
-import { useContextMenu } from '../ui/ContextMenu';
 import { Disclosure } from '../ui/Disclosure';
 import { SabaFail } from '../ui/SabaArt';
 import { SabaSpinner } from '../ui/SabaUI';
 import { TrustBadge } from '../ui/TrustBadge';
-import { type AddonCard, useAddonVersions } from './AddonVersions';
+import { type AddonCard, AddonMenuCard, useAddonVersions } from './AddonVersions';
 import { QuestionModal } from './Modals';
 import { useInstallingIds } from './useStoreInstall';
 
 // 모듈 탭
 export function ModulesTab() {
     const { t, i18n } = useTranslation('gui');
-    const openMenu = useContextMenu();
     const { refreshExtensions } = useExtensions();
     const [installedModules, setInstalledModules] = useState<ModuleInfo[] | null>(null); // null = 받는 중
     // 데몬이 받아 둔 목록을 먼저 보이고 뒤에서 다시 묻는다 (null = 아직 한 번도 못 받음)
@@ -210,27 +208,23 @@ export function ModulesTab() {
                             const card = moduleCard(m);
                             const progress = versions.progress(card);
                             return (
-                                <div
-                                    className="ss-card"
+                                <AddonMenuCard
                                     key={m.name || idx}
-                                    onContextMenu={(e) =>
-                                        openMenu(e, [
-                                            ...versions.menuItems(card, isRemoving),
-                                            'separator',
-                                            {
-                                                id: 'remove',
-                                                label: t('saba_storage.remove'),
-                                                icon: 'trash',
-                                                danger: true,
-                                                disabled: isRemoving,
-                                                onSelect: () => setConfirmRemoveId(moduleId),
-                                            },
-                                        ])
-                                    }
+                                    name={card.name}
+                                    icon={<AddonIcon src={m.icon} fallback="package" />}
+                                    items={() => [
+                                        ...versions.menuItems(card, isRemoving),
+                                        'separator',
+                                        {
+                                            id: 'remove',
+                                            label: t('saba_storage.remove'),
+                                            icon: 'trash',
+                                            danger: true,
+                                            disabled: isRemoving,
+                                            onSelect: () => setConfirmRemoveId(moduleId),
+                                        },
+                                    ]}
                                 >
-                                    <div className="ss-card-icon">
-                                        <AddonIcon src={m.icon} fallback="package" />
-                                    </div>
                                     <div className="ss-card-body">
                                         <span className="ss-card-name">
                                             {m.name}
@@ -254,7 +248,7 @@ export function ModulesTab() {
                                             {isRemoving ? <SabaSpinner size="xs" /> : <Icon name="trash" size="sm" />}
                                         </button>
                                     </div>
-                                </div>
+                                </AddonMenuCard>
                             );
                         })}
                     </div>

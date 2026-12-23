@@ -5,6 +5,7 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../i18n';
+import { required } from './assertions';
 
 vi.mock('../contexts/ExtensionContext', () => ({
     useExtensions: () => ({ extensions: [], loading: false, refresh: vi.fn() }),
@@ -50,8 +51,8 @@ const busyText = () => i18n.t('gui:saba_storage.module_busy');
 describe('모듈 설치·제거가 겹쳐 거절될 때', () => {
     it('제거가 거절되면 이유를 알린다', async () => {
         await openModules();
-        await act(async () => fireEvent.click(document.querySelector('.ss-icon-btn.danger')!));
-        await act(async () => fireEvent.click(document.querySelector('.saba-dialog .btn-primary')!));
+        await act(async () => fireEvent.click(required(document.querySelector('.ss-icon-btn.danger'))));
+        await act(async () => fireEvent.click(required(document.querySelector('.saba-dialog .btn-primary'))));
         await waitFor(() => expect(window.showToast).toHaveBeenCalledWith(busyText(), 'warning', 4000, undefined));
         expect(busyText()).not.toBe('saba_storage.module_busy');
     });
@@ -59,7 +60,7 @@ describe('모듈 설치·제거가 겹쳐 거절될 때', () => {
     it('설치가 거절되면 실패로 굳히지 않고 이유를 알린 뒤 다시 누를 수 있게 둔다', async () => {
         await openModules();
         await waitFor(() => expect(document.querySelector('.ss-install-btn')).not.toBeNull());
-        await act(async () => fireEvent.click(document.querySelector('.ss-install-btn')!));
+        await act(async () => fireEvent.click(required(document.querySelector('.ss-install-btn'))));
         await waitFor(() => expect(window.showToast).toHaveBeenCalledWith(busyText(), 'warning', 4000, undefined));
         expect(document.querySelector('.ss-status-err')).toBeNull();
         expect(document.querySelector('.ss-install-btn')).not.toBeNull();
@@ -68,8 +69,8 @@ describe('모듈 설치·제거가 겹쳐 거절될 때', () => {
     it('다른 이유로 제거하지 못하면 데몬 원문 대신 번역한 이유를 알린다', async () => {
         vi.mocked(window.api.moduleRemove).mockResolvedValue({ success: false, error: 'Permission denied (os error 13)' });
         await openModules();
-        await act(async () => fireEvent.click(document.querySelector('.ss-icon-btn.danger')!));
-        await act(async () => fireEvent.click(document.querySelector('.saba-dialog .btn-primary')!));
+        await act(async () => fireEvent.click(required(document.querySelector('.ss-icon-btn.danger'))));
+        await act(async () => fireEvent.click(required(document.querySelector('.saba-dialog .btn-primary'))));
         const expected = i18n.t('gui:saba_storage.remove_failed', { error: i18n.t('gui:errors.permission_denied') });
         await waitFor(() => expect(window.showToast).toHaveBeenCalledWith(expected, 'error', 5000, undefined));
     });

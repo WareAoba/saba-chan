@@ -1,5 +1,5 @@
 import type { ComponentProps, ComponentType } from 'react';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../components/ExtensionSlot', () => ({ default: () => null, SlotView: () => null, useSlotPages: () => [] }));
@@ -14,7 +14,7 @@ const ServerDetail = ServerDetailFull as unknown as ComponentType<Partial<Compon
 
 // 정보 탭의 개발 용어(통신 방식·PID·REST)는 '자세히' 안에, 인스턴스 ID는 그대로 보인다
 describe('서버 정보 탭', () => {
-    it('통신 방식·PID·REST는 접힌 자세히 안에 두고, 인스턴스 ID는 바로 보인다', () => {
+    it('통신 방식·PID·REST는 접힌 자세히 안에 두고, 인스턴스 ID는 바로 보인다', async () => {
         useServerStore.setState({ modulesLoaded: true });
         const server = {
             id: 'srv-1',
@@ -26,14 +26,16 @@ describe('서버 정보 탭', () => {
             rest_port: 8212,
         };
         useUIStore.setState({ requestedServerTab: 'info' } as never);
-        const { container } = render(
-            <ServerDetail
-                server={server as never}
-                moduleData={{ name: 'mc', protocols: { supported: ['stdin'], default: 'stdin' } } as never}
-                modules={[]}
-                servers={[server] as never}
-                consoleProps={{ consoles: {}, popoutOpen: {}, consolePopoutIds: [] } as never}
-            />,
+        const { container } = await act(async () =>
+            render(
+                <ServerDetail
+                    server={server as never}
+                    moduleData={{ name: 'mc', protocols: { supported: ['stdin'], default: 'stdin' } } as never}
+                    modules={[]}
+                    servers={[server] as never}
+                    consoleProps={{ consoles: {}, popoutOpen: {}, consolePopoutIds: [] } as never}
+                />,
+            ),
         );
         // 서버 정보 카드 안의 공통 펼치기
         const head = screen.getByRole('button', { name: 'Details' });

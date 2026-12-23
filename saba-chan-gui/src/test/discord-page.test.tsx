@@ -235,7 +235,7 @@ describe('DiscordPage', () => {
         expect(document.querySelector('[data-spot="discord.nodes"]')).toBeNull();
         await act(async () => useGuideStore.setState({ active: { id: 'permissions', step: 0, pick: 'guild' } }));
         await waitFor(() => expect(document.querySelector('[data-spot="discord.nodes"]')).not.toBeNull());
-        useGuideStore.setState({ active: null });
+        act(() => useGuideStore.setState({ active: null }));
     });
 
     it('화면 주소 링크(디스코드 서버 › 멤버)로 그 서버의 멤버 탭을 연다', async () => {

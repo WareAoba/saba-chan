@@ -5,6 +5,7 @@
  * React 렌더링 없이 스토어만 직접 조작하여 빠른 피드백을 제공합니다.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { required } from './assertions';
 import { SETTINGS_SAVED_KEY, useSettingsStore } from '../stores/useSettingsStore';
 import { useDiscordStore } from '../stores/useDiscordStore';
 import { useServerStore } from '../stores/useServerStore';
@@ -354,7 +355,7 @@ describe('useUIStore', () => {
             message: '정말 삭제?',
         });
         expect(useUIStore.getState().modal).not.toBeNull();
-        expect(useUIStore.getState().modal!.type).toBe('confirm');
+        expect(required(useUIStore.getState().modal).type).toBe('confirm');
 
         useUIStore.getState().closeModal();
         expect(useUIStore.getState().modal).toBeNull();
@@ -391,22 +392,22 @@ describe('useServerStore', () => {
 
     it('setServers() — 배열 직접 설정', () => {
         const servers = [
-            { instance_id: 'a', name: 'A', status: 'running' },
-            { instance_id: 'b', name: 'B', status: 'stopped' },
+            { id: 'a', name: 'A', status: 'running' },
+            { id: 'b', name: 'B', status: 'stopped' },
         ];
         useServerStore.getState().setServers(servers as never);
         expect(useServerStore.getState().servers).toHaveLength(2);
-        expect((useServerStore.getState().servers[0] as unknown as Record<string, unknown>).instance_id).toBe('a');
+        expect(useServerStore.getState().servers[0].id).toBe('a');
     });
 
     it('setServers() — updater 함수 지원', () => {
         useServerStore.getState().setServers([
-            { instance_id: 'x', name: 'X', status: 'running' },
+            { id: 'x', name: 'X', status: 'running' },
         ] as never);
 
         useServerStore.getState().setServers(((prev: unknown[]) => [
             ...prev,
-            { instance_id: 'y', name: 'Y', status: 'stopped' },
+            { id: 'y', name: 'Y', status: 'stopped' },
         ]) as never);
 
         expect(useServerStore.getState().servers).toHaveLength(2);
@@ -429,50 +430,6 @@ describe('useServerStore', () => {
         expect(state.daemonReady).toBe(true);
         expect(state.initStatus).toBe('Loading modules...');
         expect(state.initProgress).toBe(50);
-    });
-
-    it('formatUptime() — 올바른 HH:MM:SS 형식', () => {
-        const now = Math.floor(Date.now() / 1000);
-        useServerStore.setState({ nowEpoch: now });
-
-        const oneHourAgo = now - 3661; // 1시간 1분 1초 전
-        const result = useServerStore.getState().formatUptime(oneHourAgo);
-        expect(result).toBe('01:01:01');
-    });
-
-    it('formatUptime() — null 입력 시 null 반환', () => {
-        expect(useServerStore.getState().formatUptime(null)).toBeNull();
-    });
-
-    it('formatUptime() — 미래 시간은 00:00:00', () => {
-        const now = Math.floor(Date.now() / 1000);
-        useServerStore.setState({ nowEpoch: now });
-
-        const future = now + 1000;
-        expect(useServerStore.getState().formatUptime(future)).toBe('00:00:00');
-    });
-
-    it('startUptimeClock() — 중복 호출 시 인터벌 중복 생성 방지', () => {
-        vi.useFakeTimers();
-        try {
-            useServerStore.getState().startUptimeClock();
-            const interval1 = useServerStore.getState()._uptimeInterval;
-            expect(interval1).not.toBeNull();
-
-            useServerStore.getState().startUptimeClock();
-            const interval2 = useServerStore.getState()._uptimeInterval;
-            expect(interval2).toBe(interval1); // 같은 인터벌
-
-            useServerStore.getState().stopUptimeClock();
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
-    it('stopUptimeClock() — 인터벌 없는 상태에서 호출해도 안전', () => {
-        expect(useServerStore.getState()._uptimeInterval).toBeNull();
-        useServerStore.getState().stopUptimeClock(); // 패닉 없음
-        expect(useServerStore.getState()._uptimeInterval).toBeNull();
     });
 
     it('_resetForTest() — 완전 리셋', () => {

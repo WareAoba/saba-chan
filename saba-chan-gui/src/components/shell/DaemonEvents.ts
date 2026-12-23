@@ -1,16 +1,11 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { ApiBody } from '../../types/daemon';
+import { SERVER_CHANGING } from '../../api/events';
 import { useServerStore } from '../../stores/useServerStore';
 import { useUIStore } from '../../stores/useUIStore';
+import type { ApiBody } from '../../types/daemon';
+import { historyEntryOf, showEventToast, showPortMoved, subscribeDaemonEvents } from '../../utils/daemonEvents';
 import { refreshNotices } from '../../utils/noticeInbox';
-import {
-    historyEntryOf,
-    SERVER_CHANGING,
-    showEventToast,
-    showPortMoved,
-    subscribeDaemonEvents,
-} from '../../utils/daemonEvents';
 
 const REFETCH_DEBOUNCE_MS = 300;
 
@@ -19,15 +14,29 @@ const REFETCH_DEBOUNCE_MS = 300;
  * 알림함은 데몬이 보관한다: 바뀌었다고 하면(`notices.changed`)·다시 붙으면(`resync`) 다시 읽는다.
  * 그리는 것은 없다. onDaemonEvent가 없으면 마운트하지 않는다 (App.tsx).
  */
-export function DaemonEvents({ onServersChanged }: { onServersChanged?: () => void }) {
+export function DaemonEvents(props: { onServersChanged?: () => void; pollOnResume?: boolean }) {
     const { t } = useTranslation('gui');
     const tRef = useRef(t);
     tRef.current = t;
-    const refetchRef = useRef(onServersChanged);
-    refetchRef.current = onServersChanged;
+    const propsRef = useRef(props);
+    propsRef.current = props;
 
     useEffect(() => {
         let timer: ReturnType<typeof setTimeout> | undefined;
+        let pending = false;
+        const refresh = () => {
+            if (document.hidden) return;
+            pending = false;
+            propsRef.current.onServersChanged?.();
+        };
+        const onVisibility = () => {
+            clearTimeout(timer);
+            if (document.hidden || !pending) return;
+            // 자동 새로고침을 켜면 App의 startPoll이 복귀 직후 한 번 읽는다.
+            if (propsRef.current.pollOnResume) pending = false;
+            else refresh();
+        };
+        document.addEventListener('visibilitychange', onVisibility);
         const nameOf = (id: string) => useServerStore.getState().servers.find((s) => s.id === id)?.name || id;
         void refreshNotices();
         const off = subscribeDaemonEvents((ev: { id?: unknown; type: string; data: ApiBody }) => {
@@ -40,7 +49,8 @@ export function DaemonEvents({ onServersChanged }: { onServersChanged?: () => vo
             if (SERVER_CHANGING.includes(ev.type) || provisionFlip) {
                 // 한꺼번에 여러 건이 와도 한 번만 다시 읽는다
                 clearTimeout(timer);
-                timer = setTimeout(() => refetchRef.current?.(), REFETCH_DEBOUNCE_MS);
+                pending = true;
+                if (!document.hidden) timer = setTimeout(refresh, REFETCH_DEBOUNCE_MS);
             }
             if (ev.type === 'action.run') {
                 // 콘솔·다른 곳에서 보낸 명령도 명령 탭의 실행 기록에 (#18)
@@ -62,6 +72,7 @@ export function DaemonEvents({ onServersChanged }: { onServersChanged?: () => vo
         });
         return () => {
             clearTimeout(timer);
+            document.removeEventListener('visibilitychange', onVisibility);
             off();
         };
     }, []);

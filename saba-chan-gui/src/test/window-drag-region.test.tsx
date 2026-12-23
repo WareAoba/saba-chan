@@ -6,7 +6,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { render } from '@testing-library/react';
+import { act, render } from '@testing-library/react';
 import type { ComponentProps, ComponentType } from 'react';
 import { describe, expect, it } from 'vitest';
 import { AppBar as AppBarFull } from '../components/shell/AppBar';
@@ -30,8 +30,10 @@ describe('창 끌기 영역', () => {
         expect(offenders.map((f) => path.relative(SRC, f))).toEqual([]);
     });
 
-    it('상단바의 로고·탭 줄·상태 칸 빈 자리를 끌어도 창이 움직인다', () => {
-        render(<AppBar page="servers" onNavigate={() => {}} noticeProps={{} as never} daemonProps={{} as never} />);
+    it('상단바의 로고·탭 줄·상태 칸 빈 자리를 끌어도 창이 움직인다', async () => {
+        await act(async () =>
+            render(<AppBar page="servers" onNavigate={() => {}} noticeProps={{} as never} daemonProps={{} as never} />),
+        );
         for (const sel of [
             '.appbar',
             '.appbar-brand',

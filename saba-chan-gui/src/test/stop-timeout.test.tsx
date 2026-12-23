@@ -1,6 +1,7 @@
 import type { ComponentProps } from 'react';
 import { act, render } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { required } from './assertions';
 import { createApi } from '../api/createApi';
 import { ServerSettingsModal } from '../components/ServerSettingsModal';
 import { setupSettingsStore } from './serverStore';
@@ -65,7 +66,7 @@ describe('정지·재시작 요청 시간 제한', () => {
         const invoke = vi.fn().mockResolvedValue({ status: 200, data: { success: true } });
         const { api } = createApi({ invoke, hub: { dispatch: vi.fn() } as never });
         await call(api);
-        return invoke.mock.calls.find(([cmd]) => cmd === 'daemon_request')![1].timeoutMs;
+        return required(invoke.mock.calls.find(([cmd]) => cmd === 'daemon_request'))[1].timeoutMs;
     };
 
     it('정지·재시작 모두 가장 긴 정지 대기보다 오래 기다린다', async () => {

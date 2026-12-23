@@ -58,7 +58,7 @@ describe('익스텐션 GUI 번들 실행이 실패했을 때', () => {
     };
     const ok = (el: HTMLScriptElement) => {
         register();
-        el.onload!(new Event('load'));
+        el.dispatchEvent(new Event('load'));
     };
 
     async function retriesAfter(firstRun: (el: HTMLScriptElement) => void) {
@@ -74,19 +74,19 @@ describe('익스텐션 GUI 번들 실행이 실패했을 때', () => {
     it('전역을 만들지 못한 번들은 같은 버전이라도 다음 목록에서 다시 요청한다', async () => {
         await retriesAfter((el: HTMLScriptElement) => {
             window.dispatchEvent(new ErrorEvent('error', { filename: el.src, error: new Error('dep missing') }));
-            el.onload!(new Event('load'));
+            el.dispatchEvent(new Event('load'));
         });
     });
 
     it('오류 없이 끝났어도 전역이 없으면 다시 요청한다', async () => {
-        await retriesAfter((el: HTMLScriptElement) => el.onload!(new Event('load')));
+        await retriesAfter((el: HTMLScriptElement) => el.dispatchEvent(new Event('load')));
     });
 
     it('전역을 먼저 등록한 뒤 throw한 번들도 성공으로 기억하지 않는다', async () => {
         await retriesAfter((el: HTMLScriptElement) => {
             register();
             window.dispatchEvent(new ErrorEvent('error', { filename: el.src, error: new Error('late throw') }));
-            el.onload!(new Event('load'));
+            el.dispatchEvent(new Event('load'));
         });
     });
 
@@ -101,7 +101,7 @@ describe('익스텐션 GUI 번들 실행이 실패했을 때', () => {
         runs.push(ok, (el: HTMLScriptElement) => {
             window.SabaExtDocker = { registerSlots: () => ({}) };
             window.dispatchEvent(new ErrorEvent('error', { filename: el.src, error: new Error('late throw') }));
-            el.onload!(new Event('load'));
+            el.dispatchEvent(new Event('load'));
             firstRan = true;
         });
         const { result } = renderHook(() => useExtensions(), { wrapper: ExtensionProvider });
@@ -129,7 +129,7 @@ describe('익스텐션 GUI 번들 실행이 실패했을 때', () => {
         runs.push((el: HTMLScriptElement) => {
             runFirst = () => {
                 window.dispatchEvent(new ErrorEvent('error', { filename: el.src, error: new Error('early throw') }));
-                el.onload!(new Event('load'));
+                el.dispatchEvent(new Event('load'));
             };
         }, ok);
         const { result } = renderHook(() => useExtensions(), { wrapper: ExtensionProvider });
@@ -151,7 +151,7 @@ describe('익스텐션 GUI 번들 실행이 실패했을 때', () => {
             runFirst = () => {
                 window.SabaExtDocker = { registerSlots: () => ({}) };
                 window.dispatchEvent(new ErrorEvent('error', { filename: el.src, error: new Error('late throw') }));
-                el.onload!(new Event('load'));
+                el.dispatchEvent(new Event('load'));
             };
         }, ok);
         const { result } = renderHook(() => useExtensions(), { wrapper: ExtensionProvider });

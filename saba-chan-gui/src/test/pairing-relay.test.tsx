@@ -2,6 +2,7 @@ import { act, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PairingCard } from '../components/discord/ConnectionView';
 import { pairingTokenSaved, usePairing } from '../components/discord/usePairing';
+import { required } from './assertions';
 
 describe('짝짓기는 저장된 릴레이 주소로만 (데몬 59a93b8)', () => {
     afterEach(() => {
@@ -109,7 +110,7 @@ describe('만료 시각과 화면 이탈 (릴레이 2차 점검 R16·R17)', () =
             started = result.current.start();
         });
         unmount();
-        resolveInit!({ code: 'C', pollSecret: 'p', expiresAt: '2999-01-01T00:00:00Z' });
+        required(resolveInit)({ code: 'C', pollSecret: 'p', expiresAt: '2999-01-01T00:00:00Z' });
         await started;
         await vi.advanceTimersByTimeAsync(10000);
         expect(window.api.relayPollPairingStatus).not.toHaveBeenCalled();

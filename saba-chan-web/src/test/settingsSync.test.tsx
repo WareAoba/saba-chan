@@ -74,9 +74,9 @@ describe('웹 서버 설정 저장의 게임 파일 반영', () => {
         );
         const bar = () => document.querySelector('.savebar');
         expect(bar()).toBeNull();
-        const motd = screen.getByRole('textbox', { name: /motd/ }) as HTMLInputElement;
+        const motd = screen.getByRole<HTMLInputElement>('textbox', { name: /motd/ });
         fireEvent.change(motd, { target: { value: 'new' } });
-        expect(bar()!.querySelector('button[type="submit"]')!.textContent).toBe('Save');
+        expect(bar()?.querySelector('button[type="submit"]')?.textContent).toBe('Save');
         fireEvent.click(screen.getByRole('button', { name: 'Revert' }));
         expect(motd.value).toBe('old');
         expect(bar()).toBeNull();

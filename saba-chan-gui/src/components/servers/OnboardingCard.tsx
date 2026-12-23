@@ -53,7 +53,7 @@ export function OnboardingCard() {
                                 {step.done ? <Icon name="check" size="xs" /> : i + 1}
                             </span>
                             <span className="onboarding-text">
-                                <strong>{t(`onboarding.step_${step.id}`)}</strong>
+                                <strong className="onboarding-step-name">{t(`onboarding.step_${step.id}`)}</strong>
                                 {current && <span className="onboarding-desc">{t(`onboarding.desc_${step.id}`)}</span>}
                                 {current && go && (
                                     <button type="button" className="btn btn-primary btn-sm" onClick={go}>

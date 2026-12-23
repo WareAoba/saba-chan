@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useTranslation } from 'react-i18next';
 import { ExtensionProvider, useExtensions } from '../contexts/ExtensionContext';
@@ -24,6 +24,7 @@ describe('실행 중에 언어를 바꾸면', () => {
         window.api.extensionI18n = vi.fn(async (_id: string, lang: string) => (words[lang] ? { hello: words[lang] } : null)) as never;
     });
     afterEach(async () => {
+        cleanup();
         for (const k of ['extensionList', 'extensionI18n']) {
             delete (window.api as unknown as Record<string, unknown>)[k];
         }

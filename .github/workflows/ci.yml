@@ -221,14 +221,14 @@ jobs:
           npm ci
           npm run typecheck
 
-      # 린트 (Biome, 오류만 막는다. 경고는 막지 않는다). GUI 접근성 규칙(a11y)은 남은 건을 정리할 때까지 뺀다
+      # 두 화면 모두 접근성을 포함해 검사한다. 오류만 빌드를 막는다.
       - name: Lint — GUI
         working-directory: saba-chan-gui
-        run: npx biome lint ./src --skip=a11y
+        run: npm run lint
 
       - name: Lint — Web
         working-directory: saba-chan-web
-        run: npx biome lint ./src
+        run: npm run lint
 
       - name: Test — GUI
         working-directory: saba-chan-gui

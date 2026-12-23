@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { useServerStore } from '../../stores/useServerStore';
@@ -46,47 +46,44 @@ function NoticeCard({ notice, onDismiss, onAction, t }: NoticeCardProps) {
         error: { icon: 'xCircle', colorClass: 'notice-type-error' },
     };
     const { icon, colorClass } = typeConfig[notice.type] || typeConfig.info;
-    const clickable = !!notice.action;
+    const action = notice.action;
     const isUpdateCard = notice.action === 'openUpdateModal';
 
     const timeStr = noticeTime(notice.timestamp, t);
 
-    const handleClick = () => {
-        if (clickable && onAction) onAction(notice.action!, notice);
-    };
+    const body = (
+        <>
+            <span className="notice-card-message">{notice.message}</span>
+            {notice.detail && <span className="notice-card-detail">{notice.detail}</span>}
+            <span className="notice-card-time">
+                {timeStr}
+                {action && <span className="notice-action-hint"> {t(noticeHintKey(action))}</span>}
+            </span>
+        </>
+    );
 
     return (
         <div
             className={clsx('notice-card', colorClass, {
                 'notice-unread': !notice.read,
-                'notice-clickable': clickable,
+                'notice-clickable': !!action,
                 'notice-update-card': isUpdateCard,
             })}
-            onClick={handleClick}
-            style={clickable ? { cursor: 'pointer' } : undefined}
         >
             <div className="notice-card-icon">
                 <Icon name={icon} size="sm" />
             </div>
-            <div className="notice-card-body">
-                <p className="notice-card-message">{notice.message}</p>
-                {notice.detail && <p className="notice-card-detail">{notice.detail}</p>}
-                <span className="notice-card-time">
-                    {timeStr}
-                    {clickable && (
-                        <span className="notice-action-hint">
-                            {' '}
-                            {t(noticeHintKey(notice.action!))}
-                        </span>
-                    )}
-                </span>
-            </div>
+            {action ? (
+                <button type="button" className="notice-card-body notice-card-action" onClick={() => onAction?.(action, notice)}>
+                    {body}
+                </button>
+            ) : (
+                <div className="notice-card-body">{body}</div>
+            )}
             <button
+                type="button"
                 className="notice-card-dismiss"
-                onClick={(e) => {
-                    e.stopPropagation();
-                    onDismiss(notice.id);
-                }}
+                onClick={() => onDismiss(notice.id)}
                 data-tooltip={t('notice_modal.dismiss')}
                 aria-label={t('notice_modal.dismiss')}
             >
@@ -109,6 +106,7 @@ interface NoticeModalProps {
 function NoticeModal({ isOpen, onClose, isClosing, onOpenUpdateModal, onOpenPatchNotes }: NoticeModalProps) {
     const { t } = useTranslation('gui');
     const [notices, setNotices] = useState<Notice[]>(loadNotices);
+    const closeRef = useRef<HTMLButtonElement>(null);
     const servers = useServerStore((s) => s.servers);
     const modules = useServerStore((s) => s.modules);
 
@@ -131,10 +129,12 @@ function NoticeModal({ isOpen, onClose, isClosing, onOpenUpdateModal, onOpenPatc
     }, [isOpen]);
 
     const handleDismiss = useCallback((id: number) => {
+        closeRef.current?.focus();
         removeNotice(id);
     }, []);
 
     const handleClearAll = useCallback(() => {
+        closeRef.current?.focus();
         clearAllNotices();
     }, []);
 
@@ -153,7 +153,7 @@ function NoticeModal({ isOpen, onClose, isClosing, onOpenUpdateModal, onOpenPatc
     };
 
     return (
-        <div className={clsx('notice-modal-container', { closing: isClosing })} onClick={(e) => e.stopPropagation()}>
+        <div className={clsx('notice-modal-container', { closing: isClosing })}>
             <div className="notice-modal-header">
                 <div className="notice-modal-title">
                     <h2>{t('notice_modal.title')}</h2>
@@ -162,6 +162,7 @@ function NoticeModal({ isOpen, onClose, isClosing, onOpenUpdateModal, onOpenPatc
                 <div className="notice-modal-actions">
                     {notices.length > 0 && (
                         <button
+                            type="button"
                             className="notice-clear-all-btn"
                             onClick={handleClearAll}
                             data-tooltip={t('notice_modal.clear_all')}
@@ -170,7 +171,7 @@ function NoticeModal({ isOpen, onClose, isClosing, onOpenUpdateModal, onOpenPatc
                             <span>{t('notice_modal.clear_all')}</span>
                         </button>
                     )}
-                    <button className="notice-modal-close" onClick={onClose}>
+                    <button type="button" ref={closeRef} className="notice-modal-close" onClick={onClose} aria-label={t('modals.close')}>
                         <Icon name="close" size="sm" />
                     </button>
                 </div>

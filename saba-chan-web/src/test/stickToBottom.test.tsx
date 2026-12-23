@@ -1,6 +1,6 @@
 import { fireEvent, render } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { useStickToBottom } from '../components/useStickToBottom';
+import { useStickToBottom } from '@gui/hooks/useStickToBottom';
 
 function Box({ lines }: { lines: string[] }) {
     const box = useStickToBottom<HTMLPreElement>(lines);

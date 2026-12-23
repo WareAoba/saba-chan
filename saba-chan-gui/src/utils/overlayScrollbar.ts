@@ -87,7 +87,7 @@ export function installOverlayScrollbars() {
     let drag: { axis: 'x' | 'y'; start: number; scroll: number } | null = null;
 
     const place = () => {
-        if (!target || !target.isConnected) {
+        if (!target?.isConnected) {
             ty.classList.remove('show');
             tx.classList.remove('show');
             return;

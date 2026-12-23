@@ -9,7 +9,9 @@ import {
 } from '../../hooks/useInstanceMaintenance';
 import type { useMultiConsole } from '../../hooks/useMultiConsole';
 import { useExtensions } from '../../contexts/ExtensionContext';
+import { usePageActive } from '../../hooks/usePageActive';
 import { useStickyClip } from '../../hooks/useStickyClip';
+import { useUptime } from '../../hooks/useUptime';
 import { extensionInstallMethod } from '../../utils/installMethod';
 import { useConsoleStore } from '../../stores/useConsoleStore';
 import { useServerSettingsStore } from '../../stores/useServerSettingsStore';
@@ -636,7 +638,8 @@ function LiveServerConsole(props: Omit<ComponentProps<typeof ServerConsole>, 'st
 
 /** 가동 시간은 1초마다 바뀐다: 상세 전체가 아니라 이 글자만 다시 그린다 */
 function Uptime({ startTime }: { startTime: number }) {
-    return useServerStore((st) => st.formatUptime(startTime));
+    const active = usePageActive();
+    return useUptime(active ? startTime : null, 2);
 }
 
 /** 정보 탭: 숫자·주소·관리 동작 */

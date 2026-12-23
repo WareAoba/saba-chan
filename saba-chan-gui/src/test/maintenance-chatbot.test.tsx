@@ -8,6 +8,7 @@ import { MaintenanceTab } from '../components/servers/MaintenanceTab';
 import { ContextMenuProvider } from '../components/ui/ContextMenu';
 import type { Server } from '../stores/useServerStore';
 import { draftProblems, fromDraft, toDraft } from '../utils/schedule';
+import { required, toastCalls } from './assertions';
 import { pickOption } from './dropdown';
 
 const t = ((k: string) => k) as unknown as TFunction;
@@ -157,7 +158,7 @@ describe('MaintenanceTab', () => {
         });
         render(<MaintenanceTab server={stopped} />);
         const bad = await screen.findByText(/cannot be opened/);
-        expect(bad.closest('li')!.textContent).toMatch(/b-manual\.zip/);
+        expect(required(bad.closest('li')).textContent).toMatch(/b-manual\.zip/);
         const restores = screen.getAllByRole<HTMLButtonElement>('button', { name: 'Restore' });
         expect(restores[0].disabled).toBe(true);
         expect(restores[0].getAttribute('data-tooltip')).toMatch(/delete/i);
@@ -177,11 +178,11 @@ describe('MaintenanceTab', () => {
                 <MaintenanceTab server={stopped} />
             </ContextMenuProvider>,
         );
-        const row = (await screen.findByText(/a-manual\.zip/)).closest('li')!;
+        const row = required((await screen.findByText(/a-manual\.zip/)).closest('li'));
         fireEvent.contextMenu(row, { clientX: 5, clientY: 5 });
         fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
         expect(window.api.instanceBackupDelete).not.toHaveBeenCalled();
-        expect(row!.querySelector('.btn-danger')).not.toBeNull();
+        expect(required(row).querySelector('.btn-danger')).not.toBeNull();
     });
 
     it('복원·백업 거절은 데몬의 영어 원문 대신 이유를 알린다', async () => {
@@ -206,12 +207,12 @@ describe('MaintenanceTab', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Restore' }));
         fireEvent.click(screen.getByRole('button', { name: 'Click to restore' }));
         await waitFor(() => expect(window.showToast).toHaveBeenCalled());
-        expect(vi.mocked(window.showToast!).mock.calls[0][0]).toMatch(/server folder/);
-        expect(vi.mocked(window.showToast!).mock.calls[0][0]).not.toMatch(/points outside/);
+        expect(toastCalls()[0][0]).toMatch(/server folder/);
+        expect(toastCalls()[0][0]).not.toMatch(/points outside/);
 
         fireEvent.click(await screen.findByRole('button', { name: /Back up now/ }));
         await waitFor(() => expect(window.showToast).toHaveBeenCalledTimes(2));
-        expect(vi.mocked(window.showToast!).mock.calls[1][0]).not.toMatch(/already running for this instance/);
+        expect(toastCalls()[1][0]).not.toMatch(/already running for this instance/);
         delete window.showToast;
     });
 
@@ -230,7 +231,7 @@ describe('MaintenanceTab', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Restore' }));
         fireEvent.click(screen.getByRole('button', { name: 'Click to restore' }));
         await waitFor(() => expect(window.showToast).toHaveBeenCalled());
-        const [text, tone] = vi.mocked(window.showToast!).mock.calls[0];
+        const [text, tone] = toastCalls()[0];
         expect(tone).toBe('warning');
         expect(text).toMatch(/2/);
         expect(text).toMatch(/link/i);
@@ -522,7 +523,7 @@ describe('ChatbotView', () => {
         const on = await screen.findByLabelText<HTMLInputElement>('Use Talking Saba-chan in this server');
         expect(on.checked).toBe(false);
         expect(await screen.findByText('Tool list load failed')).toBeTruthy();
-        fireEvent.click(screen.getAllByRole('button', { name: 'Retry' }).at(-1)!);
+        fireEvent.click(required(screen.getAllByRole('button', { name: 'Retry' }).at(-1)));
         const lol = await screen.findByLabelText<HTMLInputElement>('LoL stats');
         expect(lol.checked).toBe(false);
         expect(screen.getByLabelText('TFT stats')).toBeTruthy();

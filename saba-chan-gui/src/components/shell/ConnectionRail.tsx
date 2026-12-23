@@ -29,7 +29,7 @@ export function ConnectionRail({ daemonStatus, botStatus, botReconnecting, onDae
     const botTone = botKey === 'connecting' && botReconnecting ? 'warn' : BOT_TONE[botKey];
 
     return (
-        <div className={clsx('conn-rail', `daemon-${daemonKey}`)} role="group" aria-label={t('shell.conn_label')}>
+        <fieldset className={clsx('conn-rail', `daemon-${daemonKey}`)} aria-label={t('shell.conn_label')}>
             <button
                 type="button"
                 className={clsx('conn-node', `tone-${daemonTone}`, { pulse: daemonKey === 'checking' })}
@@ -54,6 +54,6 @@ export function ConnectionRail({ daemonStatus, botStatus, botReconnecting, onDae
                     </button>
                 </>
             )}
-        </div>
+        </fieldset>
     );
 }

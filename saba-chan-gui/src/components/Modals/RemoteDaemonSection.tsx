@@ -445,7 +445,7 @@ export function RemoteDaemonSection({ onTargetGone = reloadWindow, onSwitched = 
             </h4>
             <p className="setting-description">{t('remote_daemon.description')}</p>
 
-            {draft && (
+            {draft && settings && (
                 <>
                     <div data-spot="remote.accept" className="setting-item">
                         <label className="setting-label" htmlFor="remote-daemon-enabled">
@@ -455,12 +455,12 @@ export function RemoteDaemonSection({ onTargetGone = reloadWindow, onSwitched = 
                             <span className="setting-description">{t('remote_daemon.enabled_description')}</span>
                             <span className="setting-description remote-daemon-status" role="status">
                                 {pending.includes('save') && <SabaSpinner size="xs" />}
-                                {!settings!.enabled && t('remote_daemon.status_off')}
-                                {settings!.enabled &&
+                                {!settings.enabled && t('remote_daemon.status_off')}
+                                {settings.enabled &&
                                     status.listening &&
-                                    t('remote_daemon.status_listening', { port: settings!.port })}
+                                    t('remote_daemon.status_listening', { port: settings.port })}
                             </span>
-                            {settings!.enabled && status.published && (
+                            {settings.enabled && status.published && (
                                 <span className="setting-description">{t('remote_daemon.status_published')}</span>
                             )}
                         </label>

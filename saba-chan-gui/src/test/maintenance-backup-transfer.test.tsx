@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MaintenanceTab } from '../components/servers/MaintenanceTab';
 import type { Server } from '../stores/useServerStore';
 import * as helpers from '../utils/helpers';
+import { required } from './assertions';
 
 const server = { id: 'srv1', name: '친구들 서버', status: 'stopped' } as unknown as Server;
 const API_KEYS = ['instanceScheduleGet', 'instanceBackups', 'instanceBackupExport', 'instanceBackupImport'];
@@ -59,7 +60,7 @@ describe('백업 내보내기·가져오기', () => {
         expect(dialog.textContent).toContain("친구들 서버 (minecraft)");
         expect(dialog.textContent).toContain('2.0 KB');
         expect(window.api.instanceBackupImport).toHaveBeenCalledWith('srv1', { preview: true });
-        fireEvent.click(screen.getAllByRole('button', { name: tr('backup_import') }).find((b) => dialog.contains(b))!);
+        fireEvent.click(required(screen.getAllByRole('button', { name: tr('backup_import') }).find((b) => dialog.contains(b))));
         await waitFor(() => expect(window.api.instanceBackupImport).toHaveBeenLastCalledWith('srv1', { path: 'E:\\usb.zip' }));
         await waitFor(() => expect(toast).toHaveBeenCalledWith(tr('backup_imported'), 'success', expect.anything()));
         await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());

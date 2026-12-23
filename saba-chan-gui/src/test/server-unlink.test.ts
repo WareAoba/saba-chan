@@ -1,6 +1,6 @@
 import { act } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { setupServerStore } from './serverStore';
+import { lastModal, setupServerStore } from './serverStore';
 
 const linked = {
     id: 'a',
@@ -25,7 +25,7 @@ describe('가져온 서버 삭제(연결 해제)', () => {
     it('서버 폴더는 남는다고 알리고, 설정을 되돌릴지 그대로 둘지 고르게 한다', async () => {
         const { result, setModal } = setup([linked]);
         await act(async () => result.current.deleteServer(linked as never));
-        const modal = setModal.mock.calls.at(-1)![0];
+        const modal = lastModal(setModal);
         expect(modal.detail).toContain('D:\\Games\\pal');
         expect(modal.buttons).toHaveLength(3);
 
@@ -33,7 +33,7 @@ describe('가져온 서버 삭제(연결 해제)', () => {
         expect(window.api.instanceDelete).toHaveBeenLastCalledWith('a', { keepSettings: false });
 
         await act(async () => result.current.deleteServer(linked as never));
-        await act(async () => setModal.mock.calls.at(-1)![0].buttons[1].action());
+        await act(async () => lastModal(setModal).buttons[1].action());
         expect(window.api.instanceDelete).toHaveBeenLastCalledWith('a', { keepSettings: true });
     });
 
@@ -41,7 +41,7 @@ describe('가져온 서버 삭제(연결 해제)', () => {
         const old = { ...linked, restorable_settings: false };
         const { result, setModal } = setup([old]);
         await act(async () => result.current.deleteServer(old as never));
-        const modal = setModal.mock.calls.at(-1)![0];
+        const modal = lastModal(setModal);
         expect(modal.detail).toContain('D:\\Games\\pal');
         expect(modal.buttons).toBeUndefined();
         await act(async () => modal.onConfirm());
@@ -52,7 +52,7 @@ describe('가져온 서버 삭제(연결 해제)', () => {
         const moved = { ...linked, linked_folder: undefined };
         const { result, setModal } = setup([moved]);
         await act(async () => result.current.deleteServer(moved as never));
-        const modal = setModal.mock.calls.at(-1)![0];
+        const modal = lastModal(setModal);
         expect(modal.buttons).toHaveLength(3);
         await act(async () => modal.buttons[1].action());
         expect(window.api.instanceDelete).toHaveBeenLastCalledWith('a', { keepSettings: true });
@@ -62,16 +62,16 @@ describe('가져온 서버 삭제(연결 해제)', () => {
         vi.mocked(window.api.instanceDelete).mockResolvedValue({ success: true, linked_folder: 'D:\\Games\\pal', settings_restore_failed: 2, settings_kept_at: 'D:\\state\\unrestored-settings\\a-1' });
         const { result, setModal } = setup([linked]);
         await act(async () => result.current.deleteServer(linked as never));
-        await act(async () => setModal.mock.calls.at(-1)![0].buttons[0].action());
-        expect(setModal.mock.calls.at(-1)![0].message).toContain('D:\\state\\unrestored-settings\\a-1');
+        await act(async () => lastModal(setModal).buttons[0].action());
+        expect(lastModal(setModal).message).toContain('D:\\state\\unrestored-settings\\a-1');
     });
 
     it('일부 설정 파일을 되돌리지 못했으면 성공과 함께 알린다', async () => {
         vi.mocked(window.api.instanceDelete).mockResolvedValue({ success: true, linked_folder: 'D:\\Games\\pal', settings_restored: 1, settings_restore_failed: 1 });
         const { result, setModal } = setup([linked]);
         await act(async () => result.current.deleteServer(linked as never));
-        await act(async () => setModal.mock.calls.at(-1)![0].buttons[0].action());
-        const done = setModal.mock.calls.at(-1)![0];
+        await act(async () => lastModal(setModal).buttons[0].action());
+        const done = lastModal(setModal);
         expect(done.type).toBe('success');
         expect(done.message).toContain('1');
     });
@@ -99,6 +99,6 @@ describe('일반 서버 삭제', () => {
         const plain = { id: 'b', name: 'B', module: 'game', status: 'stopped' };
         const { result, setModal } = setup([plain]);
         await act(async () => result.current.deleteServer(plain as never));
-        expect(setModal.mock.calls.at(-1)![0].detail).toMatch(/delete_detail|지워져|deleted/);
+        expect(lastModal(setModal).detail).toMatch(/delete_detail|지워져|deleted/);
     });
 });

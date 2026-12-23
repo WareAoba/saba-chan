@@ -8,29 +8,44 @@ const FRAME_MS = 33;
 
 const prefersReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
 
-/** 보일 때만 draw(t) 를 30fps 로 부르는 고리. draw 는 처음 한 번은 꼭 불린다 */
+/** 보일 때만 30fps로 그린다. 화면 밖에서는 프레임 예약도 멈춘다. */
 function loop(el: Element, draw: (t: number) => void) {
     const still = prefersReducedMotion();
     let visible = true;
     let prev = 0;
-    let raf = 0;
+    let raf: number | null = null;
     let stopped = false;
-    const io = typeof IntersectionObserver === 'function'
-        ? new IntersectionObserver(([e]) => { visible = e.isIntersecting; })
-        : null;
-    io?.observe(el);
     const tick = (t: number) => {
-        if (stopped) return;
-        if (!prev || (visible && !document.hidden && t - prev >= FRAME_MS)) {
+        raf = null;
+        if (stopped || !visible || document.hidden) return;
+        if (!prev || t - prev >= FRAME_MS) {
             prev = t || 1;
             draw(still ? 40000 : t);
         }
         if (!still) raf = requestAnimationFrame(tick);
     };
-    raf = requestAnimationFrame(tick);
+    const sync = () => {
+        if (stopped || !visible || document.hidden) {
+            if (raf !== null) cancelAnimationFrame(raf);
+            raf = null;
+        } else if (raf === null && (!still || !prev)) {
+            raf = requestAnimationFrame(tick);
+        }
+    };
+    const io = typeof IntersectionObserver === 'function'
+        ? new IntersectionObserver(([e]) => { visible = e.isIntersecting; sync(); })
+        : null;
+    io?.observe(el);
+    document.addEventListener('visibilitychange', sync);
+    sync();
     return {
-        redraw() { prev = 0; if (still) raf = requestAnimationFrame(tick); },
-        stop() { stopped = true; cancelAnimationFrame(raf); io?.disconnect(); },
+        redraw() { prev = 0; sync(); },
+        stop() {
+            stopped = true;
+            sync();
+            io?.disconnect();
+            document.removeEventListener('visibilitychange', sync);
+        },
     };
 }
 
@@ -165,22 +180,33 @@ export function startAurora(canvas: HTMLCanvasElement) {
     const gl = canvas.getContext?.('webgl', { premultipliedAlpha: true, alpha: true, antialias: false });
     if (!gl) return () => {};
     const compile = (type: number, src: string) => {
-        const s = gl.createShader(type)!;
+        const s = gl.createShader(type);
+        if (!s) return null;
         gl.shaderSource(s, src);
         gl.compileShader(s);
-        return gl.getShaderParameter(s, gl.COMPILE_STATUS) ? s : null;
+        if (gl.getShaderParameter(s, gl.COMPILE_STATUS)) return s;
+        gl.deleteShader(s);
+        return null;
     };
     const vs = compile(gl.VERTEX_SHADER, VERTEX);
+    if (!vs) return () => {};
     const fs = compile(gl.FRAGMENT_SHADER, FRAGMENT);
-    if (!vs || !fs) return () => {};
-    const prog = gl.createProgram()!;
-    gl.attachShader(prog, vs);
-    gl.attachShader(prog, fs);
-    gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return () => {};
-    // biome-ignore lint/correctness/useHookAtTopLevel: WebGL 메서드이지 React 훅이 아니다
-    gl.useProgram(prog);
-    const buf = gl.createBuffer();
+    const prog = fs && gl.createProgram();
+    if (prog && fs) {
+        gl.attachShader(prog, vs);
+        gl.attachShader(prog, fs);
+        gl.linkProgram(prog);
+    }
+    gl.deleteShader(vs);
+    if (fs) gl.deleteShader(fs);
+    if (!prog) return () => {};
+    const buf = gl.getProgramParameter(prog, gl.LINK_STATUS) ? gl.createBuffer() : null;
+    if (!buf) {
+        gl.deleteProgram(prog);
+        return () => {};
+    }
+    const setProgram = gl.useProgram.bind(gl);
+    setProgram(prog);
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     const loc = gl.getAttribLocation(prog, 'p');
@@ -209,9 +235,8 @@ export function startAurora(canvas: HTMLCanvasElement) {
         l.stop();
         window.removeEventListener('resize', onResize);
         // 컨텍스트는 버리지 않는다: 같은 캔버스로 다시 열면 getContext 가 같은 컨텍스트를 돌려준다
+        setProgram(null);
         gl.deleteBuffer(buf);
         gl.deleteProgram(prog);
-        gl.deleteShader(vs);
-        gl.deleteShader(fs);
     };
 }

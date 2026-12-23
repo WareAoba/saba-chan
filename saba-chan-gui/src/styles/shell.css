@@ -101,6 +101,7 @@
 .conn-rail {
     display: inline-flex;
     align-items: center;
+    min-width: 0;
     height: 30px;
     padding: 0 var(--sp-1);
     border-radius: var(--r-pill);
@@ -204,6 +205,9 @@
     background: color-mix(in oklab, var(--stop) 18%, transparent);
     color: var(--stop);
 }
+.console-popout-titlebar .appbar-window {
+    margin-left: 0;
+}
 /* 맥: 신호등이 상단바 왼쪽 위에 겹친다 (window.rs `frame`). 앱 창 버튼은 숨기고 그 자리를 비운다 */
 :root[data-platform='mac'] .appbar-window {
     display: none;
@@ -252,16 +256,16 @@
     content-visibility: hidden;
     pointer-events: none;
 }
-/* 다시 보일 때 페이지 들어오는 움직임을 처음부터 (.page의 page-in) */
-.app-page[hidden] > .page {
-    animation: none;
-}
 .page {
     flex: 1;
     min-width: 0;
     min-height: 0;
     display: flex;
     animation: page-in var(--dur) var(--ease);
+}
+/* 다시 보일 때 페이지 들어오는 움직임을 처음부터 (.page의 page-in) */
+.app-page[hidden] > .page {
+    animation: none;
 }
 .page-scroll {
     overflow-y: auto;
@@ -521,7 +525,7 @@
 .server-row-icon > img,
 .detail-icon > img,
 .as-game-icon > img,
-.ss-catalog-top .ss-card-icon > img {
+.ss-catalog-top img {
     width: var(--module-icon-size);
     height: auto;
     aspect-ratio: 1;
@@ -604,8 +608,6 @@
     color: var(--warn);
 }
 .server-row-action {
-    border-color: var(--line);
-    background: var(--surface-gradient);
     box-shadow: var(--shadow-raised);
 }
 .server-row-action.action-start {
@@ -748,11 +750,6 @@
     flex: 1 1 0;
     min-height: 0;
 }
-.server-detail--fit > .detail-body > .term {
-    flex: 1;
-    height: auto;
-    min-height: 240px;
-}
 
 /* ── 콘솔 (눌린 화면) ── */
 .term {
@@ -765,6 +762,18 @@
     border: 1px solid var(--line);
     box-shadow: var(--shadow-inset);
     overflow: hidden;
+}
+.console-popout-body .term {
+    flex: 1;
+    height: auto;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+}
+.server-detail--fit > .detail-body > .term {
+    flex: 1;
+    height: auto;
+    min-height: 240px;
 }
 .term-output {
     flex: 1;
@@ -819,6 +828,11 @@
     justify-content: space-between;
     gap: var(--sp-2);
     padding: var(--sp-3) var(--sp-3) 0;
+}
+.term-levels,
+.term-quick {
+    min-width: 0;
+    border: 0;
 }
 .term-levels {
     display: flex;
@@ -1194,20 +1208,10 @@
     color: var(--accent);
     background: var(--accent-soft);
 }
-.console-popout-titlebar .appbar-window {
-    margin-left: 0;
-}
 .console-popout-body {
     display: flex;
     flex: 1;
     min-height: 0;
-}
-.console-popout-body .term {
-    flex: 1;
-    height: auto;
-    border: none;
-    border-radius: 0;
-    box-shadow: none;
 }
 
 /* ── 맨 아래 활동 줄: 방금 실행된 서버 명령 한 줄, 펼치면 데몬 콘솔 ── */
@@ -1418,9 +1422,6 @@ button.activity-line:hover {
     -webkit-user-select: text;
     user-select: text;
 }
-.info-fact dd code {
-    font-size: var(--fs-sm);
-}
 .info-folder {
     display: flex;
     align-items: center;
@@ -1436,19 +1437,15 @@ button.activity-line:hover {
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+.info-fact code {
+    font-size: var(--fs-sm);
+}
 /* 점검 카드: 단추는 한 줄, 결과는 그 아래 */
 .info-check > .ss-rows {
     display: flex;
     flex-flow: row wrap;
     align-items: center;
     gap: var(--sp-2);
-}
-.info-check .server-check {
-    display: contents;
-}
-.info-check .server-check > :not(.server-check-actions) {
-    flex-basis: 100%;
-    order: 1;
 }
 
 /* ── 박아 넣은 옛 화면들 (서버 설정·설정·디스코드) ── */
@@ -1490,31 +1487,11 @@ button.activity-line:hover {
     scrollbar-gutter: stable;
     padding: var(--sp-6);
 }
-.settings-page .settings-modal-content > * {
+.settings-modal-content > .settings-tab-content,
+.settings-modal-content > .saba-savebar {
     max-width: 1080px;
     width: 100%;
     margin-inline: auto;
-}
-/* 사이드바 좁게: 왼쪽 목록 칸을 좁히고 줄을 촘촘하게, 줄 아래 보조 글은 감춘다 */
-:root[data-sidebar-compact='on'] {
-    --list-w: 220px;
-}
-:root[data-sidebar-compact='on'] .server-list-pane .server-row {
-    padding-block: var(--sp-1-5);
-    gap: var(--sp-2);
-}
-:root[data-sidebar-compact='on'] .server-list-pane .server-row-icon {
-    width: 32px;
-    height: 32px;
-    border-radius: 10px;
-}
-:root[data-sidebar-compact='on'] .server-list-pane .server-row-sub {
-    display: none;
-}
-/* 디스코드 서버 아이콘(Avatar)은 크기를 직접 정한다: 좁게 모드의 작은 칸에 맞춘다 (안 그러면 칸을 넘어 글자를 덮는다) */
-:root[data-sidebar-compact='on'] .server-list-pane .server-row-icon > .dc-avatar {
-    width: 100% !important;
-    height: 100% !important;
 }
 /* 콘솔 줄 접기를 끄면 긴 줄은 가로로 넘긴다 */
 .term-output.no-wrap {
@@ -1706,9 +1683,6 @@ button.activity-line:hover {
     min-height: 36px;
     gap: var(--sp-3);
 }
-.bg-pop-facts > div + div {
-    border-top: 1px solid var(--line);
-}
 .bg-pop-facts dt {
     color: var(--text-2);
     font-size: 12px;
@@ -1773,7 +1747,6 @@ button.activity-line:hover {
     gap: var(--sp-0-5);
     font-size: 12px;
 }
-.module-failures li span,
 .notice-detail {
     display: block;
     color: var(--text-2);
@@ -1865,7 +1838,7 @@ button.activity-line:hover {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
 }
-.controllers-list .controllers-name strong {
+.controllers-name strong {
     overflow-wrap: anywhere;
 }
 .controllers-list .controllers-discord {
@@ -1927,7 +1900,7 @@ button.activity-line:hover {
 .dc-nav-row .server-row-icon {
     color: var(--text-2);
 }
-.dc-nav-row .server-row-sub .status-chip-dot {
+.dc-nav-row .status-chip-dot {
     display: inline-block;
 }
 .dc-nav-group {
@@ -1942,7 +1915,6 @@ button.activity-line:hover {
     min-height: 28px;
 }
 .dc-nav-add {
-    width: 28px;
     height: 28px;
 }
 .dc-nav-nodes {
@@ -1978,9 +1950,6 @@ button.activity-line:hover {
 }
 .dc-sleep-corner.waking {
     opacity: 0.9;
-}
-.dc-sleep-corner + .dc-save-state {
-    margin-left: var(--sp-2);
 }
 @media (prefers-reduced-motion: reduce) {
     .dc-sleep-corner {
@@ -2209,11 +2178,12 @@ button.activity-line:hover {
     font-size: var(--fs-xs);
     color: var(--text-3);
     align-self: flex-start;
-}
-.dc-save-state {
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
+}
+.dc-sleep-corner + .dc-save-state {
+    margin-left: var(--sp-2);
 }
 
 .dc-tab {
@@ -2319,9 +2289,6 @@ button.activity-line:hover {
     background: var(--bg-1);
     overflow: hidden;
 }
-.dc-list > li + li {
-    border-top: 1px solid var(--line);
-}
 .dc-list-row {
     display: flex;
     align-items: center;
@@ -2329,9 +2296,6 @@ button.activity-line:hover {
     padding: var(--sp-2-5) var(--sp-4);
     width: 100%;
     transition: opacity var(--dur-fast) var(--ease);
-}
-.dc-list-row.dim .dc-list-text {
-    opacity: 0.55;
 }
 /* 숫자 칸 뒤의 단위 (분) */
 .ss-with-unit {
@@ -2393,6 +2357,9 @@ button.activity-line:hover {
     min-width: 0;
     display: flex;
     flex-direction: column;
+}
+.dc-list-text.dim {
+    opacity: 0.55;
 }
 .dc-list-name {
     font-weight: 600;
@@ -3014,9 +2981,6 @@ button.activity-line:hover {
     min-width: 0;
     font-weight: 600;
 }
-.dc-ladder-block .dc-mini-actions {
-    margin-left: auto;
-}
 /* 이름: 누르면 고칠 칸이 열린다. 끌기는 이름 위에서도 된다 */
 .dc-ladder-rename {
     display: inline-flex;
@@ -3149,6 +3113,9 @@ button.dc-ladder-chip.is-fixed {
 .dc-mini-actions {
     display: flex;
     gap: var(--sp-1);
+}
+.dc-ladder-block .dc-mini-actions {
+    margin-left: auto;
 }
 
 .dc-field-error {
@@ -3320,6 +3287,26 @@ button.dc-ladder-chip.is-fixed {
     background: none;
     border: none;
 }
+/* 사이드바 좁게: 왼쪽 목록 칸을 좁히고 줄을 촘촘하게, 줄 아래 보조 글은 감춘다 */
+:root[data-sidebar-compact='on'] {
+    --list-w: 220px;
+}
+:root[data-sidebar-compact='on'] .server-list-pane .server-row {
+    padding-block: var(--sp-1-5);
+    gap: var(--sp-2);
+}
+:root[data-sidebar-compact='on'] .server-list-pane .server-row-icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+}
+:root[data-sidebar-compact='on'] .server-list-pane .server-row-sub {
+    display: none;
+}
+/* 디스코드 서버 아이콘(Avatar)은 크기를 직접 정한다: 좁게 모드의 작은 칸에 맞춘다 (안 그러면 칸을 넘어 글자를 덮는다) */
+:root[data-sidebar-compact='on'] .server-list-pane .server-row-icon > .dc-avatar {
+    --dc-avatar-size: 100%;
+}
 .dc-view > .segmented,
 .sticky-head > .segmented {
     align-self: flex-start;
@@ -3337,13 +3324,6 @@ button.dc-ladder-chip.is-fixed {
     padding: var(--sp-3) 0;
     background: var(--bg-0);
 }
-/* 위에 뒤로 가기 단추가 없으면 칸 위 여백(.server-detail padding)까지 덮어, 처음 자리와 붙은 자리가 같게 한다.
-   그래야 스크롤을 시작해도 카드가 조금도 움직이지 않는다 */
-.server-detail > .dc-view:first-child > .sticky-head,
-.server-detail > .sticky-head:first-child {
-    margin-top: calc(-1 * var(--sp-6));
-    padding-top: var(--sp-6);
-}
 /* 세로 flex 안에서 줄어들어 겹치지 않게 */
 .dc-nav-row,
 .dc-view > *,
@@ -3351,6 +3331,13 @@ button.dc-ladder-chip.is-fixed {
 .dc-tab > *,
 .dc-list > li {
     flex-shrink: 0;
+}
+/* 위에 뒤로 가기 단추가 없으면 칸 위 여백(.server-detail padding)까지 덮어, 처음 자리와 붙은 자리가 같게 한다.
+   그래야 스크롤을 시작해도 카드가 조금도 움직이지 않는다 */
+.server-detail > .dc-view:first-child > .sticky-head,
+.server-detail > .sticky-head:first-child {
+    margin-top: calc(-1 * var(--sp-6));
+    padding-top: var(--sp-6);
 }
 /* 전역 button 높이(36px)를 쓰지 않는 카드형 버튼 */
 .dc-nav-row,
@@ -3681,9 +3668,6 @@ button.appbar-pill:focus-visible {
     border: 1px solid var(--line);
     transition: opacity var(--dur-fast) var(--ease);
 }
-.mt-task.off .mt-task-fields {
-    opacity: 0.55;
-}
 .mt-task-head {
     display: flex;
     align-items: center;
@@ -3703,6 +3687,9 @@ button.appbar-pill:focus-visible {
     display: flex;
     flex-wrap: wrap;
     gap: var(--sp-3) var(--sp-4);
+}
+.mt-task.off .mt-task-fields {
+    opacity: 0.55;
 }
 .mt-field {
     display: flex;
@@ -4092,14 +4079,6 @@ button.appbar-pill:focus-visible {
     gap: var(--sp-1);
     min-width: 0;
 }
-.dc-mod .dc-field .dc-field-label {
-    flex: none;
-    flex-direction: row;
-    align-items: center;
-    gap: var(--sp-1);
-    font-size: var(--fs-sm);
-    color: var(--text-2);
-}
 .dc-mod-fields {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
@@ -4108,6 +4087,14 @@ button.appbar-pill:focus-visible {
 /* 이름표 줄 높이를 고정해 새로고침 버튼이 있는 칸도 입력칸이 같은 선에서 시작한다 */
 .dc-mod-fields .dc-field-label {
     height: 20px;
+}
+.dc-mod .dc-field .dc-field-label {
+    flex: none;
+    flex-direction: row;
+    align-items: center;
+    gap: var(--sp-1);
+    font-size: var(--fs-sm);
+    color: var(--text-2);
 }
 .dc-mod-fields .dc-field-label .icon-btn {
     --btn-height: 20px;
@@ -4666,8 +4653,8 @@ button.appbar-pill:focus-visible {
     align-items: center;
     gap: var(--sp-2);
 }
-.palette-section:first-of-type .palette-grp,
-.palette-hl + .palette-grp {
+.palette-hl + .palette-grp,
+.palette-section:first-of-type .palette-grp {
     margin-top: var(--sp-0-5);
 }
 .palette-grp .n {
@@ -4990,7 +4977,7 @@ button.appbar-pill:focus-visible {
 .palette-done .muted {
     color: var(--text-3);
 }
-.palette-done.ok svg {
+.palette-done > svg {
     color: var(--ok);
 }
 .palette-done svg circle {
@@ -5137,6 +5124,13 @@ button.appbar-pill:focus-visible {
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
+}
+.info-check .server-check {
+    display: contents;
+}
+.info-check .server-check > :not(.server-check-actions) {
+    flex-basis: 100%;
+    order: 1;
 }
 .server-check-actions {
     display: flex;
@@ -5409,7 +5403,7 @@ button.appbar-pill:focus-visible {
     border-color: var(--accent);
     color: var(--accent);
 }
-.onboarding-step.done strong {
+.onboarding-step.done .onboarding-step-name {
     font-weight: 500;
     color: var(--text-2);
 }
@@ -6608,4 +6602,10 @@ button.appbar-pill:focus-visible {
 }
 .server-address-error {
     color: var(--danger);
+}
+
+/* 목록 항목 사이의 구분선 */
+.bg-pop-facts > div + div,
+.dc-list > li + li {
+    border-top: 1px solid var(--line);
 }

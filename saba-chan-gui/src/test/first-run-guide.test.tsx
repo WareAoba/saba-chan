@@ -112,7 +112,7 @@ describe('가이드가 게임 서버를 고르게 할 때', () => {
         useUIStore.getState()._resetForTest();
         useSettingsStore.setState({ settingsReady: true, closedGuides: [] });
         const servers = Array.from({ length: 6 }, (_, i) => ({ id: `s${i}`, name: `srv${i}`, module: 'minecraft', status: 'stopped' }));
-        await act(async () =>
+        const { unmount } = await act(async () =>
             render(<ServersPage servers={servers} modules={[]} onAddServer={vi.fn()} drag={{ cardRefs: { current: {} } }} />),
         );
         fireEvent.change(screen.getByPlaceholderText('Find a server'), { target: { value: 'srv5' } });
@@ -123,6 +123,7 @@ describe('가이드가 게임 서버를 고르게 할 때', () => {
         });
         expect(screen.getAllByRole('option')).toHaveLength(6);
         expect(useUIStore.getState().activeServerId).toBeNull();
+        unmount();
         useGuideStore.setState({ active: null });
     });
 });

@@ -102,20 +102,20 @@ function GeneralTab({
     const showSaba = section !== 'server';
     const showServer = section !== 'saba';
     const module = modules.find((m) => m.name === settingsServer.module);
-    const hasModuleSettings = (module?.settings?.fields?.length ?? 0) > 0;
+    const moduleFields = module?.settings?.fields ?? [];
     const modNs = `mod_${settingsServer.module}`;
     // 설치된 버전에 없는 설정 (데몬이 계산한 version_hidden): 그리지 않고 설정 탭 아래 안내 줄로 알린다
     const versionHidden = new Set(settingsServer.version_hidden || []);
     const versionHiddenFields =
-        showServer && hasModuleSettings
-            ? module!.settings!.fields.filter((f) => versionHidden.has(f.name) && f.group !== 'saba-chan')
+        showServer
+            ? moduleFields.filter((f) => versionHidden.has(f.name) && f.group !== 'saba-chan')
             : [];
     // visible_when으로 숨긴 설정은 그리지 않는다 (값은 지우지 않는다)
     const hidden = new Set([
-        ...(hasModuleSettings ? hiddenFields(module!.settings!.fields, settingsValues, unsetSettings) : []),
+        ...hiddenFields(moduleFields, settingsValues, unsetSettings),
         ...versionHidden,
     ]);
-    const fields = hasModuleSettings ? module!.settings!.fields.filter((f) => !hidden.has(f.name)) : [];
+    const fields = moduleFields.filter((f) => !hidden.has(f.name));
     const sabaFields = showSaba ? fields.filter((f) => f.group === 'saba-chan') : [];
     const basicFields = showServer ? fields.filter((f) => !f.group || f.group === 'basic') : [];
     const folds = showServer ? foldGroups(fields) : [];
@@ -327,7 +327,7 @@ function GeneralTab({
                 </Card>
             )}
 
-            {showServer && !basicFields.length && !folds.length && (section === 'server' || !hasModuleSettings) && (
+            {showServer && !basicFields.length && !folds.length && (section === 'server' || !moduleFields.length) && (
                 <div className="empty-inline">
                     <Icon name="settings" size="lg" />
                     <p>{t('server_settings.no_settings')}</p>

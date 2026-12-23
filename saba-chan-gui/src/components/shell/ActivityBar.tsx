@@ -1,11 +1,13 @@
 import type { TFunction } from 'i18next';
 import clsx from 'clsx';
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ApiBody } from '../../types/daemon';
 import { type AuditEntry as AuditRecord, auditWhat } from '../../utils/audit';
+import { useStickToBottom } from '../../hooks/useStickToBottom';
+import { watchDaemonLog } from '../../utils/consoleStream';
 import { auditEntryOf, eventsLive, subscribeDaemonEvents } from '../../utils/daemonEvents';
-import { connectStream, STREAM_RETRY_MS } from '../../utils/poll';
+import { startPoll } from '../../utils/poll';
 import { type DaemonLogEntry, DaemonLogLine } from '../DaemonLogLine';
 import { Icon } from '../Icon';
 import { Popover } from '../ui/Popover';
@@ -16,7 +18,6 @@ interface AuditEntry extends AuditRecord {
     instanceId: string;
     instance?: string;
 }
-
 
 export const ACTIVITY_POLL_MS = 3000;
 /** 이벤트 스트림이 있으면 놓친 것만 메우는 느린 폴링 */
@@ -48,103 +49,34 @@ function DaemonConsole() {
     const { t, i18n } = useTranslation('gui');
     const [lines, setLines] = useState<DaemonLogEntry[]>([]);
     const [error, setError] = useState<string | null>(null);
-    const outputRef = useRef<HTMLDivElement>(null);
-    const stickRef = useRef(true);
+    const box = useStickToBottom<HTMLDivElement>(lines);
 
     // 언어가 바뀌어도 폴링을 다시 시작하지 않는다 (받은 줄이 겹치지 않게)
     const tRef = useRef(t);
     tRef.current = t;
 
-    useEffect(() => {
-        let alive = true;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        let next: number | undefined; // 처음엔 최근 것부터, 그 뒤로는 받은 다음 id부터 (since는 그 id를 포함한다)
-        let epoch: number | undefined; // 데몬 로그 버퍼 세대. 데몬이 다시 켜지면 id가 1부터라 바뀌면 처음부터 다시 받는다
-        let closeStream: (() => void) | null = null;
-        let streamRetryAt = 0;
-        const add = (got: DaemonLogEntry[], replace: boolean) => {
-            if (got.length) next = got[got.length - 1].id + 1;
+    useEffect(() => watchDaemonLog(
+        window.api,
+        CONSOLE_POLL_MS,
+        (got, replace) => {
+            setError(null);
             if (!got.length && !replace) return;
             setLines((prev) => {
                 const all = replace ? got : prev.concat(got);
                 return all.length > CONSOLE_MAX ? all.slice(-CONSOLE_MAX) : all;
             });
-        };
-        const later = () => {
-            if (alive) timer = setTimeout(poll, CONSOLE_POLL_MS);
-        };
-        /** 받은 다음부터 스트림으로 받는다. 열지 못하면(연결 실패·릴레이 경유) 한동안 기다리는 조회로 읽는다 */
-        const stream = async () => {
-            // 스트림이 없는 브리지(개발용 가짜 API)도 null로 받는다
-            const open = () =>
-                window.api.daemonConsoleStream(
-                    { since: next, epoch },
-                    (body) => {
-                        const res = body as { epoch?: number; reset?: boolean; lines?: DaemonLogEntry[] };
-                        if (!alive) return;
-                        if (res?.epoch !== undefined) epoch = res.epoch;
-                        if (Array.isArray(res?.lines)) add(res.lines, res.reset === true);
-                    },
-                    () => {
-                        closeStream = null;
-                        streamRetryAt = Date.now() + STREAM_RETRY_MS;
-                        later();
-                    },
-                );
-            const close = await connectStream(open);
-            if (!alive) return close?.();
-            if (close) closeStream = close;
-            else {
-                streamRetryAt = Date.now() + STREAM_RETRY_MS;
-                later();
-            }
-        };
-        const poll = async () => {
-            try {
-                // 이어 읽을 때는 새 줄이 생길 때까지 데몬이 붙잡게 한다
-                let res = await window.api.daemonConsole(next === undefined ? {} : { since: next, wait: CONSOLE_WAIT_S });
-                if (next !== undefined && res?.epoch !== undefined && res.epoch !== epoch) {
-                    next = undefined;
-                    setLines([]);
-                    res = await window.api.daemonConsole({});
-                }
-                if (res?.epoch !== undefined) epoch = res.epoch;
-                const got = Array.isArray(res?.lines) ? res.lines : null;
-                if (!alive) return;
-                if (!got) throw new Error(res?.error || tRef.current('activity.console_failed'));
-                setError(null);
-                add(got, false);
-                if (Date.now() >= streamRetryAt) return void stream();
-            } catch (err) {
-                if (alive) setError((err as Error).message || String(err));
-            }
-            later();
-        };
-        poll();
-        return () => {
-            alive = false;
-            clearTimeout(timer);
-            closeStream?.();
-        };
-    }, []);
-
-    // 맨 아래를 보고 있을 때만 새 줄을 따라 내려간다
-    // biome-ignore lint/correctness/useExhaustiveDependencies: 줄 수가 바뀔 때만 스크롤
-    useLayoutEffect(() => {
-        const el = outputRef.current;
-        if (el && stickRef.current) el.scrollTop = el.scrollHeight;
-    }, [lines.length]);
+        },
+        CONSOLE_WAIT_S,
+        (message) => setError(message || tRef.current('activity.console_failed')),
+    ), []);
 
     return (
         <div
             className="activity-console"
-            ref={outputRef}
+            ref={box.ref}
             role="log"
             aria-label={t('activity.console_title')}
-            onScroll={(e) => {
-                const el = e.currentTarget;
-                stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-            }}
+            onScroll={box.onScroll}
         >
             {error && <div className="activity-console-error">{error}</div>}
             {lines.length === 0 && !error && (
@@ -205,31 +137,29 @@ export function ActivityBar() {
 
     useEffect(() => {
         let alive = true;
-        let timer: ReturnType<typeof setTimeout> | undefined;
+        let revision = 0;
         const fetchLast = async () => {
+            const requested = ++revision;
             try {
                 const res = await window.api.auditList({ limit: 1 });
-                if (alive && Array.isArray(res?.entries)) setLast(res.entries[0] || null);
+                if (alive && requested === revision && Array.isArray(res?.entries)) setLast(res.entries[0] || null);
             } catch {
                 // 데몬이 잠깐 안 받아도 마지막 줄은 그대로 둔다
             }
         };
-        const poll = async () => {
-            if (!document.hidden) await fetchLast();
-            if (alive) timer = setTimeout(poll, eventsLive() ? ACTIVITY_SLOW_POLL_MS : ACTIVITY_POLL_MS);
-        };
+        const stop = startPoll(fetchLast, () => (eventsLive() ? ACTIVITY_SLOW_POLL_MS : ACTIVITY_POLL_MS));
         const off = subscribeDaemonEvents((ev: { type: string; data: ApiBody }) => {
             if (!alive) return;
             if (ev.type === 'action.run') {
+                revision++;
                 setLast(auditEntryOf(ev.data) as AuditEntry);
             } else if (ev.type === 'resync') {
-                fetchLast();
+                stop.refresh();
             }
         });
-        poll();
         return () => {
             alive = false;
-            clearTimeout(timer);
+            stop();
             off();
         };
     }, []);
@@ -244,13 +174,12 @@ export function ActivityBar() {
         setRecent(true);
         setNow(Date.now());
         const timer = setTimeout(() => setRecent(false), Math.min(left, RECENT_SHOW_MS));
-        // 명령을 보이는 동안에만 "몇 초 전"이 흐른다 (기본 문구에는 시간이 없다)
-        const clock = setInterval(() => !document.hidden && setNow(Date.now()), ACTIVITY_POLL_MS);
-        return () => {
-            clearTimeout(timer);
-            clearInterval(clock);
-        };
+        return () => clearTimeout(timer);
     }, [lastKey]);
+
+    useEffect(() => {
+        if (recent) return startPoll(() => setNow(Date.now()), ACTIVITY_POLL_MS, { immediate: false });
+    }, [recent]);
 
     const toggle = () => setOpen(!open);
 

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AddInstanceMigration } from '../components/Modals/AddInstanceMigration';
 import type { ModuleInfo } from '../types/daemon';
@@ -62,8 +62,8 @@ describe('AddInstanceMigration 폴더 스캔', () => {
         // 기본은 그 자리에 연결
         expect(screen.getByRole('radio', { name: /Keep current folder/ }).getAttribute('aria-checked')).toBe('true');
         fireEvent.click(screen.getByRole('radio', { name: /Move into Saba-chan folder/ }));
-        fireEvent.click(screen.getByText('Import'));
-        await vi.waitFor(() => expect(onAddServer).toHaveBeenCalled());
+        await act(async () => fireEvent.click(screen.getByText('Import')));
+        expect(onAddServer).toHaveBeenCalled();
         expect(onAddServer.mock.calls[0][0]).toMatchObject({ migration_source: '/srv/old', migration_mode: 'move' });
     });
 

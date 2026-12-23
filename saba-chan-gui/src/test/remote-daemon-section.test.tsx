@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { required } from './assertions';
 import { olderVersion, RemoteDaemonSection } from '../components/Modals/RemoteDaemonSection';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { pickOption } from './dropdown';
@@ -31,7 +32,7 @@ const vps = {
 const vpsDaemon = { hostId: 'host-b', name: 'vps', label: '김마무(vps)', address: '203.0.113.24', port: 57480, pairedAt: '2026-11-08T09:12:00Z' };
 
 const cards = () => screen.getByRole('list', { name: 'My PCs' });
-const card = (name: string) => within(cards()).getByText(name).closest('li')!;
+const card = (name: string) => required(within(cards()).getByText(name).closest('li'));
 // 카드마다 수정 버튼 하나: 업데이트·지우기는 그 창 안에 있다
 const openEdit = async (name: string) => {
     await act(async () => fireEvent.click(within(card(name)).getByRole('button', { name: 'Edit' })));
@@ -482,7 +483,7 @@ describe('설정 > 연결: 원격 데몬 (/api/remote/*)', () => {
         vi.mocked(window.api.remoteDaemons).mockResolvedValue({ daemons: [vpsDaemon] });
         await act(async () => render(<RemoteDaemonSection />));
         const dialog = await openEdit('김마무(vps)');
-        const title = dialog.querySelector('.saba-dialog-title')!;
+        const title = required(dialog.querySelector('.saba-dialog-title'));
         expect(within(title as HTMLElement).getByRole('textbox', { name: 'PC name' })).toHaveValue('vps');
         await act(async () => fireEvent.click(within(title as HTMLElement).getByRole('button', { pressed: false })));
         await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Save' })));

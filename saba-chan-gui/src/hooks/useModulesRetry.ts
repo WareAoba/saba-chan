@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useServerStore } from '../stores/useServerStore';
+import { startPoll } from '../utils/poll';
 
 const RETRY_MS = 15_000;
 
@@ -11,8 +12,11 @@ export function useModulesRetry(daemonStatus: string) {
     const loaded = useServerStore((s) => s.modulesLoaded);
     useEffect(() => {
         if (daemonStatus !== 'running' || loaded) return;
-        useServerStore.getState().fetchModules();
-        const timer = setInterval(() => useServerStore.getState().fetchModules({ quiet: true }), RETRY_MS);
-        return () => clearInterval(timer);
+        let quiet = false;
+        return startPoll(() => {
+            const pending = useServerStore.getState().fetchModules({ quiet });
+            quiet = true;
+            return pending;
+        }, RETRY_MS);
     }, [daemonStatus, loaded]);
 }

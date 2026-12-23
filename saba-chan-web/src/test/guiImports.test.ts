@@ -14,11 +14,17 @@ const ALLOWED = new Set([
     '@gui/utils/localizedText',
     // 주기 읽기 (숨으면 쉬고 보이면 바로 읽기, 앱과 같다)
     '@gui/utils/poll',
+    // 가동 시간 표시가 떠 있는 동안만 쓰는 시계
+    '@gui/hooks/useUptime',
+    // 줄 수가 같아도 새 내용을 따라가는 콘솔 스크롤
+    '@gui/hooks/useStickToBottom',
     '@gui/utils/commandRisk',
     // 콘솔 줄의 시각 표시·수준 판정 (화면 없는 순수 함수, 앱 콘솔과 같은 규칙)
     '@gui/utils/consoleLine',
     // 콘솔 답 → 넣을 줄·다음 자리 (화면 없는 순수 함수, 앱 콘솔과 같은 규칙)
     '@gui/utils/consoleFeed',
+    // 콘솔 조회와 스트림 전환, 데몬 재시작 후 이어 읽기
+    '@gui/utils/consoleStream',
     // 명령 줄 읽기와 입력 칸 값 → 인자 (데몬이 읽는 방식 그대로, 앱 명령 탭과 같은 규칙)
     '@gui/utils/commandSyntax',
     // 포트포워딩 확인 결과 읽기 (화면 없는 순수 함수)

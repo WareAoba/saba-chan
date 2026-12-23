@@ -4,6 +4,7 @@ import type { CommandItem, GuildPermissions } from '../components/discord/levels
 import * as L from '../components/discord/levels';
 import { NodeView } from '../components/discord/NodeView';
 import { MembersPanel, OWNER_CONFIRM_MS, PermissionPanel } from '../components/discord/PermissionsTab';
+import { required } from './assertions';
 import { pickOption } from './dropdown';
 
 const API = [
@@ -118,7 +119,7 @@ describe('권한 레벨 계산', () => {
             [1, undefined, 2],
             [2, 'mc-2', 1],
         ]);
-        expect(chips.find((c) => c.name === 'say')!.items).toHaveLength(2);
+        expect(required(chips.find((c) => c.name === 'say')).items).toHaveLength(2);
         // 되묻기 단계는 칩마다 그 칩 인스턴스의 값 (바꾼 값이 없으면 원래 단계)
         const tiered = baseBoard();
         tiered.items[1] = { ...tiered.items[1], confirmRisk: 'danger' };
@@ -131,11 +132,11 @@ describe('권한 레벨 계산', () => {
         const mixed = baseBoard();
         mixed.items[3] = { ...mixed.items[3], confirmRisk: 'danger' };
         const say = L.stairChips(mixed).find((c) => c.name === 'say');
-        expect([say!.confirmRisk, say!.confirmMixed]).toEqual([null, true]);
-        expect(L.stairChips(baseBoard()).find((c) => c.name === 'say')!.confirmMixed).toBe(false);
+        expect([required(say).confirmRisk, required(say).confirmMixed]).toEqual([null, true]);
+        expect(required(L.stairChips(baseBoard()).find((c) => c.name === 'say')).confirmMixed).toBe(false);
         // 대표 칩의 인스턴스 레벨이 서로 다르면 레벨도 섞여 있다 (꼬리표 칩은 한 인스턴스라 섞이지 않는다)
         expect(chips.filter((c) => c.name === 'stop').map((c) => c.levelMixed)).toEqual([true, false]);
-        expect(chips.find((c) => c.name === 'say')!.levelMixed).toBe(false);
+        expect(required(chips.find((c) => c.name === 'say')).levelMixed).toBe(false);
         // 한 인스턴스 보기: 그 인스턴스와 인스턴스를 받지 않는 것만
         const one = L.stairChips(baseBoard(), 'mc-2');
         expect(one.map((c) => [c.name, c.level])).toEqual([
@@ -148,15 +149,15 @@ describe('권한 레벨 계산', () => {
 
     it('칩 옮기기: 프리셋 값이면 덮어쓰기를 지우고, 아니면 첫 키에 쓰고 예전 키는 지운다', () => {
         const stop = L.stairChips(baseBoard()).find((c) => c.name === 'stop' && !c.instance);
-        expect(L.levelPatch(stop!.items, 2)).toEqual({
+        expect(L.levelPatch(required(stop).items, 2)).toEqual({
             'mc-1/stop': 2,
             'mc-1/server.stop': null,
             'mc-2/stop': 2,
             'mc-2/server.stop': null,
         });
-        expect(L.levelPatch(stop!.items, 1)['mc-2/stop']).toBeNull();
+        expect(L.levelPatch(required(stop).items, 1)['mc-2/stop']).toBeNull();
         const update = baseBoard().items.find((i) => i.fixed);
-        expect(L.levelPatch([update!], 1)).toEqual({});
+        expect(L.levelPatch([required(update)], 1)).toEqual({});
     });
 
     it('멤버는 소유자부터 레벨별로 묶고, 소유자는 members에 있어도 소유자로만 둔다', () => {
@@ -745,7 +746,7 @@ describe('권한 화면', () => {
         expect(window.api.permissionsUpdate).toHaveBeenCalledWith('g1', {
             ladder: [{ id: 3 }, { id: 10, name: 'VIP' }, { name: 'Mod' }, { id: 2 }, { id: 0 }, { id: -1 }],
         });
-        fireEvent.click(screen.getByRole('button', { name: /Back/ }));
+        await act(async () => fireEvent.click(screen.getByRole('button', { name: /Back/ })));
         expect(screen.getByRole('button', { name: /Edit levels/ })).toBeInTheDocument();
     });
 

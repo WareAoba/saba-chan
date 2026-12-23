@@ -11,7 +11,27 @@ describe('모듈 목록 다시 받기', () => {
         useServerStore.getState()._resetForTest();
         window.showToast = vi.fn();
     });
-    afterEach(() => vi.useRealTimers());
+    afterEach(() => {
+        vi.useRealTimers();
+        Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    });
+
+    it('창이 숨은 동안 재시도하지 않고 복귀하면 바로 받는다', async () => {
+        const moduleList = vi.fn().mockResolvedValue({ error: 'timeout' });
+        window.api = { moduleList, daemonStatus: vi.fn().mockResolvedValue({ running: true }) } as unknown as typeof window.api;
+        const { unmount } = renderHook(() => useModulesRetry('running'));
+        await act(async () => vi.advanceTimersByTimeAsync(10_000));
+        const calls = moduleList.mock.calls.length;
+        Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+        await act(async () => vi.advanceTimersByTimeAsync(60_000));
+        expect(moduleList).toHaveBeenCalledTimes(calls);
+        moduleList.mockResolvedValue({ modules: [] });
+        Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+        await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+        expect(moduleList).toHaveBeenCalledTimes(calls + 1);
+        unmount();
+    });
 
     it('데몬이 켜져 있는 동안 받을 때까지 조용히 다시 받는다', async () => {
         const moduleList = vi.fn().mockResolvedValue({ error: 'timeout' });

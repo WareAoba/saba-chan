@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     clearModuleAuditCache,
@@ -8,6 +8,7 @@ import {
 
 describe('ModuleAuditNotice (데몬 M12)', () => {
     afterEach(() => {
+        cleanup();
         delete (window.api as Partial<typeof window.api>).moduleAudit;
         delete (window.api as Partial<typeof window.api>).extensionAudit;
         clearModuleAuditCache();
@@ -56,6 +57,18 @@ describe('ModuleAuditNotice (데몬 M12)', () => {
         expect(await screen.findByText("Extension 'Music' uses undeclared capabilities")).toBeTruthy();
         expect(screen.getAllByText(/running dynamic code/).length).toBeGreaterThan(0);
         expect(window.api.extensionAudit).toHaveBeenCalledWith('music');
+    });
+
+    it('캐시를 비운 뒤 이전 검사가 실패해도 새 검사 결과는 재사용한다', async () => {
+        let finish: (result: object) => void = () => {};
+        const old = new Promise<object>((resolve) => { finish = resolve; });
+        window.api.moduleAudit = vi.fn().mockReturnValueOnce(old).mockResolvedValue({ undeclared: [] });
+        const view = render(<ModuleAuditNotice moduleName="game" />);
+        await act(async () => clearModuleAuditCache());
+        await act(async () => finish({ error: 'offline' }));
+        view.unmount();
+        await act(async () => render(<ModuleAuditNotice moduleName="game" />));
+        expect(window.api.moduleAudit).toHaveBeenCalledTimes(2);
     });
 
     it('캐시를 비우면 떠 있는 경고도 다시 묻고, 파일 단위 항목은 줄 번호 없이 보인다', async () => {

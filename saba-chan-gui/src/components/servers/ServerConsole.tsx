@@ -1,6 +1,7 @@
 import clsx from 'clsx';
 import { memo, type MouseEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { usePageActive } from '../../hooks/usePageActive';
 import type { Server } from '../../stores/useServerStore';
 import { type ConsoleEntry, type ConsoleLine as ConsoleLineData, useConsoleStore } from '../../stores/useConsoleStore';
 import { useSettingsStore } from '../../stores/useSettingsStore';
@@ -153,13 +154,14 @@ export function ServerConsole({
     const [away, setAway] = useState(false);
     const seenRef = useRef<string | number | undefined>(undefined);
 
-    // 탭이 보이면 로그 폴링 시작 (이미 열려 있으면 그대로)
+    // 나갔을 때도 상단 탭은 마운트 상태라 실제로 보이는 동안만 구독한다.
+    const visible = usePageActive() && !poppedOut;
     useEffect(() => {
-        if (!state && !poppedOut) openConsole(server.id, server.name);
-    }, [server.id, server.name, state, poppedOut, openConsole]);
+        if (visible && !state) openConsole(server.id, server.name);
+    }, [server.id, server.name, state, visible, openConsole]);
     useEffect(() => {
-        if (!poppedOut) return watchConsole?.(server.id);
-    }, [server.id, poppedOut, watchConsole]);
+        if (visible) return watchConsole?.(server.id);
+    }, [server.id, visible, watchConsole]);
 
     const compiledRules = useMemo(
         () => (syntaxEnabled && highlightRules ? getCachedRules(server.module || '_', highlightRules) : []),
@@ -298,7 +300,7 @@ export function ServerConsole({
                 </div>
             )}
             <div className="term-bar">
-                <div className="term-levels" role="group" aria-label={t('console.level_filter')}>
+                <fieldset className="term-levels" aria-label={t('console.level_filter')}>
                     <button
                         type="button"
                         className={clsx('term-chip', { on: !levels.length })}
@@ -322,7 +324,7 @@ export function ServerConsole({
                             {t(`console.level_${level}`)} {levelCounts[level]}
                         </button>
                     ))}
-                </div>
+                </fieldset>
                 {onPopout && (
                     <button type="button" data-spot="console.popout" className="term-chip term-pip" onClick={onPopout}>
                         <Icon name="pictureInPicture" size={13} />
@@ -374,7 +376,7 @@ export function ServerConsole({
                 )}
             </div>
             {!stdinDisabled && quickCommands.length > 0 && (
-                <div className="term-quick" role="group" aria-label={t('shell.console_quick')}>
+                <fieldset className="term-quick" aria-label={t('shell.console_quick')}>
                     {quickCommands.slice(0, 6).map((c) => (
                         <button
                             key={c.name}
@@ -390,7 +392,7 @@ export function ServerConsole({
                             {commandText(t, server.module, c).label}
                         </button>
                     ))}
-                </div>
+                </fieldset>
             )}
             {confirmText && confirmText === (state?.input || '').trim() && (
                 <div className="notice tone-stop risk-confirm term-confirm" role="alert">

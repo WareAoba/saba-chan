@@ -1,9 +1,10 @@
 import { act, render } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { required, toastCalls } from './assertions';
 import type { ComponentProps } from 'react';
 import { ServerSettingsModal } from '../components/ServerSettingsModal';
 import type { Server } from '../stores/useServerStore';
-import { setupSettingsStore } from './serverStore';
+import { lastModal, setupSettingsStore } from './serverStore';
 
 const modules = [
     {
@@ -20,7 +21,7 @@ function setupHook(servers: Partial<Server>[]) {
     return { ...hook, setModal };
 }
 
-const toasts = (type: string) => vi.mocked(window.showToast!).mock.calls.filter((c) => c[1] === type).map((c) => c[0]);
+const toasts = (type: string) => toastCalls().filter((c) => c[1] === type).map((c) => c[0]);
 
 async function open(result: ReturnType<typeof setupHook>['result'], srv: Partial<Server>) {
     await act(async () => result.current.handleOpenSettings(srv as Server));
@@ -43,7 +44,7 @@ describe('켜져 있는 서버의 버전 설치·초기화', () => {
         await open(result, server('stopped'));
         act(() => result.current.handleSettingChange('server_version', '1.0'));
         await act(async () => result.current.handleInstallVersion());
-        await act(async () => setModal.mock.calls.at(-1)![0].buttons[0].action());
+        await act(async () => lastModal(setModal).buttons[0].action());
         expect(toasts('success')).toEqual([]);
         expect(toasts('error')).toEqual([]);
     });
@@ -56,7 +57,7 @@ describe('켜져 있는 서버의 버전 설치·초기화', () => {
         await open(result, server('stopped'));
         act(() => result.current.handleSettingChange('server_version', '1.0'));
         await act(async () => result.current.handleInstallVersion());
-        await act(async () => setModal.mock.calls.at(-1)![0].buttons[0].action());
+        await act(async () => lastModal(setModal).buttons[0].action());
         expect(toasts('error')).toEqual(['Cannot install a version while the server is running. Stop it first']);
     });
 
@@ -65,7 +66,7 @@ describe('켜져 있는 서버의 버전 설치·초기화', () => {
         const { result, setModal } = setupHook([server('stopped')]);
         await open(result, server('stopped'));
         await act(async () => result.current.handleResetServer());
-        await act(async () => setModal.mock.calls.at(-1)![0].buttons[1].action());
+        await act(async () => lastModal(setModal).buttons[1].action());
         expect(toasts('success')).toEqual([]);
         expect(toasts('error')).toHaveLength(1);
         expect(toasts('error')[0]).toContain('Reset failed');
@@ -80,7 +81,7 @@ describe('켜져 있는 서버의 버전 설치·초기화', () => {
         await open(result, server('stopped'));
         for (let i = 0; i < 2; i++) {
             await act(async () => result.current.handleResetServer());
-            await act(async () => setModal.mock.calls.at(-1)![0].buttons[1].action());
+            await act(async () => lastModal(setModal).buttons[1].action());
         }
         expect(toasts('error')).toEqual([
             'Reset failed: Cannot reset a running server. Stop it first',
@@ -114,13 +115,13 @@ describe('설정 창: 켜져 있는 서버', () => {
 
     it('켜져 있으면 버전 설치와 초기화 버튼을 막는다', () => {
         render(<ServerSettingsModal {...(props('running') as unknown as ComponentProps<typeof ServerSettingsModal>)} />);
-        expect(document.querySelector<HTMLButtonElement>('.ss-version-install')!.disabled).toBe(true);
-        expect(document.querySelector<HTMLButtonElement>('.ss-reset')!.disabled).toBe(true);
+        expect(required(document.querySelector<HTMLButtonElement>('.ss-version-install')).disabled).toBe(true);
+        expect(required(document.querySelector<HTMLButtonElement>('.ss-reset')).disabled).toBe(true);
     });
 
     it('꺼져 있으면 두 버튼을 쓸 수 있다', () => {
         render(<ServerSettingsModal {...(props('stopped') as unknown as ComponentProps<typeof ServerSettingsModal>)} />);
-        expect(document.querySelector<HTMLButtonElement>('.ss-version-install')!.disabled).toBe(false);
-        expect(document.querySelector<HTMLButtonElement>('.ss-reset')!.disabled).toBe(false);
+        expect(required(document.querySelector<HTMLButtonElement>('.ss-version-install')).disabled).toBe(false);
+        expect(required(document.querySelector<HTMLButtonElement>('.ss-reset')).disabled).toBe(false);
     });
 });

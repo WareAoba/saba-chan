@@ -2,9 +2,10 @@
  * 익스텐션 탭: 받을 수 있는 목록을 ▾ 뒤에 숨기지 않고 늘 펼쳐 보인다.
  * 목록에는 앱 언어의 설명과 데몬이 받아 둔 그림을 쓴다. 카드의 업데이트 단추는 saba-storage-addon-update.test.tsx가 본다.
  */
-import { act, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../i18n';
+import { required } from './assertions';
 
 let ctx: Record<string, unknown>;
 vi.mock('../contexts/ExtensionContext', () => ({ useExtensions: () => ctx }));
@@ -52,11 +53,12 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+    cleanup();
     delete (window as { api?: unknown }).api;
     await i18n.changeLanguage('en');
 });
 
-const store = () => document.querySelector<HTMLElement>('[data-spot="extensions.store"]')!;
+const store = () => required(document.querySelector<HTMLElement>('[data-spot="extensions.store"]'));
 
 describe('익스텐션 탭', () => {
     it('받을 수 있는 목록이 펼쳐진 채로 앱 언어 설명과 받아 둔 그림을 보인다', async () => {
@@ -72,7 +74,7 @@ describe('익스텐션 탭', () => {
 
     it('새로고침은 데몬도 새로 받게 한다', async () => {
         render(<ExtensionsTab />);
-        await act(async () => fireEvent.click(store().querySelector('.saba-disclosure-actions button')!));
+        await act(async () => fireEvent.click(required(store().querySelector('.saba-disclosure-actions button'))));
         expect(ctx.fetchManifest).toHaveBeenLastCalledWith(true);
     });
 });

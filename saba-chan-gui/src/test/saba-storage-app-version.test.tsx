@@ -5,6 +5,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../i18n';
+import { required } from './assertions';
 
 vi.mock('../contexts/ExtensionContext', () => ({
     useExtensions: () => ({ extensions: [], loading: false, refreshExtensions: vi.fn() }),
@@ -63,7 +64,7 @@ function fakeApi(overrides: Record<string, unknown>) {
     ) as unknown as typeof window.api;
 }
 
-const settings = () => document.querySelector('.update-panel-settings')!;
+const settings = () => required(document.querySelector('.update-panel-settings'));
 const row = () => document.querySelector('.app-version-row');
 
 async function openTab() {
@@ -123,8 +124,8 @@ describe('사바쨩 버전 줄', () => {
         await waitFor(() =>
             expect(settings().textContent).toContain(ss('app_version_held_label', { current: '0.1.13' })),
         );
-        expect(row()!.textContent).toContain(ss('version_pinned'));
-        expect(row()!.textContent).toContain(ss('version_pinned_note', { until: '0.1.14' }));
+        expect(required(row()).textContent).toContain(ss('version_pinned'));
+        expect(required(row()).textContent).toContain(ss('version_pinned_note', { until: '0.1.14' }));
         expect(screen.getByRole('button', { name: ss('app_version_choose') })).toBeTruthy();
         expect(screen.getByRole('button', { name: ss('version_unpin') })).toBeTruthy();
     });
@@ -323,8 +324,8 @@ describe('자동 업데이트로 돌아가기', () => {
         await act(async () => fireEvent.click(await screen.findByRole('button', { name: ss('version_unpin') })));
         expect(screen.getByRole('dialog').textContent).toContain(ss('app_version_unhold_only'));
         await act(async () => fireEvent.click(screen.getByRole('button', { name: ss('version_unpin_go') })));
-        await waitFor(() => expect(row()!.textContent).toContain(ss('app_version_now', { current: '0.1.13' })));
-        expect(row()!.textContent).not.toContain(ss('version_pinned'));
+        await waitFor(() => expect(required(row()).textContent).toContain(ss('app_version_now', { current: '0.1.13' })));
+        expect(required(row()).textContent).not.toContain(ss('version_pinned'));
     });
 
     it('창에서 가장 새 버전을 골라도 같은 확인을 거쳐 다시 시작한다', async () => {
@@ -399,9 +400,9 @@ describe('되돌린 뒤 다시 켜졌을 때', () => {
         await announceLastUpdateResult();
         await openTab();
         await screen.findByText(ss('app_version_reverted', { from: '0.1.14', version: '0.1.13' }));
-        const core = [...document.querySelectorAll('.ss-card')].find((c) => c.textContent?.includes('Saba-Core'))!;
+        const core = required([...document.querySelectorAll('.ss-card')].find((c) => c.textContent?.includes('Saba-Core')));
         await waitFor(() => expect(core.querySelector('s')?.textContent).toBe('v0.1.14'));
-        expect(core.querySelector('.ss-card-version')!.textContent).toContain('v0.1.13');
+        expect(required(core.querySelector('.ss-card-version')).textContent).toContain('v0.1.13');
     });
 
     it('이미 본 다른 결과는 알리지 않는다', async () => {

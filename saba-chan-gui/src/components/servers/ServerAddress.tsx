@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ApiBody } from '../../types/daemon';
 import { subscribeDaemonEvents } from '../../utils/daemonEvents';
@@ -21,24 +21,33 @@ interface AddressPort {
 export function ServerAddress({ server }: { server: Server }) {
     const { t, i18n } = useTranslation('gui');
     const [info, setInfo] = useState<ApiBody | null>(null);
-    const [copied, setCopied] = useState<string | null>(null);
+    const [copied, setCopied] = useState<{ text: string } | null>(null);
+    useEffect(() => {
+        if (!copied) return;
+        const timer = setTimeout(() => setCopied(null), 1500);
+        return () => clearTimeout(timer);
+    }, [copied]);
     const [report, setReport] = useLastPortCheck(server.id);
     const { run, running, error } = usePortCheckRun(server.id, setReport);
 
-    const load = useCallback(async () => {
-        const res = await window.api.instanceAddress(server.id);
-        setInfo(res && Array.isArray(res.ports) ? res : null);
-    }, [server.id]);
+    // 서버가 켜지거나 꺼지면 주소도 다시 읽고, 이전 상태에서 보낸 요청은 버린다.
+    const source = useMemo(() => ({ id: server.id, status: server.status }), [server.id, server.status]);
     useEffect(() => {
+        let revision = 0;
+        const load = async () => {
+            const request = ++revision;
+            const res = await window.api.instanceAddress(source.id);
+            if (request === revision) setInfo(Array.isArray(res?.ports) ? res : null);
+        };
         load();
-    }, [load, server.status]);
-    useEffect(
-        () =>
-            subscribeDaemonEvents((ev) => {
-                if (ev.type === 'instance.port_check' && ev.data.instanceId === server.id) load();
-            }),
-        [server.id, load],
-    );
+        const unsubscribe = subscribeDaemonEvents((ev) => {
+            if (ev.type === 'instance.port_check' && ev.data.instanceId === source.id) load();
+        });
+        return () => {
+            revision++;
+            unsubscribe();
+        };
+    }, [source]);
 
     const ports: AddressPort[] = info?.ports || [];
     if (!info || ports.length === 0) return null;
@@ -46,8 +55,7 @@ export function ServerAddress({ server }: { server: Server }) {
     const copy = async (text: string) => {
         try {
             await navigator.clipboard.writeText(text);
-            setCopied(text);
-            setTimeout(() => setCopied((c) => (c === text ? null : c)), 1500);
+            setCopied({ text });
         } catch {
             // 복사하지 못하면 주소를 직접 고를 수 있다
         }
@@ -68,8 +76,8 @@ export function ServerAddress({ server }: { server: Server }) {
                             {ports.length > 1 && <span className="server-address-label">{p.label || p.field}</span>}
                             <span className={clsx('server-address-value', info.running === false && 'dim')}>{text}</span>
                             <button type="button" className="btn btn-ghost btn-sm" onClick={() => copy(text)}>
-                                <Icon name={copied === text ? 'check' : 'copy'} size="sm" />{' '}
-                                {copied === text ? t('server_address.copied') : t('server_address.copy')}
+                                <Icon name={copied?.text === text ? 'check' : 'copy'} size="sm" />{' '}
+                                {copied?.text === text ? t('server_address.copied') : t('server_address.copy')}
                             </button>
                         </div>
                     );

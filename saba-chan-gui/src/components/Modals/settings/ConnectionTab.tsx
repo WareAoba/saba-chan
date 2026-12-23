@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDiscordStore } from '../../../stores/useDiscordStore';
 import { DEFAULT_IPC_PORT } from '../../../stores/useSettingsStore';
@@ -27,6 +28,7 @@ export function ConnectionTab({
     runningIpcPort,
     onIpcPortSave,
 }: ConnectionTabProps) {
+    const id = useId();
     const { t } = useTranslation(['gui', 'common']);
     const discordHostId = useDiscordStore((s) => s.discordCloudHostId);
 
@@ -59,15 +61,17 @@ export function ConnectionTab({
             <section className="saba-card">
                 {/* IPC 포트 설정 */}
                 <div className="setting-item">
-                    <label className="setting-label">
+                    <label className="setting-label" htmlFor={`${id}-ipc-port`}>
                         <span className="setting-title">
                             {t('gui:settings_modal.ipc_port_label')}
                         </span>
                         <span className="setting-description">{t('gui:settings_modal.ipc_port_description')}</span>
                     </label>
                     <SabaNumberInput
+                        id={`${id}-ipc-port`}
                         className="input setting-num"
                         aria-invalid={!!ipcPortError || undefined}
+                        aria-describedby={ipcPortError ? `${id}-ipc-error` : undefined}
                         value={portDraft}
                         onChange={(e) => setPortDraft(e.target.value)}
                         min={1024}
@@ -76,7 +80,7 @@ export function ConnectionTab({
                     />
                 </div>
                 {ipcPortError && (
-                    <div className="setting-validation-error">
+                    <div className="setting-validation-error" id={`${id}-ipc-error`}>
                         <Icon name="alertCircle" size="sm" /> {ipcPortError}
                     </div>
                 )}
@@ -89,7 +93,7 @@ export function ConnectionTab({
                 {/* 커스텀 릴레이 서버 URL: 당분간 숨긴다 */}
                 {CUSTOM_RELAY_URL_VISIBLE && (
                     <div className="setting-item">
-                        <label className="setting-label">
+                        <label className="setting-label" htmlFor={`${id}-relay-url`}>
                             <span className="setting-title">
                                 {t('gui:settings_modal.relay_url_label', '릴레이 서버 URL')}
                             </span>
@@ -101,6 +105,7 @@ export function ConnectionTab({
                             </span>
                         </label>
                         <input
+                            id={`${id}-relay-url`}
                             type="text"
                             className="input setting-field"
                             value={relayDraft}

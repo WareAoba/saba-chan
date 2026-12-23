@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const LOCALES = path.resolve(__dirname, '../../../locales');
+const LOCALES = path.resolve(import.meta.dirname, '../../../locales');
 const LANGS = fs.readdirSync(LOCALES).filter((l) => l !== 'ko');
 
 describe('usage command words', () => {

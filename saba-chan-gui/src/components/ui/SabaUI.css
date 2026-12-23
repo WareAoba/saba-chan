@@ -89,19 +89,19 @@
     left: calc(var(--tw) - var(--k) - 5px - var(--kp));
 }
 
-/* hover */
-.saba-toggle:hover:not(.disabled) .saba-toggle-track {
-    box-shadow:
-        inset 0 0 0 1px var(--brand-shadow-strong),
-        var(--neu-in);
-}
-
 /* focus ring */
 .saba-toggle input:focus-visible + .saba-toggle-track {
     box-shadow:
         inset 0 0 0 1px var(--line-strong),
         var(--neu-in),
         0 0 0 3px var(--brand-shadow-light);
+}
+
+/* hover */
+.saba-toggle:hover:not(.disabled) .saba-toggle-track {
+    box-shadow:
+        inset 0 0 0 1px var(--brand-shadow-strong),
+        var(--neu-in);
 }
 
 /* disabled */
@@ -124,13 +124,6 @@
     --tw: 52px;
     --th: 28px;
     --k: 22px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .saba-toggle-track::before,
-    .saba-toggle-track::after {
-        transition: none !important;
-    }
 }
 
 /* ── Checkbox ── */
@@ -239,6 +232,16 @@
     transform: scale(0.88);
 }
 
+/* disabled */
+.saba-checkbox.disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.saba-checkbox.disabled .saba-checkbox-box {
+    transform: none;
+}
+
 /* checked */
 .saba-checkbox input:checked + .saba-checkbox-box {
     box-shadow:
@@ -277,16 +280,6 @@
         0 0 0 3px var(--brand-shadow-light);
 }
 
-/* disabled */
-.saba-checkbox.disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-}
-
-.saba-checkbox.disabled .saba-checkbox-box {
-    transform: none;
-}
-
 @keyframes saba-check-pop {
     0% {
         transform: scale(1);
@@ -314,11 +307,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .saba-checkbox-box,
-    .saba-checkbox-box::before,
-    .saba-checkbox-box path {
-        transition: none !important;
-    }
     .saba-checkbox input:checked + .saba-checkbox-box,
     .saba-checkbox input:checked + .saba-checkbox-box::after {
         animation: none;
