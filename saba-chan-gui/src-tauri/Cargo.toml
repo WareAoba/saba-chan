@@ -25,7 +25,7 @@ sha2 = "0.11"
 uuid = { version = "1", features = ["v4"] }
 hex = "0.4"
 # 투명 창(트레이 팝업)은 맥에서 이 기능이 있어야 한다 (tauri.conf.json app.macOSPrivateApi와 짝)
-tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
+tauri = { version = "2.13", features = ["tray-icon", "image-png", "macos-private-api"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-notification = "2"
@@ -45,7 +45,7 @@ saba-chan-updater-lib = { path = "../../updater", features = ["gtk"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # 창 바탕 반투명: GTK 창에서 X11 창을 얻는다 (Tauri가 쓰는 판과 같다)
-gtk = "0.18"
+gtk = "0.19"
 
 # 효과음: 앱 안에서 재생한다 (Windows는 PlaySound). 리눅스는 ALSA(libasound2-dev)로 빌드한다
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]

@@ -45,7 +45,7 @@ gtk = ["dep:gdk"]
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gdk = { version = "0.18", optional = true }
+gdk = { version = "0.19", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
