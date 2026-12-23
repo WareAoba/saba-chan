@@ -129,6 +129,55 @@ jobs:
       # 데몬이 모듈·익스텐션에 넣어 주는 공용 파일(daemon_rcon.py, i18n.py, saba_audit.py)
       - name: Shared runtime tests
         run: python3 -m unittest discover -s tests -p 'test_*.py'
+      - name: Check the unsigned RC2 candidate in a temporary copy
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CANDIDATE: e577785fc9ddf8d9785228687e440dec68d46e30
+        run: |
+          set -euo pipefail
+          VERSION=$(python -c "import tomllib;print(tomllib.load(open('versions.toml','rb'))['release']['version'])")
+          MODULES_REF=main; EXTENSIONS_REF=main
+          source .github/release-addons.env
+          test "$MODULES_REF" = main
+          mkdir -p "$RUNNER_TEMP/rc2"/{modules,extensions,assets}
+          probe="$RUNNER_TEMP/rc2"
+          for kind in modules extensions; do
+            folder="$probe/$kind"
+            ref="$CANDIDATE"
+            if [[ "$kind" == extensions ]]; then ref="$EXTENSIONS_REF"; fi
+            git -C "$folder" init -q
+            git -C "$folder" fetch -q --depth=1 https://github.com/WareAoba/saba-chan-"$kind".git "$ref"
+            git -C "$folder" checkout -q --detach FETCH_HEAD
+          done
+          curl --retry 3 -fsS -H 'X-Saba-Client: 1' https://saba-chan.online/v1/updates/manifest/0.1.14-rc.1 > "$probe/rc1.json"
+          cd "$probe"
+          python - <<'PY'
+          from pathlib import Path
+          import tomllib
+          src = Path('modules/minecraft/module.toml')
+          raw = src.read_text()
+          assert tomllib.loads(raw)['module']['version'] == '0.1.16'
+          src.write_text(raw.replace('version = "0.1.16"', 'version = "0.1.17"', 1))
+          PY
+          python "$GITHUB_WORKSPACE/scripts/versions.py" manifest --assets "$probe/assets" --modules-repo "$probe/modules" \
+            --extensions-repo "$probe/extensions" --base-url https://example.invalid --platform windows-x64 \
+            --addons-ref "$CANDIDATE" --extensions-ref "$EXTENSIONS_REF" --previous "$probe/rc1.json" --out candidate.json
+          python - <<'PY'
+          import json, zipfile, tomllib
+          old = json.load(open('rc1.json'))
+          old = old.get('manifest', old)['components']
+          addons = {k: c for k, c in json.load(open('candidate.json'))['components'].items() if k.startswith(('module-', 'ext-'))}
+          assert len(addons) == 8
+          for key, value in sorted(addons.items()):
+              if key == 'module-minecraft':
+                  assert value['version'] == '0.1.17' and old[key]['version'] == '0.1.16'
+                  with zipfile.ZipFile('assets/' + value['asset']) as z:
+                      config = tomllib.loads(z.read('module.toml').decode())
+                      assert config['module']['version'] == value['version'] and not config.get('agreements')
+              else:
+                  assert value['sha256'] == old[key]['sha256']
+              print(key, value['version'], 'candidate' if key == 'module-minecraft' else 'same as RC1')
+          PY
 
   # ─────────────────────────────────────────
   # Rust — Windows (PR) / Ubuntu (전체만)
@@ -285,6 +334,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: WareAoba/saba-chan-modules
+          ref: e577785fc9ddf8d9785228687e440dec68d46e30
           ref: ${{ steps.refs.outputs.saba-chan-modules }}
           path: .addons/modules
       - uses: actions/checkout@v7
