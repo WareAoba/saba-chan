@@ -20,9 +20,9 @@ def build_jar() -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        subprocess.run(["javac", "--release", "17", "-d", str(tmp), str(SOURCE)], check=True, capture_output=True)
+        subprocess.run(["javac", "--release", "17", "-encoding", "UTF-8", "-d", str(tmp), str(SOURCE)], check=True)
         (tmp / "manifest.txt").write_text("Main-Class: FakeMinecraft\n")
-        subprocess.run(["jar", "cfm", str(tmp / "server.jar"), str(tmp / "manifest.txt"), "-C", str(tmp), "FakeMinecraft.class"], check=True, capture_output=True)
+        subprocess.run(["jar", "cfm", str(tmp / "server.jar"), str(tmp / "manifest.txt"), "-C", str(tmp), "FakeMinecraft.class"], check=True)
         shutil.copy(tmp / "server.jar", out)
     return out
 
