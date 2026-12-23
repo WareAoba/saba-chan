@@ -10,6 +10,7 @@
 //! 이 파일의 함수는 모두 블로킹이다 (호출자가 spawn_blocking).
 
 use anyhow::{bail, Context, Result};
+use saba_chan_updater_lib::timestamp;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io;
@@ -267,7 +268,7 @@ pub fn create_from(dir: &Path, kind: BackupKind, entries: &[(PathBuf, PathBuf)],
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     clear_stale_partials(dir);
     // 밀리초까지 넣어 이름순이 곧 만든 순서가 되게 한다 (같은 초에 만든 복원 전 백업이 더 오래돼 보이지 않게)
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+    let stamp = timestamp::local_now().strftime("%Y%m%d-%H%M%S-%3f").to_string();
     let name = unique_name(dir, &stamp, kind);
     let final_path = dir.join(&name);
     let partial = dir.join(format!("{}.partial", name));
@@ -1013,9 +1014,10 @@ fn info_checked(path: &Path) -> io::Result<Option<BackupInfo>> {
 
 /// 이름 앞의 지역 시각(`YYYYMMDD-HHMMSS`)을 유닉스 나노초로
 fn name_time_ns(name: &str) -> Option<u64> {
-    let naive = chrono::NaiveDateTime::parse_from_str(name.get(..15)?, "%Y%m%d-%H%M%S").ok()?;
-    let local = naive.and_local_timezone(chrono::Local).earliest()?;
-    u64::try_from(local.timestamp_nanos_opt()?).ok()
+    let wall = jiff::civil::DateTime::strptime("%Y%m%d-%H%M%S", name.get(..15)?).ok()?;
+    let at = timestamp::first_instant(&timestamp::local_zone(), wall)?;
+    let nanos = i64::try_from(at.as_nanosecond()).ok()?;
+    u64::try_from(nanos).ok()
 }
 
 /// 복원 전 안전 백업을 서버를 켠 뒤 이만큼 지나면 치운다 (복원 뒤 접속해 확인할 시간)
@@ -1589,7 +1591,7 @@ pub fn import(dir: &Path, source: &Path, bases: &Bases) -> Result<BackupInfo> {
     let lock = dir_lock(dir);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     clear_stale_partials(dir);
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+    let stamp = timestamp::local_now().strftime("%Y%m%d-%H%M%S-%3f").to_string();
     let name = unique_name(dir, &stamp, BackupKind::Imported);
     let partial = dir.join(format!("{}.partial", name));
     let written = (|| -> Result<()> {
@@ -2597,6 +2599,16 @@ mod tests {
         fs::write(w.join("level.dat"), b"current").unwrap();
         restore(&dir, &second, None).unwrap();
         assert_eq!(fs::read(w.join("level.dat")).unwrap(), b"level");
+    }
+
+    #[test]
+    fn old_backup_names_use_local_seconds_within_the_signed_nanosecond_range() {
+        let first = name_time_ns("20240229-120000-001-scheduled.zip").unwrap();
+        let later = name_time_ns("20240229-120001-999-manual.zip").unwrap();
+        assert_eq!(later - first, 1_000_000_000);
+        for invalid in ["20260229-120000", "19691230-120000", "23000101-120000", "short"] {
+            assert_eq!(name_time_ns(invalid), None, "{invalid}");
+        }
     }
 
     /// 판 1은 모두 0.1.8까지 만든 것이다. 수정 시각이 새로 찍힌 사본도 이름의 시각보다 새것으로 보지 않는다

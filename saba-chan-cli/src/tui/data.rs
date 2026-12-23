@@ -138,9 +138,7 @@ pub fn s<'a>(v: &'a Value, k: &str) -> &'a str {
 /// 유닉스 초(밀리초도) → 이 PC 시계로 `fmt`
 pub fn clock_fmt(secs: u64, fmt: &str) -> String {
     let secs = if secs > 10_000_000_000 { secs / 1000 } else { secs };
-    chrono::DateTime::from_timestamp(secs as i64, 0)
-        .map(|t| t.with_timezone(&chrono::Local).format(fmt).to_string())
-        .unwrap_or_default()
+    saba_chan_updater_lib::timestamp::local_time(secs as i64, fmt)
 }
 
 /// 유닉스 초 → 이 PC 시계의 HH:MM

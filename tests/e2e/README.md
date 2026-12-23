@@ -6,11 +6,16 @@
 
 | 어디서 | 명령 | 도는 것 |
 |---|---|---|
-| 리눅스 | `tests/e2e/run-cloud.sh` (`--slow`, `-k 식`) | 외부망 없이 도는 전부 |
+| 리눅스 | `tests/e2e/run-cloud.sh` (`--slow`, `-k 식`) | 기본은 외부망이나 긴 대기가 필요 없는 시험이다. `--slow`로 긴 시험도 실행한다. |
+| GitHub 전체 CI | `xvfb-run -a -s "-screen 0 1440x900x24 -nolisten tcp" dbus-run-session -- bash tests/e2e/run-cloud.sh --slow --ci -q` | Ubuntu에서 GUI와 느린 시험을 실행한다. Windows 전용 시험은 패키징 작업에서, 실제 릴레이 연동은 서버 저장소에서 실행한다. |
 | Windows PC | `powershell -ExecutionPolicy Bypass -File tests\e2e\run-pc.ps1` | 위 + Windows 전용(메모리 상한, 격리 실행, 터미널로 열기) |
 | | `... -Network` | + 진짜 마인크래프트 바닐라·Paper·Fabric 설치·실행 |
 | | `... -Network -Steam` | + Palworld·Zomboid (SteamCMD, 수 GB) |
 | | `... -InstalledLayout` | 같은 시험을 설치본과 같은 폴더 구성으로 (아래 "설치본 구성") |
+
+수동 실행에서 `real_games`를 선택하면 Ubuntu에서 Minecraft와 Palworld를, Windows에서 Project Zomboid와 격리한 Minecraft를 검사한다. SteamCMD는 수 GB를 받는다. 서버와 저장 데이터는 작업이 끝나면 폐기한다. `SABA_E2E_REQUIRE_ALL=1`이면 선택한 시험을 하나라도 건너뛸 때 실패한다.
+
+공식 카탈로그 시험은 Ubuntu에서 공개된 모듈과 익스텐션을 설치한다. 현재 데몬이 공개판의 버전이 낮아 설치를 거부하면 `SABA_E2E_PREVIOUS_CORE`에 지정한 이전 공개판으로 설치한다. 같은 시험 폴더에서 현재 데몬을 다시 시작하고 신뢰 표시와 게임 실행을 확인한다. 통신 오류와 서명 오류가 발생하면 시험은 실패한다.
 
 결과는 `<루트>/report-<시각>.md`, 시험마다 데몬 로그·콘솔·CLI 출력·GUI 스크린샷은 `<루트>/run-<시각>/<시험>/artifacts/`에 남는다. 루트는 `SABA_E2E_ROOT`(PC 기본 `C:\SabaE2E`, 리눅스 기본 `/tmp/saba-e2e`).
 
@@ -32,21 +37,21 @@ Linux/macOS의 저장소 복사본 시험은 복사 후 각 구성요소의 현�
 | 파일 | 층 | 내용 |
 |---|---|---|
 | `test_daemon_boot.py` | L1 | 인자·인증·Host 검사·단일 인스턴스·종료·재기동 |
-| `test_server_run.py` | L1 | 가져오기, EULA, 시작·명령·정지, 크래시·자동 재시작·포기, 멈춤·강제 정지, 동시 실행·포트 충돌, 데몬 재시작 뒤 재연결, 콘솔 폭주 |
+| `test_server_run.py` | L1 | 가져오기, 첫 시작의 eula.txt 설정, 시작·명령·정지, 크래시·자동 재시작·포기, 멈춤·강제 정지, 동시 실행·포트 충돌, 데몬 재시작 뒤 재연결, 콘솔 폭주 |
 | `test_backup_schedule.py` | L1 | 백업·복원·보관, 예약(공지·백업·재시작 예고) |
 | `test_cli.py` | L1c | 같은 흐름을 CLI로, 종료 코드 계약 |
 | `test_relay_agent.py` | L2a | 가짜 relay: 서명·heartbeat·명령 왕복·알림 이벤트·버전 하한·페어링·비밀값/경로 미노출 |
 | `test_relay_real.py` | L2b | 실제 relay-server(임시 PostgreSQL): 페어링·heartbeat·명령 왕복·/events·토큰 교체 |
 | `test_install_mirror.py` | L3 | 마인크래프트 설치를 가로채기 미러로: 바닐라·Paper·Purpur·Fabric, 해시 불일치, 버전 목록, 버전 지정 |
-| `test_updates.py` | L4 | 업데이트 확인·내려받기: 서명·변조·플랫폼·다운그레이드·해시 (`--features mock-relay` 빌드) |
-| `test_platform.py` | L5 | 메모리 상한(Job), 격리 실행(AppContainer), 모니터, 터미널로 열기 |
+| `test_updates.py` | L4 | 서명·변조·플랫폼·다운그레이드·해시 검사. 본체를 교체하면 새 데몬의 PID·버전과 파일을 확인하고 기존 GUI가 다시 연결되는지 검사한다. GUI를 교체하면 새 GUI 하나가 연결된다. (`--features mock-relay` 빌드) |
+| `test_platform.py` | L5 | Windows 예약 시간대, 메모리 상한(Job), 격리 실행(AppContainer), 모니터, 터미널로 열기 |
 | `test_real_games.py` | L5 | 진짜 게임 설치·실행 (`network`, `steam`) |
 | `test_official_catalog.py` | L5 | 운영 카탈로그에서 받은 공식 모듈·익스텐션: 신뢰 표시 verified, 격리 없이 마인크래프트 실행(데몬이 찾은 Java)·Palworld 설치 (`network`, `steam`). `test_real_games.py`는 저장소 복사본(unverified)이라 Windows에서 격리 상태로 돈다 — 둘 다 돌려야 두 상태를 본다 |
-| `test_gui.py` | L6 | Tauri GUI(tauri-driver WebDriver): 데몬에 붙기, 켜기·콘솔 명령·끄기, 데몬 끊김·재연결, 약관 동의, 데몬 기동 실패(배포 빌드) |
+| `test_gui.py` | L6 | Tauri GUI(tauri-driver WebDriver): 데몬에 붙기, 켜기·콘솔 명령·끄기, 데몬 끊김·재연결, 별도 약관이 있는 모듈, 전환 및 모션 줄이기 설정, 데몬 기동 실패(배포 빌드) |
 
 고정 장치:
 
-- `fixtures/fake-minecraft/FakeMinecraft.java`: 바닐라 로그 형식·EULA·`server.properties`·포트 바인드·stdin 명령을 흉내 내는 가짜 서버. 시험 명령 `e2e-crash`, `e2e-hang`, `e2e-alloc <MB>`, `e2e-exit <코드>`, `e2e-spam <N>`. 하네스가 `javac`로 빌드해 캐시한다(JDK 17+).
+- `fixtures/fake-minecraft/FakeMinecraft.java`: 바닐라 로그 형식·EULA·`server.properties`·포트 바인드·stdin 명령을 흉내 내는 가짜 서버. 시험 명령 `e2e-crash`, `e2e-hang`, `e2e-alloc <MB>`, `e2e-exit <코드>`, `e2e-spam <N>`. JDK 17 이상의 `javac`로 빌드해 캐시한다. 가져오기 시험은 `jlink`로 한 번 만든 Java 실행 환경을 서버별로 복사한다. 실제 게임 설치 시험은 모듈이 Java를 준비한다.
 - `harness/mirror.py`: 시험용 CA와 HTTPS 가로채기 프록시. `HTTPS_PROXY`·`SSL_CERT_FILE`로 모듈 Python의 다운로드를 fixture로 돌리고, 등록하지 않은 주소는 거절·기록한다.
 - `harness/webdriver.py`: tauri-driver를 띄우고 W3C WebDriver로 GUI를 조작한다(접근성 이름·글자로 찾기). 리눅스는 WebKitWebDriver·Xvfb, Windows는 WebView2와 같은 버전의 msedgedriver가 필요하다(`run-pc.ps1`이 받는다). `SABA_E2E_GUI_EXE`로 다른 빌드를 시험한다.
 - `harness/fake_relay.py`, `harness/real_relay.py`(server-chan `relay-server/test/e2e/harness.ts`를 띄움), `harness/fake_updates.py`.

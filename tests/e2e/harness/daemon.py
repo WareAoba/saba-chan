@@ -170,10 +170,8 @@ class Daemon:
         meta = self.api.ok("GET", f"/api/module/{module}").get("metadata") or {}
         return [a["id"] for a in meta.get("agreements") or []]
 
-    def import_server(self, name: str, folder: Path, module: str = "minecraft", agree: bool = True, **extra) -> str:
-        """기존 폴더를 가져온다. agree면 모듈 약관에 이 PC에서 동의한 것으로 만든다 (사람이 GUI·CLI에서 체크하는 대신)."""
-        if agree and "accept_agreements" not in extra:
-            extra["accept_agreements"] = self.agreement_ids(module)
+    def import_server(self, name: str, folder: Path, module: str = "minecraft", **extra) -> str:
+        """기존 폴더를 가져온다. 약관 시험만 accept_agreements를 명시한다."""
         body = {"name": name, "module_name": module, "migration_source": str(folder), **extra}
         data = self.api.ok("POST", "/api/instances", body)
         iid = data["id"]

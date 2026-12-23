@@ -57,7 +57,7 @@ fn sessions(instance_dir: &FsPath) -> Vec<Session> {
                 _ => return None,
             };
             let started_at = if piece.is_empty() {
-                chrono::NaiveDateTime::parse_from_str(&id, "%Y%m%d-%H%M%S").ok().map(|t| t.and_utc().timestamp().max(0) as u64)
+                utc_seconds("%Y%m%d-%H%M%S", &id)
             } else {
                 first_line_time(&path)
             };
@@ -106,10 +106,15 @@ fn pick<'a>(list: &'a [Session], source: Option<&str>) -> Option<&'a Session> {
     }
 }
 
+fn utc_seconds(format: &str, stamp: &str) -> Option<u64> {
+    let at = jiff::civil::DateTime::strptime(format, stamp).ok()?;
+    Some(jiff::tz::Offset::UTC.to_timestamp(at).ok()?.as_second().max(0) as u64)
+}
+
 /// 세션 줄의 시각 (`[2026-03-05 12:34:56] [STDOUT/INFO] …`, UTC). 없으면 None
 fn line_time(line: &str) -> Option<u64> {
     let stamp = line.strip_prefix('[')?.get(..19)?;
-    chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M:%S").ok().map(|t| t.and_utc().timestamp().max(0) as u64)
+    utc_seconds("%Y-%m-%d %H:%M:%S", stamp)
 }
 
 /// 파일 이름에 못 쓰는 글자를 `_`로
@@ -206,7 +211,8 @@ pub async fn export_handler(Path(id): Path<String>, State(state): State<IPCServe
     let path = session.path.clone();
     match tokio::task::spawn_blocking(move || export_lines(&path, since, until)).await {
         Ok(Ok((content, truncated))) => {
-            let file_name = format!("{}-{}-{}.log", file_safe(&name), file_safe(&session.id), chrono::Local::now().format("%Y%m%d-%H%M"));
+            let stamp = saba_chan_updater_lib::timestamp::local_now().strftime("%Y%m%d-%H%M");
+            let file_name = format!("{}-{}-{stamp}.log", file_safe(&name), file_safe(&session.id));
             Json(json!({ "success": true, "fileName": file_name, "bytes": content.len(), "truncated": truncated, "content": content })).into_response()
         }
         _ => super::error(StatusCode::INTERNAL_SERVER_ERROR, "log_read_failed", "Could not read the log"),

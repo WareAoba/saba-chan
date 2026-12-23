@@ -271,17 +271,18 @@ inputs = [{ name = "limit", type = "number", min = 1, max = 100 }]
 ```
 
 #### `[[agreements]]` (`ModuleAgreement`)
-서버를 켜기 전에 사용자가 원문을 읽고 동의해야 하는 약관(예: 게임 EULA). `id`(소문자·숫자·`-`·`_`, 모듈 안에서 겹치지 않음), `url`(https 원문). 이름은 모듈 locales `agreements.<id>`(없으면 id). 데몬은 게임 이름을 보지 않는다.
+서버를 켜기 전에 별도 확인을 요구하는 약관만 선언한다. `id`는 소문자·숫자·`-`·`_`로 구성하며 모듈 안에서 고유해야 한다. `url`은 원문을 가리키는 HTTPS 주소다. 이름은 모듈 locales의 `agreements.<id>`를 쓰고, 없으면 id를 표시한다. 데몬은 모듈의 선언만 확인한다.
 
 ```toml
 [[agreements]]
-id = "eula"
-url = "https://aka.ms/MinecraftEULA"
+id = "test_terms"
+url = "https://example.org/terms"
 ```
 
 - 동의는 인스턴스 레코드 `accepted_agreements`(`{id: 동의 시각 RFC3339}`)에 남는다. 만들 때 `POST /api/instances`의 `accept_agreements:[id]`, 만든 뒤 `POST /api/instance/:id/agreements {accept:[id]}`로 받는다. 원격(디스코드·챗봇·원격 MCP)에서 온 동의는 403 `agreement_local_only`(사람이 직접 원문을 보고 동의해야 하는 법적 동의).
-- 선언된 약관을 다 동의하지 않으면 켜기 전 점검이 409 `agreement_required`(`agreements:[{id, label, url, accepted, accepted_at}]`)로 막는다(01 문서 시작 라우트). 파일 내용(예: eula.txt)으로 동의를 추정하지 않는다.
-- 설치·재설치·업데이트 때 모듈은 `accepted_agreements:[id]`를 받고, 그 안에 자기 id가 있을 때만 자기 파일에 동의를 쓴다. 동의를 받으면 데몬이 lifecycle `accept_agreements`를 부른다(§2.3).
+- 동의하지 않은 약관이 남아 있으면 시작 전 점검에서 409 `agreement_required`와 `agreements:[{id, label, url, accepted, accepted_at}]`를 반환한다. 데몬은 파일 내용으로 사용자의 동의를 추정하지 않는다.
+- 약관을 선언한 모듈은 설치·재설치·업데이트 때 `accepted_agreements:[id]`를 받는다. 동의 API의 요청을 처리할 때 데몬은 모듈의 `accept_agreements`를 호출한다.
+- 공식 Minecraft 모듈 0.1.17부터 `[[agreements]]`와 `accept_agreements` 훅을 사용하지 않는다. `validate`는 `success`, `issues`, `java_info`를 반환하며, 이전의 `eula_accepted` 필드와 `EULA_NOT_ACCEPTED` 진단은 제거했다. 설치하거나 실제 시작 명령을 만들 때 `ensure_eula`가 서버 폴더의 [Minecraft EULA](https://aka.ms/MinecraftEULA) 설정 파일에 `eula=true`를 쓴다. 이미 설정돼 있으면 파일을 다시 쓰지 않는다. 설정을 쓰지 못하면 오류를 반환한다. 진단과 명령 미리보기는 파일을 변경하지 않는다. 데몬은 이 처리로 개인 동의 시각을 기록하지 않는다.
 
 #### `[[lists]]` (`ModuleList`)
 게임이 지키는 플레이어 이름 명단(화이트리스트·관리자·밴 등)을 목록 화면으로 보이는 선언. 선언한 모듈의 서버에만 GUI "플레이어" 탭이 생긴다(`GET /api/modules`의 `lists`). 데몬은 게임 이름을 보지 않는다.
@@ -450,7 +451,7 @@ data_roots = ["{cache_dir}", "{data_home}", "{home}/Zomboid"]
 3. `FUNCTIONS[name](config)`를 호출한다. `PathOutside`는 `module_path_outside`와 `message`·`path`로 답한다. 그 밖의 함수 예외는 `module_exception`과 `message`로 답하고 traceback을 stderr에 쓴다.
 4. 결과 JSON 한 줄을 stdout에 쓴다. 직렬화할 수 없는 값은 `success:false`, `error_code:"module_bad_output"`, `message`로 바꾼다.
 
-모르는 함수 이름이 오면 `{"success":false,"message":"Unknown function: X","available":[...]}`를 돌려준다. 어느 경우든 종료 코드는 0이다. 적합성 키트가 깨진 stdin과 예외 경로를 검사한다(`M:conformance/test_conformance.py` `test_bad_stdin_is_answered_not_run`, `test_a_crashing_function_still_answers_json`).
+모르는 함수 이름이 오면 `{"success":false,"message":"Unknown function: X","available":[...]}`를 돌려준다. 어느 경우든 종료 코드는 0이다. 적합성 키트가 깨진 stdin과 예외 경로를 검사한다(`M:conformance/test_conformance.py` `test_bad_stdin_is_answered_not_run`, `test_bad_settings_or_unknown_function`, `test_safe_call_or_unknown_function`).
 
 예약 함수 `functions`: 모듈이 구현한 lifecycle 함수 이름(`FUNCTIONS`의 키, `functions` 자신은 빼고)을 `{"success": true, "functions": [...]}`로 돌려준다. 공용 진입점 `daemon_rcon.run_lifecycle(FUNCTIONS)`은 표에 `functions`가 없으면 이렇게 자동으로 답한다. 데몬은 이 목록을 `GET /api/modules`의 `functions`로 내보내고, 목록에 없는 선택 함수는 부르지 않고 `not_supported`로 답한다(01 §`GET /api/modules`). 답하지 못하는 옛 모듈은 목록을 모르는 것으로 다뤄 아무것도 숨기지 않는다. `functions`는 `[[queries]]`·`[status] players`의 `function`으로 쓸 수 없다.
 
@@ -495,7 +496,7 @@ data_roots = ["{cache_dir}", "{data_home}", "{home}/Zomboid"]
 | `import_settings` | 마이그레이션 인스턴스 생성 `instance/create.rs` `migration_import_call`, `GET /api/instance/:id/settings/live` (`managed.rs`) | 마이그레이션은 `working_dir`·`instance_dir`(서버 폴더에 더하지 않고 인스턴스에 둘 것의 자리. minecraft는 맞는 포터블 JRE가 없으면 `<instance_dir>/java`에 받고, 받지 못하면 `warning`)·`migration_import: true`(가져오기 호출 표시. 런타임을 받는 일은 이 호출에서만 한다. 시간 한도는 설치와 같은 `INSTALL_TIMEOUT_SECS`), live는 위와 같음(인스턴스를 가리키는 다른 호출도 `instance_dir`을 받는다, `insert_instance_fields`: 켜기 전 점검 `validate`도 인스턴스 폴더에 받은 포터블 JRE를 본다). 마이그레이션에서 모듈은 쓰던 실행 스크립트의 값도 돌려준다: minecraft `ram`(`user_jvm_args.txt`·`run.bat`·`start.bat`·`run.sh`·`start.sh`의 `-Xmx`), zomboid `ram`(GB)·`server_name`(`-servername`, 없으면 데이터 폴더 `Server/`에 하나뿐인 프로필)·`data_home`(`-cachedir=`). 모듈 기본값으로 덮지 않게 하려는 것이다 |
 | `config_files` | 마이그레이션 인스턴스 생성(가져온 설정을 저장한 뒤) → `manage_properties("config_files")` | `read_properties`와 같음 |
 | `instance_commands` | `GET /api/instance/:id/commands`, module.toml에 없는 이름의 명령 실행 (`[commands] hook = true`일 때, `D:src/ipc/handlers/command.rs`) | `working_dir`, 인스턴스 값(`insert_instance_fields`) |
-| `accept_agreements` | `POST /api/instance/:id/agreements` (동의를 기록한 뒤) | `validate`와 같은 config + `accepted_agreements:[id]`(지금까지 동의한 전부). 모듈은 자기 파일에 동의를 쓴다(예: minecraft eula.txt). 함수가 없으면 기록만 남는다 |
+| `accept_agreements` | `POST /api/instance/:id/agreements` (동의를 기록한 뒤) | `validate`와 같은 config + `accepted_agreements:[id]`(지금까지 동의한 전부). 약관을 선언한 모듈이 해당 ID에 필요한 처리를 수행한다 |
 | `diagnose_log` | `POST /diagnose` | `working_dir`, `log_lines[]`(managed일 때 최근 500줄 중 이번 실행분, `mod.rs`) |
 | `list_versions` | `GET /api/module/:name/versions`(버전 칸·브랜치 칸), 프로비저닝(download 방식), 버전을 비운 `POST /api/module/:name/install` | `include_snapshots`, `page`, `per_page`, `settings?`(목록 query `settings`, 최신을 고를 때 인스턴스 설정) |
 | `get_version_details` | `GET /api/module/:name/version/:v` | `version` |
@@ -530,7 +531,7 @@ data_roots = ["{cache_dir}", "{data_home}", "{home}/Zomboid"]
 | reset_server (호출) | ✔ | ✔ | ✔ | ✔ | – |
 | reset_preview (호출) | ✔ | ✔ | ✔ | ✔ | – |
 | read_lists (호출) | ✔ | – | – | – | – |
-| accept_agreements (호출) | ✔ | – | – | – | – |
+| accept_agreements (호출) | – | – | – | – | – |
 | diagnose_log (호출) | ✔ | ✔ | ✔ | – | ✔ |
 | list_versions (호출) | ✔ | – | ✔ | ✔ | – |
 | get_version_details (호출) | ✔ | – | – | – | – |
@@ -736,7 +737,7 @@ data_roots = ["{cache_dir}", "{data_home}", "{home}/Zomboid"]
 | 설정 | `ServerPropertiesManager`(`properties.py`)가 공용 `read_key_values`·`update_key_values`(§2.5)로 `server.properties`를 읽고 쓴다(UTF-8로 쓴다). saba 키와 파일 키는 settings 필드의 `file_key`, 변환은 `settings_to_file`·`settings_from_file`이 한다. 값은 Java Properties 이스케이프로 읽고 쓴다(`minecraft\:normal` ↔ `minecraft:normal`, `_unescape_property`·`_escape_property`). 새 파일과 설정 초기화의 값은 module.toml 설정 기본값(공용 `setting_defaults_to_file`)에 `[remote_access]` 값을 얹은 것이다(`properties._default_properties`): 설정 화면이 보이는 기본값과 같다. 동봉 `server.properties`는 1.21.9 서버가 만든 키 목록의 기준 파일일 뿐이다(`test_module_toml`) |
 | 명령 | `[commands] hook = true`(설치된 플러그인·모드 명령은 위 행). module.toml에는 23개, 전부 `method="console"`(콘솔 stdin): say, give, save-all, save-flush, save-off, save-on, list, weather, difficulty, gamemode(플레이어 필수), time, gamerule, tp, kick, ban, pardon, op, deop, whitelist(on·off·list·reload), whitelist-add, whitelist-remove(플레이어 필수), seed, stop |
 | 정지 | managed는 데몬이 stdin으로 `stop`을 보낸다. 모듈 `stop()`은 공용 `graceful_stop`(§2.5)에 요청 함수만 넘긴다. force가 아니면 콘솔 `stop`(`instance_id` 필요) → SIGTERM(POSIX) 순서로 요청하고, non-managed면 `stop_timeout`만큼 기다린 뒤에만 `force_kill`한다. 콘솔 없이 다시 붙은 managed 서버(`managed:true`)면 요청만 보내고 바로 돌려준다(기다림과 강제 종료는 데몬). 둘 다 보낼 수 없으면(콘솔 없는 Windows) 끝내지 않고 `graceful_stop_unavailable`로 답한다(§3.4). `command()`도 `daemon_stdin_command`로 콘솔에 보낸다 (`:1425-`) |
-| 기타 | `EulaManager`(accept_agreements), diagnose_log(module.toml `[[diagnose]]` 규칙 + 공용 `diagnose_lines`), `MinecraftPing`(SLP 기반 status), `get_installed_version`(jar 내부 `version.json` 파싱), syntax_highlight 규칙 40개(Vanilla·Forge `[시각] [스레드/레벨]`과 Paper 콘솔 `[시각 레벨]`을 모두 받는다). 색은 모두 GUI 팔레트 토큰이다(`saba-chan-gui/src/utils/syntaxHighlight.ts`). |
+| 기타 | `ensure_eula`(설치·시작), diagnose_log(module.toml `[[diagnose]]` 규칙 + 공용 `diagnose_lines`), `MinecraftPing`(SLP 기반 status), `get_installed_version`(jar 내부 `version.json` 파싱), syntax_highlight 규칙 40개(Vanilla·Forge `[시각] [스레드/레벨]`과 Paper 콘솔 `[시각 레벨]`을 모두 받는다). 색은 모두 GUI 팔레트 토큰이다(`saba-chan-gui/src/utils/syntaxHighlight.ts`). |
 | 미등록 | `get_credentials`만 없다. `import_settings`, `reset_properties`, `reset_server`는 등록됨 |
 | 동봉 파일 | `_sample_log.txt`, `test_lifecycle.py`가 리포에 있고 zip에도 들어간다. 패키저는 `__pycache__`·`tests` 폴더와 `.pyc`만 뺀다 (`D:scripts/versions.py`) |
 
@@ -784,7 +785,7 @@ data_roots = ["{cache_dir}", "{data_home}", "{home}/Zomboid"]
 
 ### 4.6 i18n과 locales
 
-- 모듈 측: `I18n(MODULE_DIR)`이 `locales/<SABA_LANG>.json`을 읽고, 없으면 `en`으로 대체한다. 키 구조는 `module`, `aliases`(언어별 별명, §2 `[aliases]`), `settings`, `settings_note`(`version_hidden`: 버전 때문에 숨긴 설정의 까닭 한 문장, §1.2 `versions`), `commands`, `presets`, `queries`, `agreements`, `errors`, `messages`, `reset` 등이다(minecraft ko.json 기준). `queries.<name>.label`·`description`과 `[errors]` 코드의 `errors.<code>`는 데몬도 읽는다: 액션 목록(`GET /api/actions?instance=`)과 heartbeat `actions`의 조회 제목·설명(`actions::module_locale`, `<모듈 폴더>/locales/<lang>.json`). `reset.label`·`reset.description`은 서버 초기화(`reset_server`)가 무엇을 지우고 남기는지 GUI 초기화 화면에 보여 주는 문구다(모듈마다 다르다: minecraft는 JAR·eula.txt만 남김, palworld는 설정만 기본값으로, zomboid는 월드 세이브만 지움).
+- 모듈 측: `I18n(MODULE_DIR)`이 `locales/<SABA_LANG>.json`을 읽고, 없으면 `en`으로 대체한다. 키 구조는 `module`, `aliases`(언어별 별명, §2 `[aliases]`), `settings`, `settings_note`(`version_hidden`: 버전 때문에 숨긴 설정의 까닭 한 문장, §1.2 `versions`), `commands`, `presets`, `queries`, `errors`, `messages`, `reset` 등이다(minecraft ko.json 기준). 별도 약관을 선언한 모듈은 `agreements.<id>`에 명칭을 둔다. `queries.<name>.label`·`description`과 `[errors]` 코드의 `errors.<code>`는 데몬도 읽는다: 액션 목록(`GET /api/actions?instance=`)과 heartbeat `actions`의 조회 제목·설명(`actions::module_locale`, `<모듈 폴더>/locales/<lang>.json`). `reset.label`·`reset.description`은 서버 초기화(`reset_server`)가 무엇을 지우고 남기는지 GUI 초기화 화면에 보여 주는 문구다(모듈마다 다르다: minecraft는 JAR·eula.txt만 남김, palworld는 설정만 기본값으로, zomboid는 월드 세이브만 지움).
 - 인터페이스 측: `GET /api/module/:name/locales`가 그 모듈 폴더(`module.path`, ZIP 모듈은 `.extracted/<name>`)의 `locales/*.json`을 하나의 맵으로 묶어 돌려준다 (`D:src/ipc/handlers/config.rs`). GUI는 이를 `mod_<name>` 네임스페이스로 쓴다.
 
 ---

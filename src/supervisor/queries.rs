@@ -179,7 +179,7 @@ impl Supervisor {
             if let Some(unknown) = ids.iter().find(|id| !module.metadata.agreements.iter().any(|a| &a.id == *id)) {
                 return Ok(Err(unknown.clone()));
             }
-            let now = chrono::Utc::now().to_rfc3339();
+            let now = saba_chan_updater_lib::timestamp::utc_now();
             for id in ids {
                 instance.accepted_agreements.entry(id.clone()).or_insert_with(|| now.clone());
             }

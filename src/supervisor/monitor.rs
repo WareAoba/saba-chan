@@ -151,8 +151,24 @@ impl Supervisor {
 
             // auto_detect가 활성화되어 있고 process_name이 설정되어 있으면 감지 시도
             if instance.auto_detect {
+                // 러너가 띄우는 중이거나 그때 찍은 목록이면 외부 실행으로 추적하지 않는다.
+                // 익스텐션이 시작을 맡으면 러너가 없으므로 평소처럼 PID를 찾아야 한다.
+                let (skip_detection, stopped_at) = self
+                    .runtime
+                    .existing(&instance.id, |r| {
+                        let skip = match r.runner_handoff {
+                            runtime::RunnerHandoff::Idle => false,
+                            runtime::RunnerHandoff::Pending => true,
+                            runtime::RunnerHandoff::Finished(at) => snapshot_taken_at <= at,
+                        };
+                        (skip, r.stop_cooldown)
+                    })
+                    .unwrap_or_default();
+                if skip_detection {
+                    continue;
+                }
                 // stop 쿨다운 중이면 건너뛰기
-                if let Some(stopped_at) = self.runtime.existing(&instance.id, |r| r.stop_cooldown).flatten() {
+                if let Some(stopped_at) = stopped_at {
                     if stopped_at.elapsed().as_secs() < STOP_COOLDOWN_SECS {
                         tracing::debug!(
                             "Skipping auto-detect for '{}' (stop cooldown: {}s remaining)",

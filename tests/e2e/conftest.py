@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -51,6 +52,12 @@ def _snapshot(path: Path) -> dict[str, tuple[int, int]]:
 def pytest_sessionfinish(session, exitstatus):
     leftover = procs.kill_mentioning(str(RUN_DIR))
     lines = []
+    if os.environ.get("SABA_E2E_REQUIRE_ALL") == "1":
+        skipped = [item.nodeid for item in session.items if getattr(item, "_saba_skipped", False)]
+        if skipped:
+            lines.append("## 필수 시험을 건너뜀")
+            lines.extend(f"- {name}" for name in skipped)
+            session.exitstatus = 1
     if leftover:
         lines.append("## 시험이 끝난 뒤 남은 프로세스 (하네스가 정리함)")
         lines += [f"- pid {pid}: {cmd[:300]}" for pid, cmd in leftover]
@@ -69,6 +76,8 @@ def pytest_runtest_makereport(item, call):
     outcome = yield
     rep = outcome.get_result()
     setattr(item, f"rep_{rep.when}", rep)
+    if rep.skipped:
+        item._saba_skipped = True
 
 
 # ── 바이너리 ──
@@ -86,6 +95,16 @@ def fake_jar() -> Path:
     return fakemc.build_jar()
 
 
+@pytest.fixture(scope="session")
+def fake_java():
+    """가져오기마다 외부에서 JRE를 받지 않도록 시험용 실행 환경을 한 번만 만든다."""
+    with tempfile.TemporaryDirectory(dir=RUN_DIR) as tmp:
+        runtime = Path(tmp) / "java"
+        subprocess.run(["jlink", "--add-modules", "java.base", "--no-header-files", "--no-man-pages",
+                        "--output", str(runtime)], check=True)
+        yield runtime
+
+
 # ── 격리 폴더와 데몬 ──
 @pytest.fixture
 def sandbox(request):
@@ -101,6 +120,31 @@ def sandbox(request):
         for child in root.iterdir():
             if child.name != "artifacts":
                 shutil.rmtree(child, ignore_errors=True) if child.is_dir() else child.unlink(missing_ok=True)
+
+
+@pytest.fixture
+def terms_sandbox(sandbox):
+    """이 시험의 모듈 복사본에만 별도 동의가 필요한 약관을 선언한다."""
+    folder = sandbox.modules / "minecraft"
+    with (folder / "module.toml").open("a", encoding="utf-8") as manifest:
+        manifest.write('\n[[agreements]]\nid = "test_terms"\nurl = "https://example.org/terms"\n')
+    locale = folder / "locales" / "en.json"
+    labels = json.loads(locale.read_text(encoding="utf-8"))
+    labels["agreements"] = {"test_terms": "Test terms"}
+    locale.write_text(json.dumps(labels, ensure_ascii=False), encoding="utf-8")
+    entry = folder / "lifecycle.py"
+    entry.rename(folder / "base_lifecycle.py")
+    entry.write_text(
+        "from base_lifecycle import FUNCTIONS\n"
+        "from daemon_rcon import run_lifecycle\n"
+        "def accept(config):\n"
+        "    return {'success': 'test_terms' in config['accepted_agreements']}\n"
+        "run_lifecycle({**FUNCTIONS, 'accept_agreements': accept})\n",
+        encoding="utf-8",
+    )
+    if not IS_WINDOWS:
+        sandbox.consent_unisolated("module-minecraft", folder)
+    return sandbox
 
 
 def _dump_artifacts(request, sb: Sandbox, daemon: Daemon | None):
@@ -164,13 +208,13 @@ def game_ports():
 
 
 @pytest.fixture
-def fake_server(sandbox, fake_jar, game_ports):
+def fake_server(sandbox, fake_jar, fake_java, game_ports):
     """가짜 마인크래프트 서버 폴더를 만든다: fake_server("mc1", eula=False)."""
     used = iter(game_ports)
 
     def make(name: str = "mc1", port: int | None = None, **kw) -> tuple[Path, int]:
         port = port or next(used)
-        return fakemc.make_server(sandbox.servers / name, port, **kw), port
+        return fakemc.make_server(sandbox.servers / name, port, fake_jar, fake_java, **kw), port
 
     return make
 

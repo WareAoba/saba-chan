@@ -77,7 +77,6 @@ interface MockModule {
     description: string;
     interaction_mode?: string;
     protocols?: { supported: string[]; default: string };
-    agreements?: { id: string; label: string; url: string }[];
     commands: { fields: MockCommandField[] };
     settings: { fields: Record<string, unknown>[] };
 }
@@ -92,7 +91,6 @@ const modules: MockModule[] = [
         description: 'Minecraft Java 서버',
         interaction_mode: 'console',
         protocols: { supported: ['stdin'], default: 'stdin' },
-        agreements: [{ id: 'eula', label: 'Minecraft EULA', url: 'https://aka.ms/MinecraftEULA' }],
         commands: {
             fields: [
                 {

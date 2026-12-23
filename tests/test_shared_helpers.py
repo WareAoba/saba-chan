@@ -474,8 +474,10 @@ class SmallHelperTests(ModuleDirTest):
             base = f"http://127.0.0.1:{server.server_port}"
             self.assertEqual(daemon_rcon.fetch_json(base + "/ok"), {"agent": "saba-chan"})
             import urllib.error
-            with self.assertRaises(urllib.error.HTTPError):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
                 daemon_rcon.fetch_json(base + "/missing")
+            with caught.exception as response:
+                self.assertEqual(response.code, 404)
         finally:
             server.shutdown()
             server.server_close()

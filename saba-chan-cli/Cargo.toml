@@ -42,12 +42,12 @@ sys-locale = "0.3"
 saba-chan-updater-lib = { path = "../updater" }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 unicode-width = "0.2"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+jiff.workspace = true
 saba-chan-installer-core = { path = "../installer/core" }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 # 로컬 MCP 서버 (`mcp`): 공식 Rust SDK, stdio만
-rmcp = { version = "3.9", default-features = false, features = ["server", "transport-io"] }
+rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io"] }
 # Codex 설정 파일(`agent link`)을 주석·다른 칸을 지키며 고친다
 toml_edit = "0.25"
 

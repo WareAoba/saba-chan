@@ -74,7 +74,7 @@ impl ReleaseSummary {
 impl UpdateCompletionMarker {
     pub fn success(components: Vec<String>) -> Self {
         Self {
-            timestamp: chrono::Utc::now().to_rfc3339(),
+            timestamp: crate::timestamp::utc_now(),
             updated_components: components,
             success: true,
             message: None,
@@ -135,7 +135,7 @@ impl UpdateCompletionMarker {
     pub fn rolled_back(version: &str, reason: &str, applied: Option<Self>) -> Self {
         let base = applied.unwrap_or_else(|| Self::failure(String::new()));
         Self {
-            timestamp: chrono::Utc::now().to_rfc3339(),
+            timestamp: crate::timestamp::utc_now(),
             success: false,
             message: Some(format!("Rolled back {}: {}", version, reason)),
             result: Some("rolled_back".into()),
@@ -167,7 +167,7 @@ impl UpdateCompletionMarker {
 
     pub fn failure(message: String) -> Self {
         Self {
-            timestamp: chrono::Utc::now().to_rfc3339(),
+            timestamp: crate::timestamp::utc_now(),
             updated_components: Vec::new(),
             success: false,
             message: Some(message),

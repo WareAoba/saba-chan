@@ -913,7 +913,7 @@ impl LiveApply {
         let previous = PreviousVersion {
             version: self.from_version,
             replaced_by: self.target_version,
-            updated_at: chrono::Utc::now().to_rfc3339(),
+            updated_at: crate::timestamp::utc_now(),
             copy,
             exes,
             hold: None,
@@ -959,7 +959,7 @@ impl LiveApply {
         let recovery = Recovery { stop_first: true, missing_core, exes, copy, install_dir: manager.install_root.clone() };
         let previous = UpdateCompletionMarker::load_from(marker_path).unwrap_or_else(|| UpdateCompletionMarker::failure(String::new()));
         let marker = UpdateCompletionMarker {
-            timestamp: chrono::Utc::now().to_rfc3339(),
+            timestamp: crate::timestamp::utc_now(),
             success: false,
             message: Some(format!("{} did not start properly and could not be stopped; to undo, {}", self.target_version, recovery.restore_hint())),
             result: Some("left_in_place".into()),

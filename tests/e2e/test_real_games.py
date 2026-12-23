@@ -1,7 +1,7 @@
 """L5 실기: 진짜 게임 서버를 진짜로 받아서 켜고 끈다. 외부망과 시간이 든다 (PC: run-pc.ps1 -Network / -Steam).
 
 - network: 마인크래프트 바닐라·Paper·Fabric (Mojang·PaperMC·Fabric, 필요하면 Adoptium JRE)
-- steam: Palworld(약 5.5GB)·Project Zomboid(약 3GB) — SteamCMD 익명 로그인
+- steam: Palworld·Project Zomboid(Windows) — SteamCMD 익명 로그인, 각각 수 GB
 받은 파일은 모두 시험 폴더 안(인스턴스 폴더, HOME 아래 SteamCMD)에 남고 실행이 끝나면 함께 지울 수 있다.
 """
 
@@ -16,9 +16,10 @@ pytestmark = [pytest.mark.network, pytest.mark.slow]
 MC_DONE = r"Done \([^)]+\)!"
 
 
-def _provision(daemon: Daemon, name: str, module: str, port: int, timeout: float, **settings) -> str:
-    # 사람이 약관(EULA 등)을 읽고 체크하는 대신 만들 때 동의한다
-    body = {"name": name, "module_name": module, "port": port, "module_settings": settings, "accept_agreements": daemon.agreement_ids(module)}
+def _provision(daemon: Daemon, name: str, module: str, port: int, timeout: float, *, accept_agreements=(), **settings) -> str:
+    body = {"name": name, "module_name": module, "port": port, "module_settings": settings}
+    if accept_agreements:
+        body["accept_agreements"] = list(accept_agreements)
     iid = daemon.api.ok("POST", "/api/instances", body, timeout=60)["id"]
     last: dict = {}
 
@@ -38,6 +39,7 @@ def _provision(daemon: Daemon, name: str, module: str, port: int, timeout: float
 
 @pytest.mark.parametrize("server_type", ["vanilla", "paper", "fabric"])
 def test_minecraft_real_install_run_stop(daemon, game_ports, server_type):
+    assert "eula" not in daemon.agreement_ids("minecraft")
     iid = _provision(daemon, f"mc-{server_type}", "minecraft", game_ports[0], 1800, server_type=server_type, ram="1G")
     daemon.start_instance(iid)
     # 첫 실행은 월드를 만들고, Fabric은 바닐라 jar와 라이브러리를 더 받는다
@@ -73,6 +75,7 @@ def test_palworld_real_install_run_stop(daemon, game_ports):
     daemon.wait_status(iid, "stopped", timeout=180)
 
 
+@pytest.mark.windows
 @pytest.mark.steam
 def test_zomboid_real_install_run_stop(daemon, game_ports):
     _enable_extensions(daemon, "steamcmd")

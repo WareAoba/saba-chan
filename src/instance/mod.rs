@@ -862,7 +862,7 @@ fn keep_corrupt_copy(path: &Path, content: &str) -> Option<PathBuf> {
     }
     let mut target = dir.join(&base);
     if target.exists() {
-        target = dir.join(format!("{}-{}", base, chrono::Utc::now().timestamp()));
+        target = dir.join(format!("{}-{}", base, jiff::Timestamp::now().as_second()));
     }
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -1339,7 +1339,7 @@ mod tests {
         fs::write(dir.join("settings.json"), broken).unwrap();
         // 사본 자리를 모두 막는다 (`.corrupt`와 지금부터 몇 초 동안의 `.corrupt-<초>`)
         fs::create_dir_all(dir.join("settings.json.corrupt")).unwrap();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         for t in now..now + 10 {
             fs::create_dir_all(dir.join(format!("settings.json.corrupt-{t}"))).unwrap();
         }

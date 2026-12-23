@@ -355,7 +355,7 @@ async fn show(ctx: &Ctx, server: Option<&str>, hours: Option<u32>) -> Result<()>
         }
         // 시각은 서버 PC 시계다: 이 PC와 시간대가 다르면 알린다 (다음 실행은 이 PC 시간)
         if let Some(offset) = cur.get("utc_offset_minutes").and_then(Value::as_i64) {
-            if offset != i64::from(chrono::Local::now().offset().local_minus_utc() / 60) {
+            if offset != i64::from(saba_chan_updater_lib::timestamp::local_now().offset().seconds() / 60) {
                 say!("{}", output::dim(&t!("schedule.server_clock", zone = zone_text(offset))));
             }
         }
@@ -405,8 +405,7 @@ async fn upcoming(ctx: &Ctx, hours: Option<u32>) -> Result<()> {
 
 /// 유닉스 초 → 이 PC 시간 "10-27 (화) 04:00"이 아니라 숫자만: "2026-10-27 04:00"
 fn local_time(secs: i64) -> String {
-    use chrono::TimeZone;
-    chrono::Local.timestamp_opt(secs, 0).single().map(|t| t.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+    saba_chan_updater_lib::timestamp::local_time(secs, "%Y-%m-%d %H:%M")
 }
 
 fn zone_text(minutes: i64) -> String {
@@ -584,18 +583,20 @@ fn build(
 fn parse_weekdays(raw: &[String]) -> Result<Vec<&'static str>> {
     let mut picked = [false; 7];
     for w in raw {
-        let day: chrono::Weekday = w
-            .trim()
-            .parse()
-            .map_err(|_| usage(t!("schedule.bad_weekday", got = w, days = WEEKDAYS.join(", "))))?;
-        picked[day.num_days_from_monday() as usize] = true;
+        let name = w.trim();
+        let format = if name.len() == 3 { "%a" } else { "%A" };
+        let day = jiff::fmt::strtime::parse(format, name)
+            .ok()
+            .and_then(|t| t.weekday())
+            .ok_or_else(|| usage(t!("schedule.bad_weekday", got = w, days = WEEKDAYS.join(", "))))?;
+        picked[day.to_monday_zero_offset() as usize] = true;
     }
     Ok(WEEKDAYS.iter().zip(picked).filter(|(_, on)| *on).map(|(d, _)| *d).collect())
 }
 
 /// "2026-12-24" (그런 날이 있어야 한다)
 fn parse_date(raw: &str) -> Result<String> {
-    chrono::NaiveDate::parse_from_str(raw.trim(), "%Y-%m-%d")
+    jiff::civil::Date::strptime("%Y-%m-%d", raw.trim())
         .map(|d| d.to_string())
         .map_err(|_| usage(t!("schedule.bad_date", got = raw)))
 }

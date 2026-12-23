@@ -202,7 +202,11 @@ impl UpdateState {
 
     /// 지금 단계 (`done`은 하루가 지나면 `idle`)
     pub fn phase(&self) -> Phase {
-        self.live.lock().unwrap_or_else(|e| e.into_inner()).phase.visible(chrono::Utc::now())
+        self.live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .phase
+            .visible(jiff::Timestamp::now())
     }
 
     /// 이번에 본 업데이트 (구성요소 키, 새 판)를 남기고, 지난번 알린 것과 달라 새로 알릴 것이 있으면 true.

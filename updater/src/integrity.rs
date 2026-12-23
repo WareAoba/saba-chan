@@ -447,7 +447,7 @@ pub fn verify_records(records: &InstalledFiles) -> IntegrityReport {
     };
 
     IntegrityReport {
-        checked_at: chrono::Utc::now().to_rfc3339(),
+        checked_at: crate::timestamp::utc_now(),
         overall,
         components,
         total,

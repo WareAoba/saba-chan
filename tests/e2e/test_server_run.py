@@ -1,8 +1,9 @@
-"""L1 게임 서버 수명: 가져오기 → EULA → 시작 → 명령 → 정지, 크래시·자동 재시작, 멈춤, 동시 실행, 데몬 재시작 뒤 재연결.
+"""L1 게임 서버 수명: 가져오기 → 시작 → 명령 → 정지, 크래시·자동 재시작, 멈춤, 동시 실행, 데몬 재시작 뒤 재연결.
 
 가짜 마인크래프트 서버(fixtures/fake-minecraft)를 실제 minecraft 모듈·saba-runner로 돌린다.
 """
 
+import json
 import os
 import re
 import socket
@@ -12,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from harness import procs
-from harness.daemon import E2EError, EventStream, wait_until
+from harness.daemon import EventStream, wait_until
 from harness.paths import IS_WINDOWS, MODULES_REPO
 
 DONE = r"Done \([^)]+\)!"
@@ -33,20 +34,16 @@ def test_import_detects_folder_and_port(mc):
     assert daemon.server_status(iid) == "stopped"
 
 
-def test_eula_not_accepted_blocks_start_until_accepted(daemon, fake_server):
+def test_imported_minecraft_prepares_eula_only_on_first_start(daemon, fake_server):
     folder, _ = fake_server("noeula", eula=False)
-    iid = daemon.import_server("noeula", folder, module_settings={"ram": "256M"}, agree=False)
-    r = daemon.api.post(f"/api/instance/{iid}/start")
-    assert r.status_code == 409, r.text
-    body = r.json()
-    assert body["error_code"] == "agreement_required" and body["agreements"][0]["id"] == "eula"
-    assert body["agreements"][0]["url"].startswith("https://")
-    assert daemon.server_status(iid) == "stopped"
-
-    daemon.api.ok("POST", f"/api/instance/{iid}/agreements", {"accept": ["eula"]})
-    assert "eula=true" in (folder / "eula.txt").read_text()
+    iid = daemon.import_server("noeula", folder, module_settings={"ram": "256M"})
+    assert not (folder / "eula.txt").exists()
+    assert not daemon.api.ok("GET", f"/api/instance/{iid}").get("agreements")
     daemon.start_instance(iid)
     daemon.wait_console(iid, DONE)
+    assert "eula=true" in (folder / "eula.txt").read_text().splitlines()
+    saved = daemon.sb.data / "instances" / iid / "instance.json"
+    assert not json.loads(saved.read_text(encoding="utf-8")).get("accepted_agreements")
 
 
 def test_start_command_stop_roundtrip(mc):
@@ -310,6 +307,8 @@ def test_launch_preview_matches_actual_command(mc):
     preview = daemon.api.ok("POST", f"/api/instance/{iid}/launch-preview", {})
     text = str(preview)
     assert "-Xmx300M" in text, preview
+    # 가져올 때 JRE를 다시 받지 않고 서버의 포터블 Java를 계속 사용한다.
+    assert Path(preview["program"]).parent == folder / "java" / "bin", preview
     daemon.start_instance(iid)
     daemon.wait_console(iid, DONE)
     java = [cmd for _, cmd in procs.processes_mentioning(str(folder)) if "java" in cmd]
@@ -349,10 +348,6 @@ def test_server_starts_with_old_java_shim_first_on_path(daemon_factory, sandbox,
     daemon.start_instance(iid)
     assert time.monotonic() - started < 20, "시작 요청이 Java를 찾느라 오래 걸림"
     daemon.wait_console(iid, DONE, timeout=120)
-
-
-def _ensure_error_text(exc: E2EError) -> str:
-    return str(exc)
 
 
 def test_console_input_to_rest_only_server_is_refused(daemon, sandbox):

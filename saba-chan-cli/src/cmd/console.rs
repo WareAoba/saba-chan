@@ -244,9 +244,7 @@ impl Stamp {
             (true, false) => "%m-%d %H:%M:%S",
             (true, true) => "%m-%d %I:%M:%S %p",
         };
-        chrono::DateTime::from_timestamp(secs, 0)
-            .map(|t| t.with_timezone(&chrono::Local).format(fmt).to_string())
-            .unwrap_or_default()
+        saba_chan_updater_lib::timestamp::local_time(secs, fmt)
     }
 
     /// 줄의 `timestamp`(유닉스 초)가 있으면 그 시각
@@ -725,8 +723,11 @@ mod tests {
     /// 콘솔 시각은 GUI와 같은 앱 설정(`consoleTimestamps`·`consoleTimestampDate`)을 따른다. 끔이면 붙이지 않는다
     #[test]
     fn console_stamps_follow_the_app_setting() {
-        use chrono::TimeZone;
-        let at = chrono::Local.with_ymd_and_hms(2026, 10, 27, 15, 4, 5).unwrap().timestamp();
+        let wall = jiff::civil::date(2026, 10, 27).at(15, 4, 5, 0);
+        let at = saba_chan_updater_lib::timestamp::local_zone()
+            .to_timestamp(wall)
+            .unwrap()
+            .as_second();
         assert!(Stamp::from_app(&json!({})).is_none());
         assert!(Stamp::from_app(&json!({ "consoleTimestamps": "off" })).is_none());
         let h24 = Stamp::from_app(&json!({ "consoleTimestamps": "24h" })).unwrap();

@@ -627,7 +627,7 @@ async fn run_with(
         _ => PortStatus::Closed,
     };
 
-    let checked_at = chrono::Utc::now().to_rfc3339();
+    let checked_at = saba_chan_updater_lib::timestamp::utc_now();
     Ok(targets
         .iter()
         .map(|t| {
@@ -756,7 +756,7 @@ pub async fn check(state: &crate::ipc::IPCServer, ids: &[String]) -> Result<Vec<
     // 포트를 선언하지 않은 인스턴스는 릴레이에 묻지 않는다
     let (with_ports, without): (Vec<Target>, Vec<Target>) = targets.into_iter().partition(|t| !t.ports.is_empty());
     let mut reports = if with_ports.is_empty() { Vec::new() } else { run(&relay_target(state).await?, &with_ports, bind_ip()).await? };
-    let checked_at = chrono::Utc::now().to_rfc3339();
+    let checked_at = saba_chan_updater_lib::timestamp::utc_now();
     reports.extend(without.into_iter().map(|t| Report {
         instance_id: t.instance_id,
         checked_at: checked_at.clone(),

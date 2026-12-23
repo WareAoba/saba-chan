@@ -12,6 +12,15 @@ use std::time::Instant;
 
 use super::{crash, players, ready};
 
+/// 러너가 서버를 띄워 추적기에 넘기는 동안 찍힌 목록에는 시작에 실패한 PID도 있을 수 있다.
+#[derive(Default)]
+pub(super) enum RunnerHandoff {
+    #[default]
+    Idle,
+    Pending,
+    Finished(u64),
+}
+
 /// 인스턴스 하나의 런타임 상태
 #[derive(Default)]
 pub(crate) struct InstanceRuntime {
@@ -27,6 +36,7 @@ pub(crate) struct InstanceRuntime {
     pub stop_cooldown: Option<Instant>,
     /// 지금 시작 중이다. 시작은 락을 놓고 진행하므로 중복 시작을 이것으로 막는다 (`StartGuard`)
     pub starting: bool,
+    pub(super) runner_handoff: RunnerHandoff,
     /// 마지막으로 켠 쪽. 켜진 뒤 곧 끝난 시작 실패(`instance.exit` `start_failed`)에 싣는다
     pub start_origin: Option<crate::audit::Origin>,
     /// 접속자 수와 응답 없음 기록 (`players.rs`)

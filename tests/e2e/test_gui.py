@@ -8,6 +8,7 @@
 import json
 import os
 import shutil
+import sys
 import time
 from pathlib import Path
 
@@ -25,6 +26,10 @@ GUI_EXE = Path(os.environ.get("SABA_E2E_GUI_EXE", REPO / "target" / "debug" / f"
 _release = os.environ.get("SABA_E2E_GUI_RELEASE_EXE", str(REPO / "target" / "release" / f"saba-chan-gui{EXE}"))
 RELEASE_GUI_EXE = None if _release.lower() in ("", "none") else Path(_release)
 
+ROW_ACTION = "button.server-row-action:enabled"
+ROW_NAME = ".server-row .server-row-name"
+SAVE_BUTTON = ".ss-savebar button:enabled"
+
 
 @pytest.fixture(scope="module")
 def display(xdisplay):
@@ -41,17 +46,17 @@ def labels(lang: str = "ko") -> dict:
         "input_placeholder": gui["console"]["input_placeholder"],
         "confirm": gui["modals"]["confirm"],
         "daemon_down_stale": gui["shell"]["daemon_down_stale"],
-        "daemon_down_title": gui["shell"]["daemon_down_title"],
-        "failed_hint": gui["loading"].get("failed_hint", ""),
-        "retry": gui["loading"].get("retry", ""),
-        "continue": gui["loading"].get("continue", ""),
-        "agreement_title": gui.get("agreements", {}).get("start_title", ""),
-        "accept_and_start": gui.get("agreements", {}).get("accept_and_start", ""),
-        "tab_settings": gui["shell"]["tab_settings"],
+        "sleep_title": gui["saba"]["sleep_title"],
+        "failed_hint": gui["loading"]["failed_hint"],
+        "retry": gui["loading"]["retry"],
+        "continue": gui["loading"]["continue"],
+        "agreement_title": gui["agreements"]["start_title"],
+        "accept_and_start": gui["agreements"]["accept_and_start"],
+        "tab_saba": gui["shell"]["tab_saba"],
         "save_settings": gui["server_settings"]["save_settings"],
         "memory_limit": gui["memory_limit"]["label"],
-        "memory_limit_unsupported": gui["memory_limit"]["unsupported"],
-        "invalid_format": gui["launch_preview"]["invalid_format"],
+        "memory_limit_locked": gui["memory_limit"]["locked"],
+        "invalid_fields": gui["launch_preview"]["invalid_fields"].removesuffix("{{fields}}").strip(),
         "popout": gui["console"]["popout"],
         "popped_out": gui["shell"]["console_popped_out"],
         "popin": gui["shell"]["console_popin"],
@@ -85,26 +90,34 @@ def open_gui(display, request):
     rep = getattr(request.node, "rep_call", None)  # conftest가 남긴다
     failed = rep is None or rep.failed
     for gui, art in opened:
-        if failed:
+        if failed and gui.sid:
             gui.snap(art, "fail")
         gui.close()
 
 
 @pytest.fixture
 def ko_mc(sandbox, daemon_factory, fake_server):
-    """한국어 화면 설정으로 데몬을 띄우고 가짜 서버를 하나 가져온다."""
+    """한국어 화면에서 EULA 파일과 동의 기록이 없는 가짜 마인크래프트 서버를 가져온다."""
     sandbox.write_config({"gui": {"language": "ko"}})
     daemon = daemon_factory()
-    folder, port = fake_server("mc1")
+    folder, port = fake_server("mc1", eula=False)
     iid = daemon.import_server("mc1", folder, module_settings={"ram": "256M"})
     return daemon, iid, folder, port
 
 
 def start_and_open_console(gui: Gui, name: str) -> None:
     """서버 줄의 켜기 버튼 → 서버 이름을 눌러 상세 화면 → 콘솔에 Done"""
-    gui.click(f"{name} {L['start']}", timeout=60)
-    gui.click(name, kinds="*")
+    gui.click(f"{name} {L['start']}", kinds=ROW_ACTION, timeout=60)
+    gui.click(name, kinds=ROW_NAME)
     gui.wait_text("Done (")
+
+
+def say_in_console(gui: Gui, message: str) -> None:
+    """출력이 먼저 도착해도 서버가 실행 중으로 바뀌고 입력이 가능할 때까지 기다린다."""
+    field = f'input[aria-label="{L["input_placeholder"]}"]:enabled'
+    gui.wait(lambda: gui.js("return !!document.querySelector(arguments[0])", field), 30, "콘솔 입력 가능")
+    gui.type(field, f"say {message}" + ENTER)
+    gui.wait_text(f"[Server] {message}", timeout=30)
 
 
 def test_gui_attaches_to_running_daemon_and_lists_servers(mc, open_gui):
@@ -118,20 +131,22 @@ def test_gui_attaches_to_running_daemon_and_lists_servers(mc, open_gui):
 
 
 def test_gui_start_console_command_stop(ko_mc, open_gui):
-    daemon, iid, *_ = ko_mc
+    """마인크래프트는 첫 시작 때 약관 창 없이 실행되고 콘솔과 정지가 동작한다."""
+    daemon, iid, folder, _ = ko_mc
+    assert "eula" not in daemon.agreement_ids("minecraft")
     art = daemon.sb.artifacts / "gui-startConsoleStop"
     gui = open_gui(daemon, "startConsoleStop")
     start_and_open_console(gui, "mc1")
-    gui.type(f'[placeholder="{L["input_placeholder"]}"]', "say gui-e2e" + ENTER)
-    gui.wait_text("[Server] gui-e2e", timeout=30)
+    assert "eula=true" in (folder / "eula.txt").read_text()
+    say_in_console(gui, "gui-e2e")
     gui.snap(art, "console")
-    gui.click(L["stop"])
+    gui.click(L["stop"], kinds=".server-detail button:enabled")
     # 정지 확인 창의 "확인"
     gui.click(L["confirm"], timeout=10)
     gui.wait_text("Stopping the server")
-    gui.wait(lambda: gui.find(L["start"]), 60, f"[{L['start']}]")
+    gui.wait(lambda: gui.find(L["start"], kinds='button[data-spot="server.start"]:enabled'), 60, f"[{L['start']}]")
+    daemon.wait_status(iid, "stopped")
     gui.snap(art, "stopped")
-    assert daemon.server_status(iid) == "stopped"
     audit = daemon.api.get("/api/audit?limit=50")
     if audit.status_code == 200:
         assert "gui" in audit.text.lower(), "GUI에서 한 조작이 활동 기록에 GUI로 남지 않음"
@@ -141,7 +156,7 @@ def test_gui_explore_screenshot(ko_mc, open_gui):
     """화면 전체를 한 장 남긴다 (사람이 볼 증거). 실패 판정은 하지 않는다."""
     daemon, *_ = ko_mc
     gui = open_gui(daemon, "explore")
-    time.sleep(6)
+    gui.wait_text("mc1")
     gui.snap(daemon.sb.artifacts / "gui-explore", "explore")
 
 
@@ -159,16 +174,14 @@ def test_gui_shows_daemon_down_and_reconnects_to_new_daemon(ko_mc, open_gui, dae
     assert daemon.sb.token_path.read_text() != old_token, "새 데몬이 토큰을 바꾸지 않아 토큰 다시 읽기를 시험하지 못함"
     gui.wait_gone(".daemon-down-notice", timeout=90)
     start_and_open_console(gui, "mc1")
+    new.wait_status(iid, "running")
     gui.snap(art, "reconnected")
-    assert new.server_status(iid) == "running"
 
 
 def test_gui_stops_on_daemon_start_failure_and_offers_retry(sandbox, daemon_factory, open_gui, tmp_path):
     """데몬을 띄우지 못하면 메인 화면으로 넘어가지 않고 이유와 [다시 시도]·[그대로 열기]를 보인다 (프리뷰 P1-2, #74·#75)."""
     if RELEASE_GUI_EXE is None or not RELEASE_GUI_EXE.exists():
         pytest.skip(f"배포 빌드 GUI가 없습니다: {RELEASE_GUI_EXE}")
-    if not L["failed_hint"]:
-        pytest.skip("이 GUI에는 데몬 기동 실패 화면이 없음")
     # 배포 빌드는 실행 파일 옆의 saba-core를 띄운다. 옆에 아무것도 없는 폴더로 옮긴다
     lonely = tmp_path / "gui-only"
     lonely.mkdir()
@@ -185,66 +198,66 @@ def test_gui_stops_on_daemon_start_failure_and_offers_retry(sandbox, daemon_fact
     gui.wait_text(L["failed_hint"], timeout=5)
     gui.snap(art, "retry-failed")
     gui.click(L["continue"])
-    gui.wait_text(L["daemon_down_title"], timeout=30)
+    gui.wait_text(L["sleep_title"], timeout=30)
     gui.snap(art, "opened-without-daemon")
     assert not daemon.alive()
 
 
-def test_gui_asks_for_agreement_before_first_start(sandbox, daemon_factory, fake_server, open_gui):
-    """EULA에 동의하지 않은 서버를 켜면 GUI가 약관 창을 띄우고, 사람이 체크해야 켠다 (GUI #77, 데몬 #81)."""
-    if not L["agreement_title"]:
-        pytest.skip("이 GUI에는 약관 동의 창이 없음")
-    sandbox.write_config({"gui": {"language": "ko"}})
+def test_gui_asks_for_agreement_before_first_start(terms_sandbox, daemon_factory, fake_server, open_gui):
+    """제3자 모듈이 약관을 선언하면 사용자가 체크한 뒤에만 서버를 켠다."""
+    terms_sandbox.write_config({"gui": {"language": "ko"}})
     daemon = daemon_factory()
-    folder, _ = fake_server("mc1", eula=False)
-    iid = daemon.import_server("mc1", folder, module_settings={"ram": "256M"}, agree=False)
+    folder, _ = fake_server("mc1")
+    iid = daemon.import_server("mc1", folder, module_settings={"ram": "256M"})
     art = daemon.sb.artifacts / "gui-agreeAndStart"
     gui = open_gui(daemon, "agreeAndStart")
-    gui.click(f"mc1 {L['start']}", timeout=60)
+    gui.click(f"mc1 {L['start']}", kinds=ROW_ACTION, timeout=60)
     gui.wait_text(L["agreement_title"], timeout=30)
+    assert daemon.server_status(iid) == "stopped"
     assert gui.find(L["accept_and_start"]) and not gui.enabled(L["accept_and_start"]), "체크하기 전에 [동의하고 켜기]가 눌림"
     gui.snap(art, "agreement-dialog")
     gui.js("document.querySelector('.agreement-modal input[type=checkbox]').click()")
     gui.wait(lambda: gui.enabled(L["accept_and_start"]), 10, f"[{L['accept_and_start']}] 눌림")
     gui.click(L["accept_and_start"])
-    gui.click("mc1", kinds="*")
+    gui.click("mc1", kinds=ROW_NAME)
     gui.wait_text("Done (")
+    daemon.wait_status(iid, "running")
     gui.snap(art, "agreed-and-running")
-    assert daemon.server_status(iid) == "running"
-    assert "eula=true" in (folder / "eula.txt").read_text()
-    eula = next(a for a in daemon.api.ok("GET", f"/api/instance/{iid}")["agreements"] if a["id"] == "eula")
-    assert eula["accepted"], eula
+    terms = next(a for a in daemon.api.ok("GET", f"/api/instance/{iid}")["agreements"] if a["id"] == "test_terms")
+    assert terms["accepted"], terms
 
 
 def test_gui_launch_preview_and_memory_limit_in_settings(ko_mc, open_gui):
-    """설정 탭: 실행 인자 미리보기가 데몬 계산을 보이고, 추가 인자가 설정 칸에 반영되며, 틀린 형식은 토스트로 알린다.
-    메모리 상한은 사람이 치는 "2G" 그대로 저장된다 (0.1.5 릴리스 확인에서 빠진 항목).
-    상한을 걸 수 없는 OS(Windows 밖)의 데몬은 저장하지 않고, 앱은 그 까닭을 실패 창으로 보인다."""
+    """사바쨩 탭에서 실행 인자를 미리 보고, 형식 오류를 고친 뒤 설정을 저장한다.
+    Windows에서는 메모리 상한을 저장한다. 다른 OS에서는 입력란을 잠그고 원인을 표시한다."""
     daemon, iid, *_ = ko_mc
     art = daemon.sb.artifacts / "gui-launchPreview"
     gui = open_gui(daemon, "launchPreview")
-    gui.click("mc1", kinds="*", timeout=60)
-    gui.click(L["tab_settings"], kinds="[role=tab]")
+    gui.click("mc1", kinds=ROW_NAME, timeout=60)
+    gui.click(L["tab_saba"], kinds='[role=tab][data-spot="server.tab.saba"]')
     line = lambda: gui.js("const el = document.querySelector('.launch-preview-line'); return el ? el.innerText : ''") or ""
     gui.wait(lambda: "-Xmx256M" in line(), 30, "미리보기에 -Xmx256M")
     gui.fill(".launch-preview-input", "-Xmxabc")
-    gui.wait_text(L["invalid_format"], timeout=15)
+    gui.wait_text(L["invalid_fields"], timeout=15)
     gui.snap(art, "invalid-format")
     gui.fill(".launch-preview-input", "-Xmx384M")
     gui.wait(lambda: "-Xmx384M" in line() and "-Xmxabc" not in line(), 15, "미리보기에 -Xmx384M")
     gui.snap(art, "edited")
-    gui.click(L["save_settings"])
+    gui.click(L["save_settings"], kinds=SAVE_BUTTON)
     saved = lambda: daemon.api.ok("GET", f"/api/instance/{iid}")
     gui.wait(lambda: saved()["module_settings"].get("ram") == "384M", 15, "ram 384M 저장")
     assert "-Xmxabc" not in json.dumps(saved()), saved()
-    # 상한은 따로 저장한다: 걸 수 없는 OS의 데몬은 이 저장을 통째로 거절한다
-    gui.fill(".memory-limit-input", "2G")
-    gui.click(L["save_settings"])
+    gui.wait_gone(".ss-savebar", timeout=15)
+    limit = f'input[aria-label="{L["memory_limit"]}"]'
+    assert saved()["memory_limit_supported"] is IS_WINDOWS
     if IS_WINDOWS:
+        gui.fill(limit, "2G")
+        gui.click(L["save_settings"], kinds=SAVE_BUTTON)
         gui.wait(lambda: saved().get("memory_limit_mb") == 2048, 15, "memory_limit_mb 2048 저장")
     else:
-        gui.wait_text(L["memory_limit_unsupported"], timeout=15)
-        gui.snap(art, "memory-limit-unsupported")
+        gui.wait_text(L["memory_limit_locked"], timeout=15)
+        assert gui.js("return document.querySelector(arguments[0]).disabled", limit)
+        gui.snap(art, "memory-limit-locked")
         assert saved().get("memory_limit_mb") is None, saved()
 
 
@@ -262,8 +275,7 @@ def test_gui_console_popout_and_back(ko_mc, open_gui):
     gui.switch(popout)
     gui.wait_text("Done (", timeout=30)
     gui.snap(art, "popout-window")
-    gui.type(f'[placeholder="{L["input_placeholder"]}"]', "say popout-e2e" + ENTER)
-    gui.wait_text("[Server] popout-e2e", timeout=30)
+    say_in_console(gui, "popout-e2e")
     gui.switch(main[0])
     gui.snap(art, "main-placeholder")
     gui.click(L["popin"])
@@ -274,7 +286,7 @@ def test_gui_console_popout_and_back(ko_mc, open_gui):
 
 
 def write_gui_extension(sandbox, ext_id: str = "e2e-gui") -> None:
-    """GUI 번들만 있는 확인되지 않은 익스텐션 (카탈로그에서 받지 않았으니 trust=unverified). 번들은 로드되면 전역 표시를 남긴다."""
+    """카탈로그 밖의 시험용 익스텐션. 허락한 뒤에만 번들이 실행되고 상단 표시줄에 상태를 표시한다."""
     root = sandbox.extensions / ext_id
     (root / "gui").mkdir(parents=True, exist_ok=True)
     (root / "manifest.json").write_text(
@@ -283,18 +295,76 @@ def write_gui_extension(sandbox, ext_id: str = "e2e-gui") -> None:
                 "id": ext_id,
                 "name": "E2E GUI",
                 "version": "0.0.1",
-                "description": "E2E consent fixture",
+                "description": "E2E GUI fixture",
                 "author": "e2e",
                 "min_app_version": "0.1.0",
-                "gui": {"bundle": "gui/bundle.js"},
+                "gui": {"bundle": "gui/bundle.js", "slots": {"AppBar.status": {}}},
             }
         ),
         encoding="utf-8",
     )
     (root / "gui" / "bundle.js").write_text(
-        "window.__e2eGuiLoaded = true; window.SabaExtE2eGui = { registerSlots: function () { return {}; } };",
+        """
+        window.__e2eGuiLoaded = true;
+        window.SabaExtE2eGui = {
+            registerSlots() {
+                function Status() {
+                    return window.React.createElement('span', {
+                        id: 'e2e-motion',
+                        style: { transition: 'opacity 2s linear', animation: 'spin 3s linear 4' }
+                    }, 'E2E motion');
+                }
+                return { 'AppBar.status': Status };
+            }
+        };
+        """,
         encoding="utf-8",
     )
+
+
+def test_gui_motion_preferences_override_extension_inline_styles(sandbox, daemon_factory, open_gui):
+    """앱의 전환 끄기와 운영체제의 모션 줄이기가 익스텐션의 인라인 스타일까지 제한한다."""
+    write_gui_extension(sandbox)
+    daemon = daemon_factory()
+    daemon.api.ok("POST", "/api/extensions/e2e-gui/enable")
+    daemon.api.ok("POST", "/api/sandbox/extension-gui/ext-e2e-gui", {})
+
+    # Xvfb에서는 샌드박스의 GTK 설정으로 두 조건을 분리한다. 다른 OS는 기존 사용자 설정을 그대로 둔다.
+    cases = [("transitionsOff", False, False if sys.platform == "linux" else None)]
+    if sys.platform == "linux":
+        cases.append(("reducedMotion", True, True))
+    for scenario, transitions, reduced in cases:
+        if reduced is not None:
+            settings = sandbox.home / ".config" / "gtk-3.0" / "settings.ini"
+            settings.parent.mkdir(parents=True, exist_ok=True)
+            settings.write_text(f"[Settings]\ngtk-enable-animations={str(not reduced).lower()}\n", encoding="utf-8")
+        daemon.api.ok("PUT", "/api/config/gui", {"enableTransitions": transitions})
+        gui = open_gui(daemon, scenario)
+        gui.wait_text("E2E motion")
+        gui.wait(
+            lambda: gui.js("return document.documentElement.dataset.noTransitions === 'true'") is (not transitions),
+            30,
+            f"{scenario} 설정 반영",
+        )
+        motion = gui.js("""
+            const el = document.getElementById('e2e-motion');
+            const css = getComputedStyle(el);
+            const ms = value => parseFloat(value) * (value.endsWith('ms') ? 1 : 1000);
+            return {
+                reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
+                inline: [el.style.transitionProperty, ms(el.style.animationDuration), el.style.animationIterationCount],
+                transition: css.transitionProperty,
+                duration: ms(css.animationDuration),
+                iterations: css.animationIterationCount
+            };
+        """)
+        if reduced is not None:
+            assert motion["reduced"] is reduced, motion
+        assert motion["inline"] == ["opacity", 3000, "4"], motion
+        assert motion["transition"] == "none", motion
+        assert motion["duration"] == pytest.approx(0.001), motion
+        assert motion["iterations"] == ("1" if motion["reduced"] else "4"), motion
+        gui.close()
 
 
 def test_gui_asks_before_loading_unverified_extension_gui(sandbox, daemon_factory, open_gui):

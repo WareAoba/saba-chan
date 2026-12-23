@@ -147,10 +147,11 @@ def test_heartbeat_cpu_ram_is_stored_by_real_relay(paired, relay, fake_server):
     assert str(folder) not in str(entry), entry
 
 
+@pytest.mark.usefixtures("terms_sandbox")
 def test_discord_start_of_unagreed_server_asks_to_agree_on_pc(paired, relay, fake_server):
     """약관에 동의하지 않은 서버를 디스코드에서 켜면 relay가 'PC에서 동의하세요' 안내로 바꿔 답한다 (#83, 데몬 #81)."""
-    folder, _ = fake_server("mc1", eula=False)
-    iid = paired.import_server("mc1", folder, module_settings={"ram": "256M"}, agree=False)
+    folder, _ = fake_server("mc1")
+    iid = paired.import_server("mc1", folder, module_settings={"ram": "256M"})
     call = {"id": "server.start", "instance": iid, "input": {}}
     reply = relay.action(GUILD, OWNER, {"action": "plan", **call})["reply"]
     if reply.get("ok") and reply["data"].get("planId"):

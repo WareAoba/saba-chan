@@ -20,16 +20,18 @@ def build_jar() -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        subprocess.run(["javac", "--release", "17", "-d", str(tmp), str(SOURCE)], check=True, capture_output=True)
+        subprocess.run(["javac", "--release", "17", "-encoding", "UTF-8", "-d", str(tmp), str(SOURCE)], check=True)
         (tmp / "manifest.txt").write_text("Main-Class: FakeMinecraft\n")
-        subprocess.run(["jar", "cfm", str(tmp / "server.jar"), str(tmp / "manifest.txt"), "-C", str(tmp), "FakeMinecraft.class"], check=True, capture_output=True)
+        subprocess.run(["jar", "cfm", str(tmp / "server.jar"), str(tmp / "manifest.txt"), "-C", str(tmp), "FakeMinecraft.class"], check=True)
         shutil.copy(tmp / "server.jar", out)
     return out
 
 
-def make_server(folder: Path, port: int, *, eula: bool = True, version: str = "1.21.1", max_players: int = 7) -> Path:
+def make_server(folder: Path, port: int, jar: Path, runtime: Path, *,
+                eula: bool = True, version: str = "1.21.1", max_players: int = 7) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
-    shutil.copy(build_jar(), folder / "server.jar")
+    shutil.copy(jar, folder / "server.jar")
+    shutil.copytree(runtime, folder / "java")
     (folder / "server.properties").write_text(f"server-port={port}\nmax-players={max_players}\nmotd=e2e\nenable-rcon=false\n")
     (folder / "fake-version.txt").write_text(version)
     if eula:

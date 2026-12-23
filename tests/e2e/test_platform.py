@@ -5,6 +5,7 @@ Windows 전용 시험은 `windows` 표시가 있고 리눅스에서는 건너뛴
 
 import json
 import time
+from datetime import datetime
 
 import pytest
 
@@ -20,50 +21,48 @@ def test_sandbox_disables_auto_updates_and_the_remote_port(daemon):
     assert daemon.api.ok("GET", "/api/remote/settings")["enabled"] is False
 
 
+@pytest.mark.windows
+def test_schedule_uses_windows_time_when_the_launcher_sets_tz(daemon_factory):
+    """실행한 프로그램의 TZ와 무관하게 예약은 PC의 현재 시각을 기준으로 한다."""
+    offset = int(datetime.now().astimezone().utcoffset().total_seconds() / 60)
+    other = "Asia/Seoul" if offset != 540 else "UTC"
+    daemon = daemon_factory(extra_env={"TZ": other})
+    assert daemon.api.ok("GET", "/api/schedules/upcoming")["utc_offset_minutes"] == offset
+
+
 def _session_log_text(folder_or_data) -> str:
     return "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in folder_or_data.rglob("logs/sessions/*.log"))
 
 
 @pytest.mark.windows
-def test_memory_limit_stops_server_over_cap(mc):
-    """릴리스 체크리스트 5: 상한보다 큰 힙을 잡으면 러너가 끊고 crash로 판정한다.
-
-    마인크래프트 모듈은 -Xms를 -Xmx와 같게 주므로 힙 1G는 시작하자마자 커밋되어 512 MiB 상한에 걸린다.
-    그래서 시작 요청 자체가 실패할 수도, 켜진 뒤 곧 끝날 수도 있다. 어느 쪽이든 상한 때문에 끝났다고 남아야 한다.
-    """
+@pytest.mark.parametrize("allocate_after_ready", [False, True], ids=["on-start", "after-ready"])
+def test_memory_limit_stops_server_over_cap(mc, allocate_after_ready):
+    """시작 중 또는 준비 후에 상한에 닿아도 메모리 초과로 한 번만 기록한다."""
     daemon, iid, *_ = mc
-    daemon.api.ok("PATCH", f"/api/instance/{iid}", {"ram": "1G", "memory_limit_mb": 512, "auto_restart": False})
+    # 시작 힙을 작게 두면 준비 후에 점유량을 올릴 수 있다. 큰 힙은 시작할 때 바로 할당한다.
+    args = ["-Xms128M", "-XX:+UseSerialGC"] if allocate_after_ready else ["-Xms1G", "-XX:+AlwaysPreTouch"]
+    daemon.api.ok("PATCH", f"/api/instance/{iid}", {
+        "ram": "1G", "extra_args": args, "memory_limit_mb": 512, "auto_restart": False,
+    })
     r = daemon.api.post(f"/api/instance/{iid}/start")
     started = r.ok and r.json().get("success") is not False
-    if started:
-        # 가짜 서버가 힙을 실제로 채운다 (Xms만으로는 커밋이 다 일어나지 않을 수 있다)
-        try:
-            daemon.wait_console(iid, DONE, timeout=60)
-            daemon.stdin(iid, "e2e-alloc 900")
-        except Exception:
-            pass  # 이미 상한에 걸려 끝났을 수 있다
+    if allocate_after_ready:
+        assert started, r.text
+        daemon.wait_console(iid, DONE)
+        daemon.stdin(iid, "e2e-alloc 900")
+    elif not started:
+        assert r.status_code == 422, r.text
+        assert r.json().get("error_code") == "memory_limit_reached", r.text
+        assert r.json().get("limit_mb") == 512, r.text
+
+    # 큰 힙을 쓰더라도 시작 응답이 먼저 도착할 수 있다. 이때는 실행 중 종료로 기록된다.
     daemon.wait_status(iid, "stopped", timeout=60)
     text = daemon.console_text(iid) + _session_log_text(daemon.sb.data)
     assert "Memory limit of 512 MiB reached" in text, text[-2000:]
-    if started:
-        last = daemon.exit_events(iid)[-1]
-        assert last["kind"] == "crash", last
-
-
-@pytest.mark.windows
-def test_memory_limit_hit_during_start_is_named_in_start_error(mc):
-    """시작하자마자 상한에 걸려 실패하면, 시작 오류가 종료 코드가 아니라 메모리 상한 때문이라고 알리고 종료 기록을 남겨야 한다."""
-    daemon, iid, *_ = mc
-    daemon.api.ok("PATCH", f"/api/instance/{iid}", {"ram": "1G", "memory_limit_mb": 512, "auto_restart": False})
-    r = daemon.api.post(f"/api/instance/{iid}/start")
-    if r.ok and r.json().get("success") is not False:
-        pytest.skip("이 PC에서는 시작이 먼저 끝나 상한이 나중에 걸림")
-    body = r.json() if r.content else {}
-    assert body.get("error_code") == "memory_limit_reached", r.text
-    # 시작 중에 끝난 것도 종료 기록이 남아야 한다 (시작 실패 또는 crash)
-    daemon.wait_status(iid, "stopped", timeout=60)
-    events = daemon.exit_events(iid)
-    assert events and events[-1]["kind"] in ("start_failed", "crash"), events
+    events = wait_until(lambda: daemon.exit_events(iid), 10, "메모리 상한으로 인한 종료 기록")
+    assert len(events) == 1, events
+    assert events[0]["kind"] == ("crash" if started else "start_failed"), events
+    assert "memory limit 512 mib" in events[0]["evidence"].lower(), events
 
 
 @pytest.mark.windows

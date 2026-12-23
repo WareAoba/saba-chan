@@ -6,12 +6,13 @@
 릴리스 업데이터는 시험 키 서명을 거부하므로 쓰지 않는다.
 """
 
+import filecmp
+import json
 import os
 import platform
 import re
 import shutil
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -19,7 +20,7 @@ import pytest
 from harness import procs
 from harness.daemon import wait_until
 from harness.fake_updates import NEXT, FakeUpdates
-from harness.paths import EXE, REPO
+from harness.paths import EXE, REPO, binary
 
 pytestmark = pytest.mark.mock_relay
 
@@ -124,8 +125,10 @@ def test_release_build_does_not_trust_mock_key(updates, daemon_factory):
     assert not body["success"], f"일반 빌드가 mock 키 서명을 믿음: {body}"
 
 
-def test_daemon_started_update_relaunches_the_open_gui_once(sandbox, updates, daemon_factory, xdisplay):
-    """CLI·자동 업데이트처럼 GUI가 아닌 쪽이 업데이터를 띄우면, 데몬이 떠 있는 GUI를 끄고 업데이터가 그 GUI를 한 번만 다시 띄운다."""
+@pytest.mark.gui
+@pytest.mark.parametrize("component", ["gui", "saba-core"])
+def test_daemon_started_update_reconnects_one_gui(sandbox, updates, daemon_factory, xdisplay, component):
+    """본체만 바꾸면 같은 GUI가 다시 붙는다. GUI를 바꾸면 새 GUI 하나가 다시 붙는다."""
     for exe in (MOCK_UPDATER, GUI_EXE):
         if not exe.exists():
             pytest.skip(f"없습니다: {exe}")
@@ -134,47 +137,71 @@ def test_daemon_started_update_relaunches_the_open_gui_once(sandbox, updates, da
     core = Path(shutil.copy2(MOCK_CORE, install / MOCK_CORE.name))
     shutil.copy2(MOCK_UPDATER, install / MOCK_UPDATER.name)
     gui_exe = Path(shutil.copy2(GUI_EXE, install / f"saba-chan-gui{EXE}"))
+    restart_gui = component == "gui"
+    target = GUI_EXE if restart_gui else binary("saba-core")
     # 다시 뜬 GUI는 설정의 포트로 데몬을 띄운다: 기본 57474면 실제 데몬과 부딪힌다
     sandbox.write_config({"gui": {"ipcPort": sandbox.ipc_port}})
     display = {"DISPLAY": xdisplay} if xdisplay else {}
     d = daemon_factory(core=core, extra_env=display)
     env = sandbox.env(IPC_BASE=f"http://127.0.0.1:{sandbox.ipc_port}", **display)
-    gui_log = open(sandbox.root / "gui.log", "w", encoding="utf-8")
-    gui = subprocess.Popen([str(gui_exe)], env=env, stdout=gui_log, stderr=subprocess.STDOUT, start_new_session=True)
-    relaunched: list[int] = []
+    installed = sandbox.data / "installed-manifest.json"
+    before = d.api.ok("GET", "/health")
+    version = NEXT
+    if not restart_gui:
+        # 새 데몬의 실제 판이 manifest와 다르면 업데이터가 원래 파일로 되돌린다.
+        assert not filecmp.cmp(core, target, shallow=False)
+        version = subprocess.check_output([str(target), "--version"], env=env, text=True).strip().split()[-1]
+        if version == before["version"]:
+            # 같은 소스로 만든 모의 데몬과 일반 데몬이면 설치 기록만 이전 판으로 준비한다.
+            versions = json.loads(installed.read_text(encoding="utf-8"))
+            versions[component] = "0.1.0"
+            installed.write_text(json.dumps(versions), encoding="utf-8")
+    updates.add_component(component, version, {target.name: target})
+    log = sandbox.data / "logs" / "saba-updater.log"
+    with open(sandbox.root / "gui.log", "w", encoding="utf-8") as gui_log:
+        gui = subprocess.Popen([str(gui_exe)], env=env, stdout=gui_log, stderr=subprocess.STDOUT, start_new_session=True)
+
+    def registered_guis():
+        clients = d.api.ok("GET", "/api/clients", timeout=3)["clients"]
+        return {c["pid"] for c in clients if c.get("kind") == "gui" and c.get("pid")}
+
     try:
-        wait_until(lambda: any(c.get("kind") == "gui" and c.get("pid") == gui.pid for c in d.api.ok("GET", "/api/clients")["clients"]), 60, "GUI가 데몬에 등록")
-        _check(d)
-        d.api.ok("POST", "/api/updates/download", {"components": ["saba-core"]}, timeout=120)
-        wait_until(lambda: _component(d.api.ok("GET", "/api/updates/status"), "saba-core").get("downloaded"), 60, "saba-core 내려받음")
-        applied = d.api.ok("POST", "/api/updates/apply", {"components": ["saba-core"]}, timeout=60)
+        wait_until(lambda: gui.pid in registered_guis(), 60, "GUI가 데몬에 등록")
+        check = _check(d)
+        assert check["success"] and _component(check, component)["update_available"], check
+        selection = {"components": [component]}
+        d.api.ok("POST", "/api/updates/download", selection, timeout=120)
+        wait_until(lambda: _component(d.api.ok("GET", "/api/updates/status"), component).get("downloaded"), 60, f"{component} 내려받음")
+        applied = d.api.ok("POST", "/api/updates/apply", selection, timeout=60)
         assert applied.get("requires_updater"), applied
-        # CLI처럼 GUI가 아닌 것을 다시 띄우라고 부른다: 데몬이 떠 있는 GUI로 바꿔야 한다
-        assert d.api.ok("POST", "/api/updates/launch-updater", {"relaunch": [str(core), "--spawned"]})["updater_launched"]
-        wait_until(lambda: gui.poll() is not None, 30, "데몬이 원래 GUI를 끔")
+        # CLI에서 데몬 재실행을 요청하더라도 GUI가 적용 대상이면 GUI부터 다시 띄운다.
+        handoff = d.api.ok("POST", "/api/updates/launch-updater", {"relaunch": [str(core), "--spawned"]})
+        assert handoff["updater_launched"] and handoff["gui_restart"] is restart_gui, handoff
+        if restart_gui:
+            wait_until(lambda: gui.poll() is not None, 30, "데몬이 원래 GUI를 끔")
         wait_until(lambda: not d.alive(), 30, "데몬 종료")
-        log = sandbox.tmp / "saba-updater.log"
-        wait_until(lambda: log.exists() and "Relaunch succeeded" in log.read_text(encoding="utf-8", errors="replace"), 90, "업데이터가 GUI를 다시 띄움")
-        time.sleep(8)  # 두 번째로 띄우는지 지켜본다
+        wait_until(lambda: log.exists() and "Relaunch succeeded" in log.read_text(encoding="utf-8", errors="replace"), 90, "업데이터가 다시 실행")
+        registered = wait_until(registered_guis, 60, "GUI가 새 데몬에 등록")
         text = log.read_text(encoding="utf-8", errors="replace")
         spawns = re.findall(r"\[Apply\] Spawning: (.*)", text)
-        assert len(spawns) == 1 and str(gui_exe) in spawns[0], text[-3000:]
-        relaunched = [pid for pid, cmd in procs.processes_mentioning(str(gui_exe)) if pid != gui.pid]
-        assert len(relaunched) == 1, f"다시 뜬 GUI가 하나가 아님: {relaunched}"
-        assert (install / core.name).read_bytes() == b"new core", "업데이터가 코어를 바꾸지 않음"
+        assert len(spawns) == 1 and str(gui_exe if restart_gui else core) in spawns[0], text[-3000:]
+        running = {pid for pid, _ in procs.processes_mentioning(str(gui_exe))}
+        assert len(running) == 1 and registered == running, (registered, running)
+        assert (gui.pid not in running) is restart_gui, running
+        health = d.api.ok("GET", "/health")
+        assert health["pid"] != before["pid"]
+        if not restart_gui:
+            healthy = f"The new daemon is healthy (PID {health['pid']})"
+            wait_until(lambda: healthy in log.read_text(encoding="utf-8", errors="replace"), 90, "새 본체의 정상 작동 확인")
+            assert health["version"] == version, health
+            assert filecmp.cmp(core, target, shallow=False)
+        versions = json.loads(installed.read_text(encoding="utf-8"))
+        assert versions[component] == version, versions
     finally:
-        if (sandbox.tmp / "saba-updater.log").exists():
+        if log.exists():
             sandbox.artifacts.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(sandbox.tmp / "saba-updater.log", sandbox.artifacts / "saba-updater.log")
-        for pid in relaunched:
-            procs.kill_pid(pid)
+            shutil.copy2(log, sandbox.artifacts / log.name)
         if gui.poll() is None:
             gui.kill()
-        gui_log.close()
-        # 다시 뜬 GUI가 띄운 데몬도 끈다 (같은 시험 포트, 뜨는 데 시간이 걸릴 수 있다)
-        for _ in range(20):
-            try:
-                procs.kill_pid(d.api.get("/health", token=False, timeout=2).json()["pid"])
-                break
-            except Exception:
-                time.sleep(0.5)
+            gui.wait(timeout=10)
+        # 다시 뜬 GUI와 데몬은 daemon_factory가 이 시험 폴더의 프로세스만 찾아 정리한다.

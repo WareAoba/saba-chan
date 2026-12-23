@@ -73,7 +73,7 @@ def mdaemon(sandbox, mirror, daemon_factory) -> Daemon:
 
 
 def _provision(daemon: Daemon, name: str, port: int, timeout: float = 300, **settings) -> tuple[str, dict]:
-    body = {"name": name, "module_name": "minecraft", "port": port, "module_settings": {"ram": "256M", **settings}, "accept_agreements": daemon.agreement_ids("minecraft")}
+    body = {"name": name, "module_name": "minecraft", "port": port, "module_settings": {"ram": "256M", **settings}}
     iid = daemon.api.ok("POST", "/api/instances", body)["id"]
     last: dict = {}
 
@@ -168,7 +168,7 @@ def test_list_versions_through_daemon(mdaemon, mirror):
 
 def test_pinned_version_install_route(mdaemon, mirror, sandbox):
     target = sandbox.root / "pinned"
-    r = mdaemon.api.post("/api/module/minecraft/install", {"version": "1.20.4", "install_dir": str(target), "accept_agreements": ["eula"]}, timeout=180)
+    r = mdaemon.api.post("/api/module/minecraft/install", {"version": "1.20.4", "install_dir": str(target)}, timeout=180)
     assert r.status_code == 200 and r.json().get("success") is not False, r.text
     assert (target / "server.jar").read_bytes() == mirror.jar
     assert "eula=true" in (target / "eula.txt").read_text()
@@ -176,11 +176,11 @@ def test_pinned_version_install_route(mdaemon, mirror, sandbox):
 
 def test_cli_add_keeps_set_values_while_it_installs(mdaemon, mirror, cli, game_ports):
     """`server add --set`의 설치 설정이 아닌 값도 남는다. 만들면 바로 설치가 작업 잠금을 쥐므로, 설치가 끝난 뒤 저장한다"""
-    r = cli.run("server", "add", "cs1", "-m", "minecraft", "--game-port", str(game_ports[0]), "--accept", "eula", "--set", "ram=384M", timeout=300)
+    r = cli.run("server", "add", "cs1", "-m", "minecraft", "--game-port", str(game_ports[0]), "--set", "ram=384M", timeout=300)
     assert r.code == 0, r
     inst = next(i for i in mdaemon.instances() if i["name"] == "cs1")
     assert inst["module_settings"].get("ram") == "384M", inst
     # 기다리지 않으면 저장할 때가 없으므로 만들기 전에 막는다 (서버를 남기지 않는다)
-    r = cli.run("server", "add", "cs2", "-m", "minecraft", "--game-port", str(game_ports[1]), "--accept", "eula", "--no-wait", "--set", "ram=384M")
+    r = cli.run("server", "add", "cs2", "-m", "minecraft", "--game-port", str(game_ports[1]), "--no-wait", "--set", "ram=384M")
     assert r.code == 2, r
     assert not any(i["name"] == "cs2" for i in mdaemon.instances())
