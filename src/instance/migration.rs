@@ -75,28 +75,44 @@ pub fn saved(instance_dir: &Path) -> bool {
     instance_dir.join(DIR).join(MANIFEST).is_file()
 }
 
+fn plain_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+}
+
+fn originals(dir: &Path) -> Vec<Original> {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) || !plain_file(&dir.join(MANIFEST)) {
+        return Vec::new();
+    }
+    let Ok(body) = std::fs::read(dir.join(MANIFEST)) else { return Vec::new() };
+    let Ok(originals) = serde_json::from_slice::<Vec<Original>>(&body) else {
+        tracing::warn!("Migration originals list is unreadable: {}", dir.display());
+        return Vec::new();
+    };
+    originals
+}
+
+fn can_restore(dir: &Path, original: &Original) -> bool {
+    crate::utils::is_single_path_component(&original.copy)
+        && plain_file(&dir.join(&original.copy))
+        && original.path.parent().is_some_and(Path::is_dir)
+}
+
+/// 연결 해제 전에 다른 서버와 겹치는지 확인할 원래 설정 파일들.
+pub(crate) fn restore_targets(instance_dir: &Path) -> Vec<PathBuf> {
+    let dir = instance_dir.join(DIR);
+    originals(&dir).into_iter().filter(|o| can_restore(&dir, o)).map(|o| o.path).collect()
+}
+
 /// 보관한 내용으로 원래 자리를 되돌린다. `allowed`가 거절한 자리(지금 그 서버의 폴더 밖)와
 /// 상위 폴더가 사라진 자리, 보통 파일이 아닌 사본(링크 등)은 건드리지 않고 실패로 센다
 pub fn restore(instance_dir: &Path, allowed: impl Fn(&Path) -> bool) -> Restored {
     let dir = instance_dir.join(DIR);
     let mut out = Restored::default();
-    let plain_file = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
-    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) || !plain_file(&dir.join(MANIFEST)) {
-        return out;
-    }
-    let Ok(body) = std::fs::read(dir.join(MANIFEST)) else { return out };
-    let Ok(originals) = serde_json::from_slice::<Vec<Original>>(&body) else {
-        tracing::warn!("Migration originals list is unreadable: {}", dir.display());
-        return out;
-    };
-    for original in originals {
-        let copy = dir.join(&original.copy);
-        let ok = crate::utils::is_single_path_component(&original.copy)
-            && plain_file(&copy)
-            && original.path.parent().is_some_and(Path::is_dir)
+    for original in originals(&dir) {
+        let ok = can_restore(&dir, &original)
             && allowed(&original.path)
             // 그 자리에 바로 덮어쓰지 않고 통째로 바꾼다 (쓰다 실패해도 지금 파일이 잘리지 않는다)
-            && std::fs::read(&copy).and_then(|body| saba_atomic_file::write(&original.path, &body, saba_atomic_file::Mode::Plain)).is_ok();
+            && std::fs::read(dir.join(&original.copy)).and_then(|body| saba_atomic_file::write(&original.path, &body, saba_atomic_file::Mode::Plain)).is_ok();
         if ok {
             out.restored += 1;
         } else {
