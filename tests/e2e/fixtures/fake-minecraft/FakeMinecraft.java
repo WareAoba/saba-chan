@@ -48,11 +48,12 @@ public class FakeMinecraft {
         log("Server thread", "INFO", "Starting minecraft server version " + version);
         log("Server thread", "INFO", "Loading properties");
         log("Server thread", "INFO", "Default game type: SURVIVAL");
-        log("Server thread", "INFO", "Starting Minecraft server on *:" + port);
+        InetSocketAddress address = new InetSocketAddress("127.0.0.1", port);
+        log("Server thread", "INFO", "Starting Minecraft server on " + address.getHostString() + ":" + port);
         ServerSocket socket;
         try {
             socket = new ServerSocket();
-            socket.bind(new InetSocketAddress(port));
+            socket.bind(address);
         } catch (IOException e) {
             log("Server thread", "WARN", "**** FAILED TO BIND TO PORT!");
             log("Server thread", "WARN", "The exception was: " + e);

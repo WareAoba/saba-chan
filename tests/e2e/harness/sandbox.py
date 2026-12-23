@@ -43,7 +43,7 @@ def free_ports(n: int, step: int = 1) -> list[int]:
 def _port_free(port: int) -> bool:
     with socket.socket() as s:
         try:
-            s.bind(("0.0.0.0", port))
+            s.bind(("127.0.0.1", port))
             return True
         except OSError:
             return False
