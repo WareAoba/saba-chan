@@ -43,8 +43,8 @@ Linux/macOS의 저장소 복사본 시험은 복사 후 각 구성요소의 현�
 | `test_relay_agent.py` | L2a | 가짜 relay: 서명·heartbeat·명령 왕복·알림 이벤트·버전 하한·페어링·비밀값/경로 미노출 |
 | `test_relay_real.py` | L2b | 실제 relay-server(임시 PostgreSQL): 페어링·heartbeat·명령 왕복·/events·토큰 교체 |
 | `test_install_mirror.py` | L3 | 마인크래프트 설치를 가로채기 미러로: 바닐라·Paper·Purpur·Fabric, 해시 불일치, 버전 목록, 버전 지정 |
-| `test_updates.py` | L4 | 서명·변조·플랫폼·다운그레이드·해시 검사. 본체만 교체하면 기존 GUI가 다시 연결된다. GUI를 교체하면 새 GUI 하나가 연결된다. (`--features mock-relay` 빌드) |
-| `test_platform.py` | L5 | 메모리 상한(Job), 격리 실행(AppContainer), 모니터, 터미널로 열기 |
+| `test_updates.py` | L4 | 서명·변조·플랫폼·다운그레이드·해시 검사. 본체를 교체하면 새 데몬의 PID·버전과 파일을 확인하고 기존 GUI가 다시 연결되는지 검사한다. GUI를 교체하면 새 GUI 하나가 연결된다. (`--features mock-relay` 빌드) |
+| `test_platform.py` | L5 | Windows 예약 시간대, 메모리 상한(Job), 격리 실행(AppContainer), 모니터, 터미널로 열기 |
 | `test_real_games.py` | L5 | 진짜 게임 설치·실행 (`network`, `steam`) |
 | `test_official_catalog.py` | L5 | 운영 카탈로그에서 받은 공식 모듈·익스텐션: 신뢰 표시 verified, 격리 없이 마인크래프트 실행(데몬이 찾은 Java)·Palworld 설치 (`network`, `steam`). `test_real_games.py`는 저장소 복사본(unverified)이라 Windows에서 격리 상태로 돈다 — 둘 다 돌려야 두 상태를 본다 |
 | `test_gui.py` | L6 | Tauri GUI(tauri-driver WebDriver): 데몬에 붙기, 켜기·콘솔 명령·끄기, 데몬 끊김·재연결, 별도 약관이 있는 모듈, 전환 및 모션 줄이기 설정, 데몬 기동 실패(배포 빌드) |

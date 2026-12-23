@@ -377,10 +377,7 @@ async fn count_down(
     marks.dedup();
     for minutes in marks {
         let at = fire.saturating_sub(SignedDuration::from_mins(i64::from(minutes)));
-        let wait = at
-            .duration_since(local_now().datetime())
-            .try_into()
-            .unwrap_or_default();
+        let wait = at.duration_since(local_now().datetime()).try_into().unwrap_or_default();
         tokio::time::sleep(wait).await;
         // 예고 시각이 이미 지났으면 (데몬이 그 사이 멈췄다 등) 그 예고는 건너뛴다
         if local_now().datetime().duration_since(at) > SignedDuration::from_mins(1) {
@@ -431,11 +428,7 @@ async fn run_task(state: &IPCServer, id: &str, task: &ScheduledTask, fire: DateT
         return;
     };
     // 예고를 기다린 시간은 빼고 잰다
-    let seconds = local_now()
-        .datetime()
-        .duration_since(called.max(fire))
-        .as_secs()
-        .max(0) as u64;
+    let seconds = local_now().datetime().duration_since(called.max(fire)).as_secs().max(0) as u64;
     if !record_run(
         state,
         id,
@@ -672,9 +665,7 @@ mod tests {
         let body = crate::ipc::internal::into_internal(get_schedule(Path(id.clone()), State(state.clone())).await)
             .await
             .body;
-        let at = crate::scheduler::instant(&local_zone(), fire)
-            .unwrap()
-            .as_second();
+        let at = crate::scheduler::instant(&local_zone(), fire).unwrap().as_second();
         assert_eq!(
             body["history"][0],
             json!([{ "at": at, "result": "failed", "code": "not_running", "seconds": 0 }]),

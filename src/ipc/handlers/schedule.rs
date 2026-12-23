@@ -366,10 +366,7 @@ mod tests {
         let got = crate::ipc::internal::into_internal(get_schedule(Path(id.clone()), State(state.clone())).await)
             .await
             .body;
-        assert_eq!(
-            got["schedule"][0]["start_date"],
-            json!(local_now().date().to_string())
-        );
+        assert_eq!(got["schedule"][0]["start_date"], json!(local_now().date().to_string()));
         assert!(got["next_runs"][0].as_i64().is_some(), "{got}");
         assert_eq!(got["save_supported"], json!(false));
     }

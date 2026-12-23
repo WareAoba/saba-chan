@@ -724,7 +724,10 @@ mod tests {
     #[test]
     fn console_stamps_follow_the_app_setting() {
         let wall = jiff::civil::date(2026, 10, 27).at(15, 4, 5, 0);
-        let at = saba_chan_updater_lib::timestamp::local_zone().to_timestamp(wall).unwrap().as_second();
+        let at = saba_chan_updater_lib::timestamp::local_zone()
+            .to_timestamp(wall)
+            .unwrap()
+            .as_second();
         assert!(Stamp::from_app(&json!({})).is_none());
         assert!(Stamp::from_app(&json!({ "consoleTimestamps": "off" })).is_none());
         let h24 = Stamp::from_app(&json!({ "consoleTimestamps": "24h" })).unwrap();
