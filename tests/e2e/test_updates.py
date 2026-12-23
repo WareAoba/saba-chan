@@ -6,6 +6,7 @@
 릴리스 업데이터는 시험 키 서명을 거부하므로 쓰지 않는다.
 """
 
+import filecmp
 import json
 import os
 import platform
@@ -19,7 +20,7 @@ import pytest
 from harness import procs
 from harness.daemon import wait_until
 from harness.fake_updates import NEXT, FakeUpdates
-from harness.paths import EXE, REPO
+from harness.paths import EXE, REPO, binary
 
 pytestmark = pytest.mark.mock_relay
 
@@ -137,13 +138,25 @@ def test_daemon_started_update_reconnects_one_gui(sandbox, updates, daemon_facto
     shutil.copy2(MOCK_UPDATER, install / MOCK_UPDATER.name)
     gui_exe = Path(shutil.copy2(GUI_EXE, install / f"saba-chan-gui{EXE}"))
     restart_gui = component == "gui"
-    target = GUI_EXE if restart_gui else MOCK_CORE
-    updates.add_component(component, NEXT, {target.name: target})
+    target = GUI_EXE if restart_gui else binary("saba-core")
     # 다시 뜬 GUI는 설정의 포트로 데몬을 띄운다: 기본 57474면 실제 데몬과 부딪힌다
     sandbox.write_config({"gui": {"ipcPort": sandbox.ipc_port}})
     display = {"DISPLAY": xdisplay} if xdisplay else {}
     d = daemon_factory(core=core, extra_env=display)
     env = sandbox.env(IPC_BASE=f"http://127.0.0.1:{sandbox.ipc_port}", **display)
+    installed = sandbox.data / "installed-manifest.json"
+    before = d.api.ok("GET", "/health")
+    version = NEXT
+    if not restart_gui:
+        # 새 데몬의 실제 판이 manifest와 다르면 업데이터가 원래 파일로 되돌린다.
+        assert not filecmp.cmp(core, target, shallow=False)
+        version = subprocess.check_output([str(target), "--version"], env=env, text=True).strip().split()[-1]
+        if version == before["version"]:
+            # 같은 소스로 만든 모의 데몬과 일반 데몬이면 설치 기록만 이전 판으로 준비한다.
+            versions = json.loads(installed.read_text(encoding="utf-8"))
+            versions[component] = "0.1.0"
+            installed.write_text(json.dumps(versions), encoding="utf-8")
+    updates.add_component(component, version, {target.name: target})
     log = sandbox.data / "logs" / "saba-updater.log"
     with open(sandbox.root / "gui.log", "w", encoding="utf-8") as gui_log:
         gui = subprocess.Popen([str(gui_exe)], env=env, stdout=gui_log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -175,8 +188,15 @@ def test_daemon_started_update_reconnects_one_gui(sandbox, updates, daemon_facto
         running = {pid for pid, _ in procs.processes_mentioning(str(gui_exe))}
         assert len(running) == 1 and registered == running, (registered, running)
         assert (gui.pid not in running) is restart_gui, running
-        versions = json.loads((sandbox.data / "installed-manifest.json").read_text(encoding="utf-8"))
-        assert versions[component] == NEXT, versions
+        health = d.api.ok("GET", "/health")
+        assert health["pid"] != before["pid"]
+        if not restart_gui:
+            healthy = f"The new daemon is healthy (PID {health['pid']})"
+            wait_until(lambda: healthy in log.read_text(encoding="utf-8", errors="replace"), 90, "새 본체의 정상 작동 확인")
+            assert health["version"] == version, health
+            assert filecmp.cmp(core, target, shallow=False)
+        versions = json.loads(installed.read_text(encoding="utf-8"))
+        assert versions[component] == version, versions
     finally:
         if log.exists():
             sandbox.artifacts.mkdir(parents=True, exist_ok=True)

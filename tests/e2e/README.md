@@ -7,7 +7,7 @@
 | 어디서 | 명령 | 도는 것 |
 |---|---|---|
 | 리눅스 | `tests/e2e/run-cloud.sh` (`--slow`, `-k 식`) | 기본은 외부망이나 긴 대기가 필요 없는 시험이다. `--slow`로 긴 시험도 실행한다. |
-| GitHub 전체 CI | `dbus-run-session -- bash tests/e2e/run-cloud.sh --slow --ci -q` | Ubuntu에서 GUI와 느린 시험을 실행한다. Windows 전용 시험은 패키징 작업에서, 실제 릴레이 연동은 서버 저장소에서 실행한다. |
+| GitHub 전체 CI | `xvfb-run -a -s "-screen 0 1440x900x24 -nolisten tcp" dbus-run-session -- bash tests/e2e/run-cloud.sh --slow --ci -q` | Ubuntu에서 GUI와 느린 시험을 실행한다. Windows 전용 시험은 패키징 작업에서, 실제 릴레이 연동은 서버 저장소에서 실행한다. |
 | Windows PC | `powershell -ExecutionPolicy Bypass -File tests\e2e\run-pc.ps1` | 위 + Windows 전용(메모리 상한, 격리 실행, 터미널로 열기) |
 | | `... -Network` | + 진짜 마인크래프트 바닐라·Paper·Fabric 설치·실행 |
 | | `... -Network -Steam` | + Palworld·Zomboid (SteamCMD, 수 GB) |

@@ -354,7 +354,7 @@ jobs:
         run: |
           bash .github/scripts/apt-install.sh libglib2.0-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev librsvg2-dev libasound2-dev patchelf \
-            webkitgtk-webdriver xvfb dbus-daemon fonts-noto-cjk
+            webkitgtk-webdriver xvfb xauth dbus-daemon fonts-noto-cjk
           npm --prefix saba-chan-gui ci --no-audit --no-fund
 
       - name: Cargo cache
@@ -382,7 +382,7 @@ jobs:
           SABA_E2E_REQUIRE_ALL: '1'
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH"
-          dbus-run-session -- bash tests/e2e/run-cloud.sh --slow --ci -q
+          xvfb-run -a -s "-screen 0 1440x900x24 -nolisten tcp" dbus-run-session -- bash tests/e2e/run-cloud.sh --slow --ci -q
 
       - name: Upload E2E report
         if: always()
