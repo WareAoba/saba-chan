@@ -20,7 +20,7 @@ if [[ "$REQUIRE_GUI" == true ]]; then
   # Windows와 실제 릴레이 시험은 각각 Windows 작업과 릴레이 저장소에서 실행한다.
   MARK="$MARK and not windows and not relay_real"
   export SABA_E2E_REQUIRE_ALL=1
-  for tool in tauri-driver WebKitWebDriver Xvfb java javac jar; do command -v "$tool"; done
+  for tool in tauri-driver WebKitWebDriver Xvfb java javac jar jlink; do command -v "$tool"; done
   npm --prefix saba-chan-gui run build
   cargo build --locked --release --bins -p saba-core -p saba-chan-cli -p saba-runner -p saba-chan-gui
   export SABA_E2E_BIN_DIR="$REPO/target/release"

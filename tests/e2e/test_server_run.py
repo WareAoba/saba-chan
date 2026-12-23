@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from harness import procs
-from harness.daemon import E2EError, EventStream, wait_until
+from harness.daemon import EventStream, wait_until
 from harness.paths import IS_WINDOWS, MODULES_REPO
 
 DONE = r"Done \([^)]+\)!"
@@ -348,10 +348,6 @@ def test_server_starts_with_old_java_shim_first_on_path(daemon_factory, sandbox,
     daemon.start_instance(iid)
     assert time.monotonic() - started < 20, "시작 요청이 Java를 찾느라 오래 걸림"
     daemon.wait_console(iid, DONE, timeout=120)
-
-
-def _ensure_error_text(exc: E2EError) -> str:
-    return str(exc)
 
 
 def test_console_input_to_rest_only_server_is_refused(daemon, sandbox):

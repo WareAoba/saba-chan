@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -92,6 +93,16 @@ def fake_jar() -> Path:
     if not shutil.which("javac") or not shutil.which("java"):
         pytest.skip("JDK(javac, java)가 PATH에 없습니다")
     return fakemc.build_jar()
+
+
+@pytest.fixture(scope="session")
+def fake_java():
+    """가져오기마다 외부에서 JRE를 받지 않도록 시험용 실행 환경을 한 번만 만든다."""
+    with tempfile.TemporaryDirectory(dir=RUN_DIR) as tmp:
+        runtime = Path(tmp) / "java"
+        subprocess.run(["jlink", "--add-modules", "java.base", "--no-header-files", "--no-man-pages",
+                        "--output", str(runtime)], check=True)
+        yield runtime
 
 
 # ── 격리 폴더와 데몬 ──
@@ -197,13 +208,13 @@ def game_ports():
 
 
 @pytest.fixture
-def fake_server(sandbox, fake_jar, game_ports):
+def fake_server(sandbox, fake_jar, fake_java, game_ports):
     """가짜 마인크래프트 서버 폴더를 만든다: fake_server("mc1", eula=False)."""
     used = iter(game_ports)
 
     def make(name: str = "mc1", port: int | None = None, **kw) -> tuple[Path, int]:
         port = port or next(used)
-        return fakemc.make_server(sandbox.servers / name, port, **kw), port
+        return fakemc.make_server(sandbox.servers / name, port, fake_jar, fake_java, **kw), port
 
     return make
 
