@@ -5,7 +5,7 @@
     python .github/scripts/package-windows.py --locales-only --out output   # 번역만 바뀐 부분 릴리즈
 
 `--bin`은 `versions.py signing --collect`가 모은 exe 폴더다. 만드는 것:
-- saba-core-windows-x64.zip: saba-core.exe, saba-runner.exe, 공유 모듈(목록은 package-linux.py 하나에서 정한다)
+- saba-core-windows-x64.zip: saba-core.exe, saba-runner.exe (공유 모듈은 데몬에 내장한다)
 - saba-chan-cli-windows-x64.zip: saba-chan-cli.exe와 짧은 명령 실행기 bin/saba-chan.exe
   (실행기를 설치 폴더 바로 아래에 두면 0.1.1 GUI 이름 `Saba-chan.exe`와 겹친다. 설치기가 `bin`을 사용자 PATH에 넣는다)
 - saba-chan-gui-windows-x64.zip: 그 exe 하나
@@ -27,23 +27,21 @@ PLACED = {"saba-chan.exe": "bin/saba-chan.exe"}
 
 def package(bin_dir: Path, out_dir: Path) -> list[Path]:
     zips = {
-        f"saba-core-{PLATFORM}.zip": (["saba-core.exe", "saba-runner.exe"], {}),
-        f"saba-chan-cli-{PLATFORM}.zip": (["saba-chan-cli.exe", "saba-chan.exe"], {}),
-        f"saba-chan-gui-{PLATFORM}.zip": (["saba-chan-gui.exe"], {}),
+        f"saba-core-{PLATFORM}.zip": ["saba-core.exe", "saba-runner.exe"],
+        f"saba-chan-cli-{PLATFORM}.zip": ["saba-chan-cli.exe", "saba-chan.exe"],
+        f"saba-chan-gui-{PLATFORM}.zip": ["saba-chan-gui.exe"],
     }
-    needed = [exe for exes, _ in zips.values() for exe in exes] + ["saba-chan-installer.exe"]
+    needed = [exe for exes in zips.values() for exe in exes] + ["saba-chan-installer.exe"]
     missing = [e for e in needed if not (bin_dir / e).is_file()]
     if missing:
         sys.exit(f"not built in {bin_dir}: {', '.join(missing)}")
     out_dir.mkdir(parents=True, exist_ok=True)
     made = []
-    for name, (exes, extras) in zips.items():
+    for name, exes in zips.items():
         target = out_dir / name
         with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as zf:
             for exe in exes:
                 zf.write(bin_dir / exe, PLACED.get(exe, exe))
-            for rel, inner in extras.items():
-                zf.write(ROOT / rel, inner)
         made.append(target)
     installer = out_dir / "saba-chan-installer.exe"
     shutil.copyfile(bin_dir / "saba-chan-installer.exe", installer)
