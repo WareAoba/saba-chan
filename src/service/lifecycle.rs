@@ -1261,6 +1261,23 @@ mod tests {
         }
     }
 
+    // Windows에서 시작 응답과 상한 감지의 순서는 실행할 때마다 달라질 수 있다.
+    #[tokio::test]
+    async fn a_memory_limit_failure_names_the_limit_in_the_start_response() {
+        use crate::service::backup::tests::{server_with, NO_BACKUP};
+        use crate::supervisor::managed_process::MemoryLimitAtStart;
+
+        let (state, _, _tmp) = server_with(NO_BACKUP, None).await;
+        let error = MemoryLimitAtStart {
+            limit_mb: 768,
+            exit_code: Some(8),
+        };
+        let failure = start_failure(&state, &error.into()).await;
+        assert_eq!(failure.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(failure.body["error_code"], "memory_limit_reached");
+        assert_eq!(failure.body["limit_mb"], 768);
+    }
+
     /// 시작 한 번은 작업 기록에 `start` 한 줄이다 (비관리 시작이 안에서 또 남기지 않는다)
     #[tokio::test]
     async fn an_unmanaged_start_is_one_audit_record() {

@@ -376,6 +376,7 @@ jobs:
 
       - name: Run offline E2E including GUI and slow cases
         env: &e2e-env
+          PYTHONUTF8: '1'
           SABA_E2E_ROOT: ${{ runner.temp }}/saba-e2e
           SABA_E2E_MODULES_REPO: ${{ github.workspace }}/.e2e-deps/saba-chan-modules
           SABA_E2E_EXTENSIONS_REPO: ${{ github.workspace }}/.e2e-deps/saba-chan-extensions
