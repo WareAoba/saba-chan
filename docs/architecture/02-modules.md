@@ -282,7 +282,7 @@ url = "https://example.org/terms"
 - 동의는 인스턴스 레코드 `accepted_agreements`(`{id: 동의 시각 RFC3339}`)에 남는다. 만들 때 `POST /api/instances`의 `accept_agreements:[id]`, 만든 뒤 `POST /api/instance/:id/agreements {accept:[id]}`로 받는다. 원격(디스코드·챗봇·원격 MCP)에서 온 동의는 403 `agreement_local_only`(사람이 직접 원문을 보고 동의해야 하는 법적 동의).
 - 동의하지 않은 약관이 남아 있으면 시작 전 점검에서 409 `agreement_required`와 `agreements:[{id, label, url, accepted, accepted_at}]`를 반환한다. 데몬은 파일 내용으로 사용자의 동의를 추정하지 않는다.
 - 약관을 선언한 모듈은 설치·재설치·업데이트 때 `accepted_agreements:[id]`를 받는다. 동의 API의 요청을 처리할 때 데몬은 모듈의 `accept_agreements`를 호출한다.
-- 공식 Minecraft 모듈은 약관을 별도로 선언하지 않는다. 설치하거나 실제 시작 명령을 만들 때 `ensure_eula`가 서버 폴더의 [Minecraft EULA](https://aka.ms/MinecraftEULA) 설정 파일에 `eula=true`를 쓴다. 이미 설정돼 있으면 파일을 다시 쓰지 않는다. 설정을 쓰지 못하면 오류를 반환한다. 진단과 명령 미리보기는 파일을 변경하지 않는다. 데몬은 이 처리로 개인 동의 시각을 기록하지 않는다.
+- 공식 Minecraft 모듈 0.1.17부터 `[[agreements]]`와 `accept_agreements` 훅을 사용하지 않는다. `validate`는 `success`, `issues`, `java_info`를 반환하며, 이전의 `eula_accepted` 필드와 `EULA_NOT_ACCEPTED` 진단은 제거했다. 설치하거나 실제 시작 명령을 만들 때 `ensure_eula`가 서버 폴더의 [Minecraft EULA](https://aka.ms/MinecraftEULA) 설정 파일에 `eula=true`를 쓴다. 이미 설정돼 있으면 파일을 다시 쓰지 않는다. 설정을 쓰지 못하면 오류를 반환한다. 진단과 명령 미리보기는 파일을 변경하지 않는다. 데몬은 이 처리로 개인 동의 시각을 기록하지 않는다.
 
 #### `[[lists]]` (`ModuleList`)
 게임이 지키는 플레이어 이름 명단(화이트리스트·관리자·밴 등)을 목록 화면으로 보이는 선언. 선언한 모듈의 서버에만 GUI "플레이어" 탭이 생긴다(`GET /api/modules`의 `lists`). 데몬은 게임 이름을 보지 않는다.
