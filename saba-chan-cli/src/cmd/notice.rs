@@ -74,8 +74,7 @@ fn rows(v: &Value) -> Vec<[String; 4]> {
 
 /// 유닉스 초 → 이 PC 시간 "11-15 19:02"
 fn local_time(secs: i64) -> String {
-    use chrono::TimeZone;
-    chrono::Local.timestamp_opt(secs, 0).single().map(|t| t.format("%m-%d %H:%M").to_string()).unwrap_or_default()
+    saba_chan_updater_lib::timestamp::local_time(secs, "%m-%d %H:%M")
 }
 
 #[cfg(test)]

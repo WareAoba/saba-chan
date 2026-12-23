@@ -34,6 +34,7 @@ pub mod profile;
 pub mod python_runtime;
 pub mod relay;
 pub mod signature;
+pub mod timestamp;
 pub mod tls;
 pub mod uninstall_entry;
 pub mod version;
@@ -1080,15 +1081,15 @@ impl UpdateManager {
             self.latest_release = Some(release.latest);
         }
 
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         // 주기 확인은 24시간마다다 (연결된 데몬은 heartbeat의 판 번호로 안다)
-        let next = now + chrono::Duration::hours(CHECK_EVERY_HOURS.into());
+        let next = now + jiff::SignedDuration::from_hours(CHECK_EVERY_HOURS.into());
         // 같은 판 베타를 받는 동안 기다리는 정식 판. 정식(그 판 이상)을 받으면 사라진다
         let stable_wait = relay::stable_wait_base(&channel, &current)
             .filter(|_| offered.as_deref().and_then(SemVer::parse).is_none_or(|v| v.is_prerelease()));
         self.status = UpdateStatus {
-            last_check: Some(now.to_rfc3339()),
-            next_check: Some(next.to_rfc3339()),
+            last_check: Some(timestamp::utc_rfc3339(now)),
+            next_check: Some(timestamp::utc_rfc3339(next)),
             components,
             checking: false,
             error: None,

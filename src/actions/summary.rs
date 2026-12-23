@@ -249,11 +249,10 @@ fn monitor(result: &Value) -> Option<Text> {
 
 /// 이 PC의 시각 (디스코드 사용자는 대개 PC 주인과 같은 시간대다)
 pub(crate) fn local_time(unix_secs: u64) -> String {
-    use chrono::TimeZone;
     if unix_secs == 0 {
         return "?".into();
     }
-    chrono::Local.timestamp_opt(unix_secs as i64, 0).single().map(|t| t.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+    saba_chan_updater_lib::timestamp::local_time(unix_secs as i64, "%Y-%m-%d %H:%M")
 }
 
 fn bytes(n: u64) -> String {

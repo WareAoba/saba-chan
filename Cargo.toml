@@ -11,6 +11,9 @@ keywords = ["game-server", "palworld", "minecraft", "management"]
 [workspace]
 members = [".", "atomic-file", "runner", "updater", "installer/gui/src-tauri", "installer/core", "saba-chan-cli", "saba-chan-gui/src-tauri"]
 
+[workspace.dependencies]
+jiff = "1.1"
+
 # 모든 크레이트가 `[lints] workspace = true`로 따른다
 [workspace.lints.clippy]
 # edition 2024의 let chain으로 합칠 수 있는 중첩 if를 모두 잡는다(약 150곳). 한꺼번에 바꾸지 않고 고치는 김에 바꾼다
@@ -45,7 +48,7 @@ schemars = "1.2"
 axum = "0.8"
 # 사용자가 직접 넣는 모듈·익스텐션 zip은 7-Zip 등에서 bzip2·zstd로 묶었을 수 있다 (암호 zip만 뺀다)
 zip = { version = "9", default-features = false, features = ["deflate", "bzip2", "zstd", "time"] }
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+jiff.workspace = true
 tempfile = "3.8"
 uuid = { version = "1.0", features = ["v4", "serde"] }
 glob = "0.3"

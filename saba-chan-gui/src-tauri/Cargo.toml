@@ -38,7 +38,7 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "regist
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "system-proxy", "stream"] }
 futures-util = "0.3"
 base64 = "0.23"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+jiff.workspace = true
 sys-locale = "0.3"
 # gtk: Linux 창 바탕 흐림 요청 (window_backdrop)
 saba-chan-updater-lib = { path = "../../updater", features = ["gtk"] }

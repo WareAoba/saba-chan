@@ -8,13 +8,14 @@
 //! 상태(마지막으로 본 릴리즈 id, 단계, 읽은 완료 마커)는 `<staging>/live-update.json`에 둔다
 
 use crate::supervisor::core_swap::{CoreSwapBlocker, CoreSwapBlockerKind};
-use saba_chan_updater_lib::Component;
+use jiff::{SignedDuration, Timestamp};
+use saba_chan_updater_lib::{timestamp, Component};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 /// `done`이 스스로 `idle`이 되기까지
-pub const DONE_LINGERS: chrono::Duration = chrono::Duration::hours(24);
+pub const DONE_LINGERS: SignedDuration = SignedDuration::from_hours(24);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,7 +55,7 @@ pub struct Phase {
 
 impl Phase {
     pub fn new(state: PhaseState, version: Option<String>, notes: Option<HashMap<String, String>>) -> Self {
-        Self { state, version, since: Some(chrono::Utc::now().to_rfc3339()), waiting_for: Vec::new(), reason: None, notes }
+        Self { state, version, since: Some(timestamp::utc_now()), waiting_for: Vec::new(), reason: None, notes }
     }
 
     pub fn ready(reason: ReadyReason, version: Option<String>, notes: Option<HashMap<String, String>>) -> Self {
@@ -62,13 +63,13 @@ impl Phase {
     }
 
     /// 지금 보일 단계: `done`은 하루가 지나면 `idle`
-    pub fn visible(&self, now: chrono::DateTime<chrono::Utc>) -> Phase {
+    pub fn visible(&self, now: Timestamp) -> Phase {
         let expired = self.state == PhaseState::Done
             && self
                 .since
                 .as_deref()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .is_none_or(|since| now - since.with_timezone(&chrono::Utc) >= DONE_LINGERS);
+                .and_then(timestamp::parse_rfc3339)
+                .is_none_or(|since| now - since >= DONE_LINGERS);
         if expired { Phase::default() } else { self.clone() }
     }
 }
@@ -490,10 +491,10 @@ mod tests {
 
     #[test]
     fn done_turns_idle_after_a_day() {
-        let now = chrono::Utc::now();
+        let now = Timestamp::now();
         let mut phase = Phase::new(PhaseState::Done, Some("0.1.14".into()), None);
         assert_eq!(phase.visible(now).state, PhaseState::Done);
-        phase.since = Some((now - chrono::Duration::hours(25)).to_rfc3339());
+        phase.since = Some(timestamp::utc_rfc3339(now - SignedDuration::from_hours(25)));
         assert_eq!(phase.visible(now), Phase::default());
         // 다른 단계는 시간으로 사라지지 않는다
         phase.state = PhaseState::Ready;

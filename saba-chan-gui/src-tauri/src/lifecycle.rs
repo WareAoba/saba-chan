@@ -102,7 +102,7 @@ fn replace_task(slot: &Mutex<Option<JoinHandle<()>>>, task: Option<JoinHandle<()
 pub fn send_status(app: &AppHandle, step: &str, message: &str) {
     emit_status(
         app,
-        json!({ "step": step, "message": message, "ts": chrono::Utc::now().timestamp_millis() }),
+        json!({ "step": step, "message": message, "ts": jiff::Timestamp::now().as_millisecond() }),
     );
 }
 
@@ -114,7 +114,7 @@ fn emit_status(app: &AppHandle, payload: Value) {
 /// 초기화를 마쳤다는 `ready`. `opening`: 이번 기동에서 이 GUI가 데몬을 띄웠는가 (이미 떠 있던 데몬에 붙었으면 false).
 /// 렌더러는 데몬까지 모두 준비한 기동에서만 오프닝을 재생한다
 fn ready_status(message: &str, launched: bool) -> Value {
-    json!({ "step": "ready", "message": message, "ts": chrono::Utc::now().timestamp_millis(), "opening": launched })
+    json!({ "step": "ready", "message": message, "ts": jiff::Timestamp::now().as_millisecond(), "opening": launched })
 }
 
 /// 새로 붙은 렌더러(새로고침·트레이에서 다시 연 창)에 다시 보내는 마지막 단계: 이미 끝난 기동이라 오프닝은 없다
@@ -216,7 +216,7 @@ async fn finish_background_init(app: &AppHandle) {
         emit_main(
             app,
             "updates:completed",
-            json!({ "message": state.t("updates.completed", &[]), "timestamp": chrono::Utc::now().to_rfc3339() }),
+            json!({ "message": state.t("updates.completed", &[]), "timestamp": saba_chan_updater_lib::timestamp::utc_now() }),
         );
     }
 }
@@ -955,7 +955,7 @@ fn notify_daemon_updated(app: &AppHandle) {
         emit_main(
             app,
             "updates:completed",
-            json!({ "message": state.t("updates.completed", &[]), "timestamp": chrono::Utc::now().to_rfc3339() }),
+            json!({ "message": state.t("updates.completed", &[]), "timestamp": saba_chan_updater_lib::timestamp::utc_now() }),
         );
     }
 }

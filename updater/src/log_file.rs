@@ -32,7 +32,7 @@ impl LogFile {
 
     /// 패닉 훅에서 부른다: tracing을 거치지 않고 바로 쓴다
     pub fn write_panic(&self, message: &str) {
-        let line = format!("{} PANIC {}\n", chrono::Utc::now().to_rfc3339(), message);
+        let line = format!("{} PANIC {}\n", crate::timestamp::utc_now(), message);
         self.write_line(line.as_bytes());
     }
 

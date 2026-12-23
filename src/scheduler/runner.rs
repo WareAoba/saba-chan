@@ -2,6 +2,7 @@
 //! 복원한 뒤 오래 돈 서버의 복원 전 안전 백업도 이때 치운다.
 //! 시작·정지·재시작·백업은 HTTP 핸들러와 같은 서비스 함수(`service::lifecycle`·`service::backup`)를 부른다
 
+use jiff::{civil::DateTime, tz::TimeZone, SignedDuration, ZonedDateTime};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::Path as FsPath;
@@ -16,11 +17,12 @@ use crate::service::server_update;
 use crate::ipc::IPCServer;
 
 /// 실행기의 시계와 데몬 시작 시각 (화면에 다음 실행 시각을 보일 때 읽는다)
-static RUNNER: std::sync::OnceLock<(chrono::NaiveDateTime, std::sync::Arc<Mutex<Clock>>)> = std::sync::OnceLock::new();
+static RUNNER: std::sync::OnceLock<(DateTime, std::sync::Arc<Mutex<Clock>>)> = std::sync::OnceLock::new();
 
 /// 작업마다 다음 실행 시각 (유닉스 초, 꺼졌거나 다시 돌 일이 없으면 null). 보는 쪽이 자기 시간대로 보인다
 pub(crate) fn next_runs(id: &str, schedule: &[ScheduledTask]) -> Vec<Option<i64>> {
-    let now = chrono::Local::now().naive_local();
+    let current = ZonedDateTime::now();
+    let now = current.datetime();
     let fresh = Clock::default();
     let (started, guard) = match RUNNER.get() {
         Some((started, clock)) => (*started, Some(clock.lock().unwrap_or_else(|e| e.into_inner()))),
@@ -31,7 +33,7 @@ pub(crate) fn next_runs(id: &str, schedule: &[ScheduledTask]) -> Vec<Option<i64>
         .iter()
         .map(|task| {
             let wall = clock.peek(&crate::scheduler::task_key(id, task), task, started, now)?;
-            crate::scheduler::instant(&chrono::Local, wall).map(|t| t.timestamp())
+            crate::scheduler::instant(current.time_zone(), wall).map(|t| t.as_second())
         })
         .collect()
 }
@@ -158,7 +160,7 @@ pub fn upcoming_runs(instances: &[crate::instance::ServerInstance], limit: usize
 /// 데몬이 끝날 때까지 30초마다 예약 작업을 확인한다
 pub fn spawn_scheduler(state: IPCServer) {
     tokio::spawn(async move {
-        let started = chrono::Local::now().naive_local();
+        let started = ZonedDateTime::now().datetime();
         let clock = RUNNER.get_or_init(|| (started, std::sync::Arc::new(Mutex::new(Clock::default())))).1.clone();
         {
             let supervisor = state.supervisor.read().await;
@@ -176,7 +178,7 @@ pub fn spawn_scheduler(state: IPCServer) {
                 _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {}
             }
             sweep_restore_safeties(&state, &mut swept).await;
-            let now = chrono::Local::now().naive_local();
+            let now = ZonedDateTime::now().datetime();
             let tasks: Vec<(String, ScheduledTask)> = {
                 let supervisor = state.supervisor.read().await;
                 supervisor
@@ -218,8 +220,9 @@ pub fn spawn_scheduler(state: IPCServer) {
 }
 
 /// 데몬이 꺼져 있던 사이 지나간 시각 작업을 이력에 건너뜀으로 남긴다 (그 차례는 따라잡지 않는다)
-async fn record_missed(state: &IPCServer, clock: &Mutex<Clock>, started: chrono::NaiveDateTime) {
+async fn record_missed(state: &IPCServer, clock: &Mutex<Clock>, started: DateTime) {
     let missed: Vec<(String, String, i64)> = {
+        let zone = TimeZone::system();
         let supervisor = state.supervisor.read().await;
         let clock = clock.lock().unwrap_or_else(|e| e.into_inner());
         supervisor
@@ -229,7 +232,7 @@ async fn record_missed(state: &IPCServer, clock: &Mutex<Clock>, started: chrono:
             .flat_map(|i| i.schedule.iter().map(move |t| (i.id.clone(), t)))
             .filter_map(|(id, task)| {
                 let key = crate::scheduler::task_key(&id, task);
-                let at = crate::scheduler::instant(&chrono::Local, clock.missed(&key, task, started)?)?.timestamp();
+                let at = crate::scheduler::instant(&zone, clock.missed(&key, task, started)?)?.as_second();
                 Some((id, key, at))
             })
             .collect()
@@ -361,7 +364,7 @@ async fn count_down(
     state: &IPCServer,
     id: &str,
     task: &ScheduledTask,
-    fire: chrono::NaiveDateTime,
+    fire: DateTime,
     task_key: &str,
     message_key: &str,
     announce_on: bool,
@@ -372,11 +375,11 @@ async fn count_down(
     marks.sort_unstable_by(|a, b| b.cmp(a));
     marks.dedup();
     for minutes in marks {
-        let at = fire - chrono::Duration::minutes(minutes as i64);
-        let wait = (at - chrono::Local::now().naive_local()).to_std().unwrap_or_default();
+        let at = fire.saturating_sub(SignedDuration::from_mins(i64::from(minutes)));
+        let wait = at.duration_since(ZonedDateTime::now().datetime()).try_into().unwrap_or_default();
         tokio::time::sleep(wait).await;
         // 예고 시각이 이미 지났으면 (데몬이 그 사이 멈췄다 등) 그 예고는 건너뛴다
-        if chrono::Local::now().naive_local() - at > chrono::Duration::minutes(1) {
+        if ZonedDateTime::now().datetime().duration_since(at) > SignedDuration::from_mins(1) {
             continue;
         }
         if !still_scheduled(state, id, task_key).await {
@@ -389,7 +392,7 @@ async fn count_down(
         );
         let _ = announce(state, id, &catalog.t(message_key, &[("minutes", &minutes.to_string())])).await;
     }
-    let wait = (fire - chrono::Local::now().naive_local()).to_std().unwrap_or_default();
+    let wait = fire.duration_since(ZonedDateTime::now().datetime()).try_into().unwrap_or_default();
     tokio::time::sleep(wait).await;
     let alive = still_scheduled(state, id, task_key).await;
     if !alive {
@@ -410,16 +413,16 @@ async fn ran_since_last_backup(state: &IPCServer, id: &str) -> bool {
     tokio::task::spawn_blocking(check).await.ok().flatten().unwrap_or(false)
 }
 
-async fn run_task(state: &IPCServer, id: &str, task: &ScheduledTask, fire: chrono::NaiveDateTime, key: &str) {
+async fn run_task(state: &IPCServer, id: &str, task: &ScheduledTask, fire: DateTime, key: &str) {
     // 감사 로그: 예약 작업이 한 일은 출처 schedule
     // 갈래마다 큰 핸들러 future를 품으므로 힙에 둔다 (디버그 빌드 스택 넘침)
-    let called = chrono::Local::now().naive_local();
+    let called = ZonedDateTime::now().datetime();
     let outcome = crate::audit::with_origin(crate::audit::Origin::new("schedule"), Box::pin(run_task_now(state, id, task, fire, key))).await;
     // 예고 중에 지우거나 끈 작업은 남기지 않는다
     let Some((result, code)) = outcome else { return };
-    let Some(at) = crate::scheduler::instant(&chrono::Local, fire).map(|t| t.timestamp()) else { return };
+    let Some(at) = crate::scheduler::instant(&TimeZone::system(), fire).map(|t| t.as_second()) else { return };
     // 예고를 기다린 시간은 빼고 잰다
-    let seconds = (chrono::Local::now().naive_local() - called.max(fire)).num_seconds().max(0) as u64;
+    let seconds = ZonedDateTime::now().datetime().duration_since(called.max(fire)).as_secs().max(0) as u64;
     if !record_run(state, id, key, crate::scheduler::Run { at, result, code: code.clone(), seconds }).await {
         return;
     }
@@ -437,7 +440,7 @@ async fn run_task(state: &IPCServer, id: &str, task: &ScheduledTask, fire: chron
 }
 
 /// 작업을 하고 결과를 돌려준다. 예고 중에 작업이 지워지거나 꺼졌으면 None
-async fn run_task_now(state: &IPCServer, id: &str, task: &ScheduledTask, fire: chrono::NaiveDateTime, key: &str) -> Option<TaskOutcome> {
+async fn run_task_now(state: &IPCServer, id: &str, task: &ScheduledTask, fire: DateTime, key: &str) -> Option<TaskOutcome> {
     let running = is_running(state, id).await;
     match task.action {
         TaskAction::Backup => {
@@ -562,7 +565,7 @@ async fn run_task_now(state: &IPCServer, id: &str, task: &ScheduledTask, fire: c
 
 /// 업데이트가 있으면: (켜져 있으면) 예고 → 정지 → 업데이트(업데이트 전 백업 포함) → 다시 시작.
 /// 꺼져 있어도 정한 시각까지는 기다린다 (예고 시각에 바로 시작하지 않게)
-async fn run_update(state: &IPCServer, id: &str, task: &ScheduledTask, fire: chrono::NaiveDateTime, key: &str) -> Option<TaskOutcome> {
+async fn run_update(state: &IPCServer, id: &str, task: &ScheduledTask, fire: DateTime, key: &str) -> Option<TaskOutcome> {
     // 인스턴스가 없으면 업데이트할 것도 없다
     let check = crate::service::server_update::apply::server_update_status(state, id).await.unwrap_or_default();
     if check.get("update_available").and_then(Value::as_bool) != Some(true) {
@@ -603,7 +606,7 @@ mod tests {
     async fn a_scheduled_backup_of_a_stopped_server_is_logged_as_skipped() {
         let (state, id, _tmp) = server_with(NO_BACKUP, None).await;
         let task: ScheduledTask = serde_json::from_value(json!({"action": "backup", "every_minutes": 60})).unwrap();
-        run_task(&state, &id, &task, chrono::Local::now().naive_local(), "k").await;
+        run_task(&state, &id, &task, ZonedDateTime::now().datetime(), "k").await;
         let entries = crate::audit::log().recent(10, Some(&id));
         let entry = entries.first().expect("the skipped backup must leave a record");
         assert_eq!(entry["action"], "backup");
@@ -625,12 +628,12 @@ mod tests {
             sup.instance_store.update(&id, instance).unwrap();
         }
         let mut events = crate::events::bus().subscribe(None);
-        let fire = chrono::Local::now().naive_local() - chrono::Duration::seconds(5);
+        let fire = ZonedDateTime::now().datetime() - SignedDuration::from_secs(5);
         run_task(&state, &id, &restart, fire, &crate::scheduler::task_key(&id, &restart)).await;
         run_task(&state, &id, &backup, fire, &crate::scheduler::task_key(&id, &backup)).await;
 
         let body = crate::ipc::internal::into_internal(get_schedule(Path(id.clone()), State(state.clone())).await).await.body;
-        let at = crate::scheduler::instant(&chrono::Local, fire).unwrap().timestamp();
+        let at = crate::scheduler::instant(&TimeZone::system(), fire).unwrap().as_second();
         assert_eq!(body["history"][0], json!([{ "at": at, "result": "failed", "code": "not_running", "seconds": 0 }]), "{}", body);
         assert_eq!(body["history"][1][0]["result"], "skipped", "a stopped server has nothing new to back up: {}", body);
         assert_eq!(body["history"][1][0]["code"], "not_running");
@@ -654,7 +657,7 @@ mod tests {
             sup.instance_store.update(&id, instance).unwrap();
         }
         let mut events = crate::events::bus().subscribe(None);
-        let fire = chrono::Local::now().naive_local() - chrono::Duration::seconds(5);
+        let fire = ZonedDateTime::now().datetime() - SignedDuration::from_secs(5);
         run_task(&state, &id, &task, fire, &crate::scheduler::task_key(&id, &task)).await;
 
         let body = crate::ipc::internal::into_internal(get_schedule(Path(id.clone()), State(state.clone())).await).await.body;
@@ -693,7 +696,7 @@ mod tests {
         }
         let _busy = crate::instance::lock::InstanceLock::take(&id).expect("free");
         let mut events = crate::events::bus().subscribe(None);
-        let fire = chrono::Local::now().naive_local() - chrono::Duration::seconds(5);
+        let fire = ZonedDateTime::now().datetime() - SignedDuration::from_secs(5);
         run_task(&state, &id, &task, fire, &crate::scheduler::task_key(&id, &task)).await;
 
         let body = crate::ipc::internal::into_internal(get_schedule(Path(id.clone()), State(state.clone())).await).await.body;
@@ -723,7 +726,7 @@ mod tests {
             async move { crate::ipc::internal::into_internal(get_schedule(Path(id), State(state)).await).await.body["history"].clone() }
         };
         set(vec![restart.clone(), stop.clone()]).await;
-        let fire = chrono::Local::now().naive_local() - chrono::Duration::seconds(5);
+        let fire = ZonedDateTime::now().datetime() - SignedDuration::from_secs(5);
         run_task(&state, &id, &restart, fire, &crate::scheduler::task_key(&id, &restart)).await;
 
         set(vec![ScheduledTask { enabled: false, ..restart.clone() }, stop.clone()]).await;
@@ -746,12 +749,12 @@ mod tests {
         let task: ScheduledTask = serde_json::from_value(json!({"action": "backup", "every_minutes": 720})).unwrap();
         let last_status = || crate::audit::log().recent(10, Some(&id)).first().map(|e| e["status"].clone());
 
-        run_task(&state, &id, &task, chrono::Local::now().naive_local(), "k").await;
+        run_task(&state, &id, &task, ZonedDateTime::now().datetime(), "k").await;
         assert_eq!(last_status(), Some(json!(200)), "the last run's changes were never backed up");
         let made = backup::list(&backup::backups_dir(&instance_dir));
         assert_eq!(made.iter().map(|b| b.kind).collect::<Vec<_>>(), [BackupKind::Scheduled]);
 
-        run_task(&state, &id, &task, chrono::Local::now().naive_local(), "k").await;
+        run_task(&state, &id, &task, ZonedDateTime::now().datetime(), "k").await;
         assert_eq!(last_status(), Some(json!(409)), "nothing ran since that backup");
         assert_eq!(backup::list(&backup::backups_dir(&instance_dir)).len(), 1);
     }
@@ -769,7 +772,7 @@ mod tests {
             sup.instance_store.update(&id, inst).unwrap();
         }
         let key = crate::scheduler::task_key(&id, &task);
-        let fire = chrono::Local::now().naive_local() + chrono::Duration::seconds(2);
+        let fire = ZonedDateTime::now().datetime() + SignedDuration::from_secs(2);
         let run = {
             let (state, id, task) = (state.clone(), id.clone(), task.clone());
             tokio::spawn(async move { run_task(&state, &id, &task, fire, &key).await })
@@ -794,7 +797,7 @@ mod tests {
             sup.instance_store.update(&id, instance).unwrap();
         }
         let backup = crate::instance::lock::InstanceLock::take(&id).expect("free");
-        let fire = chrono::Local::now().naive_local() - chrono::Duration::seconds(5);
+        let fire = ZonedDateTime::now().datetime() - SignedDuration::from_secs(5);
         let run = {
             let (state, id, task) = (state.clone(), id.clone(), task.clone());
             let key = crate::scheduler::task_key(&id, &task);
@@ -824,7 +827,7 @@ mod tests {
         };
         set_schedule(vec![task.clone()]).await;
         let _backup = crate::instance::lock::InstanceLock::take(&id).expect("free");
-        let fire = chrono::Local::now().naive_local() - chrono::Duration::seconds(5);
+        let fire = ZonedDateTime::now().datetime() - SignedDuration::from_secs(5);
         let run = {
             let (state, id, task) = (state.clone(), id.clone(), task.clone());
             let key = crate::scheduler::task_key(&id, &task);

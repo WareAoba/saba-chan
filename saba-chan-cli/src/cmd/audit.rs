@@ -98,26 +98,29 @@ fn in_period(e: &Value, since: Option<u64>, until: Option<u64>) -> bool {
 
 /// `2026-10-01`·`today`·`7d`(오늘 포함 7일) → 그날 0시(이 PC 시간대, unix 초). `end`면 그날 끝(다음 날 0시)
 fn day(value: &str, end: bool) -> Result<u64> {
-    use chrono::{Days, Local, NaiveDate, TimeZone};
+    use jiff::{civil::Date, Span, ZonedDateTime};
     let bad = || crate::error::usage(t!("audit.bad_date", value = value));
-    let today = Local::now().date_naive();
+    let now = ZonedDateTime::now();
+    let today = now.date();
     let date = if value == "today" {
         today
     } else if let Some(n) = value.strip_suffix('d').and_then(|n| n.parse::<u64>().ok()).filter(|n| *n >= 1) {
-        today.checked_sub_days(Days::new(n - 1)).ok_or_else(bad)?
+        let days = Span::new().try_days(i64::try_from(n - 1).map_err(|_| bad())?).map_err(|_| bad())?;
+        today.checked_sub(days).map_err(|_| bad())?
     } else {
         let parts: Vec<&str> = value.split('-').collect();
         match parts[..] {
             [y, m, d] if y.len() == 4 && m.len() == 2 && d.len() == 2 => {
-                NaiveDate::from_ymd_opt(y.parse().map_err(|_| bad())?, m.parse().map_err(|_| bad())?, d.parse().map_err(|_| bad())?)
-                    .ok_or_else(bad)?
+                Date::new(y.parse().map_err(|_| bad())?, m.parse().map_err(|_| bad())?, d.parse().map_err(|_| bad())?)
+                    .map_err(|_| bad())?
             }
             _ => return Err(bad()),
         }
     };
-    let date = if end { date.checked_add_days(Days::new(1)).ok_or_else(bad)? } else { date };
-    let midnight = date.and_hms_opt(0, 0, 0).ok_or_else(bad)?;
-    Local.from_local_datetime(&midnight).earliest().map(|t| t.timestamp().max(0) as u64).ok_or_else(bad)
+    let date = if end { date.tomorrow().map_err(|_| bad())? } else { date };
+    saba_chan_updater_lib::timestamp::first_instant(now.time_zone(), date.at(0, 0, 0, 0))
+        .map(|t| t.as_second().max(0) as u64)
+        .ok_or_else(bad)
 }
 
 /// 기록 한 줄 (`/api/audit`의 `ts`, 이벤트의 `at`)
@@ -161,7 +164,7 @@ mod tests {
 
     #[test]
     fn today_and_n_days_count_back_from_the_start_of_today() {
-        let now = chrono::Local::now().timestamp() as u64;
+        let now = jiff::Timestamp::now().as_second() as u64;
         let today = day("today", false).unwrap();
         assert!(today <= now && now - today < 86_400);
         assert!((today - day("7d", false).unwrap()).abs_diff(6 * 86_400) <= 3_600);

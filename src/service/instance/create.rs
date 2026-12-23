@@ -814,7 +814,7 @@ fn apply_module_definition(
     if let Some(unknown) = accepted.iter().find(|id| !loaded_module.metadata.agreements.iter().any(|a| &a.id == *id)) {
         return Err(invalid_field("accept_agreements", format!("Module '{}' has no agreement '{}'", module, unknown)));
     }
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = saba_chan_updater_lib::timestamp::utc_now();
     instance.accepted_agreements = accepted.into_iter().map(|id| (id, now.clone())).collect();
 
     // 만들 때 고른 설정 (예: 마인크래프트 서버 종류 — 설치할 jar가 달라진다).

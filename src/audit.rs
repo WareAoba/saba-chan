@@ -198,8 +198,7 @@ pub fn to_csv(newest_first: &[Value]) -> String {
                 "time" => e
                     .get("ts")
                     .and_then(Value::as_i64)
-                    .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
-                    .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S%:z").to_string())
+                    .map(|t| saba_chan_updater_lib::timestamp::local_time(t, "%Y-%m-%d %H:%M:%S%:z"))
                     .unwrap_or_default(),
                 _ => match e.get(k) {
                     Some(Value::String(s)) => cell(s),

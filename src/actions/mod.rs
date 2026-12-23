@@ -1598,7 +1598,7 @@ fn store_plan(plan_id: String, plan: StoredPlan) {
 }
 
 fn expires_at() -> String {
-    chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now() + PLAN_TTL).to_rfc3339()
+    saba_chan_updater_lib::timestamp::utc_rfc3339(jiff::Timestamp::now() + PLAN_TTL)
 }
 
 const PLAN_TTL: Duration = Duration::from_secs(600);

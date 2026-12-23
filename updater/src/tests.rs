@@ -10,7 +10,19 @@ fn update_timestamps_keep_the_utc_offset_and_fractional_precision() {
         ("2026-01-01T00:00:00.1234Z", "2026-01-01T00:00:00.123400+00:00"),
         ("2026-01-01T00:00:00.1234567Z", "2026-01-01T00:00:00.123456700+00:00"),
     ] {
-        assert_eq!(crate::timestamp::utc_rfc3339(input.parse().unwrap()), expected);
+        let at = crate::timestamp::parse_rfc3339(input).unwrap();
+        assert_eq!(crate::timestamp::utc_rfc3339(at), expected);
+        assert_eq!(crate::timestamp::parse_rfc3339(expected), Some(at));
+    }
+}
+
+#[test]
+fn update_timestamps_require_full_seconds_and_a_numeric_offset_or_z() {
+    use crate::timestamp::parse_rfc3339;
+    let precise = parse_rfc3339("2026-01-01T00:00:00.123456789Z").unwrap();
+    assert_eq!(parse_rfc3339("2026-01-01 00:00:00.1234567899+00:00"), Some(precise));
+    for invalid in ["2026-01-01T00:00Z", "2026-01-01T00:00:00+09", "2026-01-01T00:00:00+24:00"] {
+        assert_eq!(parse_rfc3339(invalid), None, "{invalid}");
     }
 }
 

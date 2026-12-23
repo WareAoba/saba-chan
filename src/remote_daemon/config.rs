@@ -165,7 +165,7 @@ pub fn issue_in(file: &ConfigFile, host_id: &str, name: &str, owner_name: &str) 
         name: name.to_string(),
         owner_name: owner_name.to_string(),
         token_hash: hash(&token),
-        paired_at: chrono::Utc::now().to_rfc3339(),
+        paired_at: saba_chan_updater_lib::timestamp::utc_now(),
     };
     write_clients(file, |clients| {
         clients.retain(|c| c.host_id != host_id);

@@ -630,7 +630,7 @@ impl Pool {
             port: ticket.endpoint.port,
             cert_sha256: ticket.endpoint.cert_sha256,
             token,
-            paired_at: chrono::Utc::now().to_rfc3339(),
+            paired_at: saba_chan_updater_lib::timestamp::utc_now(),
         };
         config::save_daemon_in(file, daemon.clone()).map_err(|_| ConnectError::SaveFailed)?;
         self.note_reached(&relay, host_id);
