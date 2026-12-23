@@ -334,7 +334,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: WareAoba/saba-chan-modules
-          ref: e577785fc9ddf8d9785228687e440dec68d46e30
           ref: ${{ steps.refs.outputs.saba-chan-modules }}
           path: .addons/modules
       - uses: actions/checkout@v7
@@ -378,6 +377,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: WareAoba/saba-chan-modules
+          ref: e577785fc9ddf8d9785228687e440dec68d46e30
           path: .e2e-deps/saba-chan-modules
           persist-credentials: false
       - &e2e-extensions
