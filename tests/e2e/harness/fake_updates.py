@@ -11,6 +11,7 @@ import re
 import threading
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -36,11 +37,14 @@ def sign(manifest: dict) -> dict:
     return {"manifest": manifest, "signature": base64.b64encode(sig).decode(), "keyId": MOCK_KEY_ID}
 
 
-def make_zip(files: dict[str, bytes]) -> bytes:
+def make_zip(files: dict[str, bytes | Path]) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         for name, data in files.items():
-            z.writestr(name, data)
+            if isinstance(data, Path):
+                z.write(data, name)  # 배포 ZIP처럼 실행 권한도 담는다
+            else:
+                z.writestr(name, data)
     return buf.getvalue()
 
 
@@ -68,7 +72,7 @@ class FakeUpdates:
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
-    def add_component(self, key: str, version: str, files: dict[str, bytes], sha256: str | None = None) -> None:
+    def add_component(self, key: str, version: str, files: dict[str, bytes | Path], sha256: str | None = None) -> None:
         asset = f"{key}-{version}-{self.platform}.zip"
         data = make_zip(files)
         self.assets[asset] = data
