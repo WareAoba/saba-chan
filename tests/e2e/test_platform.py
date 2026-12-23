@@ -5,6 +5,7 @@ Windows 전용 시험은 `windows` 표시가 있고 리눅스에서는 건너뛴
 
 import json
 import time
+from datetime import datetime
 
 import pytest
 
@@ -18,6 +19,15 @@ DONE = r"Done \([^)]+\)!"
 def test_sandbox_disables_auto_updates_and_the_remote_port(daemon):
     assert daemon.api.ok("GET", "/api/updates/config")["config"]["enabled"] is False
     assert daemon.api.ok("GET", "/api/remote/settings")["enabled"] is False
+
+
+@pytest.mark.windows
+def test_schedule_uses_windows_time_when_the_launcher_sets_tz(daemon_factory):
+    """실행한 프로그램의 TZ와 무관하게 예약은 PC의 현재 시각을 기준으로 한다."""
+    offset = int(datetime.now().astimezone().utcoffset().total_seconds() / 60)
+    other = "Asia/Seoul" if offset != 540 else "UTC"
+    daemon = daemon_factory(extra_env={"TZ": other})
+    assert daemon.api.ok("GET", "/api/schedules/upcoming")["utc_offset_minutes"] == offset
 
 
 def _session_log_text(folder_or_data) -> str:
