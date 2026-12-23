@@ -109,7 +109,7 @@ async fn the_relay_is_told_when_the_daemon_is_shut_down_on_purpose() {
     let agent = connected();
     agent.notify_stopping().await;
     assert_eq!(seen.lock().unwrap().clone(), vec![(String::new(), true)], "no body, signed like the heartbeat");
-    assert!(agent.going_down.load(std::sync::atomic::Ordering::SeqCst), "no heartbeat brings it back online afterwards");
+    assert!(*agent.going_down.lock().await, "no heartbeat brings it back online afterwards");
 
     let agent = connected();
     agent.notify_updating(90).await.unwrap();
@@ -130,39 +130,9 @@ async fn a_relay_that_needs_a_newer_agent_is_reported_and_asked_slowly() {
         .route("/info", get(|| async { axum::Json(json!({ "minAgentVersion": "99.0.0" })) }))
         .route("/heartbeat", post(too_old))
         .route("/poll", get(too_old));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
     let tmp = tempfile::tempdir().unwrap();
-    let mut sup = crate::supervisor::Supervisor::new_with_instances_dir(
-        tmp.path().join("modules").to_str().unwrap(),
-        tmp.path().join("instances").to_str().unwrap(),
-    );
-    sup.initialize().await.unwrap();
-    let server = crate::ipc::IPCServer::new(std::sync::Arc::new(tokio::sync::RwLock::new(sup)), "127.0.0.1:0", crate::daemon_log::DaemonLogBuffer::new());
-    let agent = RelayAgent::new();
-    let cancel = CancellationToken::new();
-    {
-        let mut inner = agent.lock();
-        inner.cancel = Some(cancel.clone());
-        inner.generation = 1;
-        inner.status.running = true;
-    }
-    let session = Session {
-        agent: agent.clone(),
-        server,
-        client: relay_client_with_timeout(POLL_TIMEOUT).unwrap(),
-        base,
-        token: "sbn_host.secret".into(),
-        cancel,
-        generation: 1,
-        seen: Arc::default(),
-        metadata_sent: Mutex::new(None),
-        linked_acks: Mutex::default(),
-        chatbot_sync_due: Default::default(),
-        seen_v4: Mutex::default(),
-    };
+    let session = connected_session(tmp.path(), app).await;
+    let agent = &session.agent;
     let reset = || agent.update(1, |s| *s = AgentStatus { running: true, ..Default::default() });
     let reported = |what: &str| {
         let status = agent.status();
@@ -199,39 +169,9 @@ async fn a_heartbeat_the_relay_refuses_reports_which_value_was_refused() {
         (axum::http::StatusCode::OK, axum::Json(json!({ "ok": true })))
     }
     let app = axum::Router::new().route("/heartbeat", post(heartbeat));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
     let tmp = tempfile::tempdir().unwrap();
-    let mut sup = crate::supervisor::Supervisor::new_with_instances_dir(
-        tmp.path().join("modules").to_str().unwrap(),
-        tmp.path().join("instances").to_str().unwrap(),
-    );
-    sup.initialize().await.unwrap();
-    let server = crate::ipc::IPCServer::new(std::sync::Arc::new(tokio::sync::RwLock::new(sup)), "127.0.0.1:0", crate::daemon_log::DaemonLogBuffer::new());
-    let agent = RelayAgent::new();
-    let cancel = CancellationToken::new();
-    {
-        let mut inner = agent.lock();
-        inner.cancel = Some(cancel.clone());
-        inner.generation = 1;
-        inner.status.running = true;
-    }
-    let session = Session {
-        agent: agent.clone(),
-        server,
-        client: relay_client_with_timeout(POLL_TIMEOUT).unwrap(),
-        base,
-        token: "sbn_host.secret".into(),
-        cancel,
-        generation: 1,
-        seen: Arc::default(),
-        metadata_sent: Mutex::new(None),
-        linked_acks: Mutex::default(),
-        chatbot_sync_due: Default::default(),
-        seen_v4: Mutex::default(),
-    };
+    let session = connected_session(tmp.path(), app).await;
+    let agent = &session.agent;
 
     session.heartbeat().await;
     let json = serde_json::to_value(agent.status()).unwrap();
@@ -308,26 +248,7 @@ async fn a_result_the_relay_did_not_take_is_sent_again() {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let tmp = tempfile::tempdir().unwrap();
-    let mut sup = crate::supervisor::Supervisor::new_with_instances_dir(
-        tmp.path().join("modules").to_str().unwrap(),
-        tmp.path().join("instances").to_str().unwrap(),
-    );
-    sup.initialize().await.unwrap();
-    let server = crate::ipc::IPCServer::new(std::sync::Arc::new(tokio::sync::RwLock::new(sup)), "127.0.0.1:0", crate::daemon_log::DaemonLogBuffer::new());
-    let session = Session {
-        agent: RelayAgent::new(),
-        server,
-        client: relay_client_with_timeout(POLL_TIMEOUT).unwrap(),
-        base,
-        token: "sbn_host.secret".into(),
-        cancel: CancellationToken::new(),
-        generation: 1,
-        seen: Arc::default(),
-        metadata_sent: Mutex::new(None),
-        linked_acks: Mutex::default(),
-        chatbot_sync_due: Default::default(),
-        seen_v4: Mutex::default(),
-    };
+    let session = test_session(&RelayAgent::new(), &base, "sbn_host.secret", tmp.path()).await;
     session.post_result("c1", &json!({ "success": true })).await;
     assert_eq!(CALLS.swap(0, Ordering::SeqCst), 3, "two 503s, then taken");
     session.post_result("gone", &json!({ "success": true })).await;
@@ -391,16 +312,17 @@ async fn no_heartbeat_is_sent_after_announcing_the_update() {
         BEATS.fetch_add(1, Ordering::SeqCst);
         axum::Json(json!({ "status": "ok" }))
     }
-    let app = axum::Router::new().route("/heartbeat", axum::routing::post(beat));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let app = axum::Router::new()
+        .route("/heartbeat", axum::routing::post(beat))
+        .route(
+            "/v1/host/updating",
+            axum::routing::post(|| async { axum::http::StatusCode::OK }),
+        );
     let tmp = tempfile::tempdir().unwrap();
-    let agent = RelayAgent::new();
-    let session = test_session(&agent, &base, "sbn_host.secret", tmp.path()).await;
+    let session = connected_session(tmp.path(), app).await;
     session.heartbeat().await;
     assert_eq!(BEATS.load(Ordering::SeqCst), 1);
-    let _ = agent.notify_updating(90).await;
+    session.agent.notify_updating(90).await.unwrap();
     session.heartbeat().await;
     assert_eq!(BEATS.load(Ordering::SeqCst), 1);
 }
@@ -423,10 +345,32 @@ async fn test_session(agent: &RelayAgent, base: &str, token: &str, tmp: &std::pa
         generation: 1,
         seen: Arc::default(),
         metadata_sent: Mutex::new(None),
-        linked_acks: Mutex::default(),
-        chatbot_sync_due: Default::default(),
         seen_v4: Mutex::default(),
     }
+}
+
+/// 하트비트와 종료 알림이 같은 세션의 주소·토큰을 쓰는 모의 릴레이.
+async fn connected_session(root: &std::path::Path, app: axum::Router) -> Session {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let agent = RelayAgent::new();
+    let mut session = test_session(&agent, &base, "sbn_h1.fake", root).await;
+    session.server.relay_agent = agent.clone();
+    let cloud = json!({ "relayUrl": base, "hostId": "h1" });
+    session
+        .server
+        .config_store
+        .set_bot_config_from_json(json!({ "cloud": cloud }))
+        .await
+        .unwrap();
+    assert_eq!(crate::relay_client::relay_base(&session.server).await, base);
+    let mut inner = agent.lock();
+    inner.cancel = Some(session.cancel.clone());
+    inner.endpoint = Some((base, session.token.clone()));
+    inner.generation = session.generation;
+    inner.status.running = true;
+    session
 }
 
 /// `unsent_loop`를 돌리다가 `done`이 참이 되거나 `wait`이 지나면 세션을 끝낸다
@@ -1082,19 +1026,9 @@ async fn a_relay_that_saw_ipv6_is_asked_once_for_the_ipv4_friends_reach() {
     ] {
         let relay = Relay { heartbeat_address, mode, asked: Arc::default() };
         let app = axum::Router::new().route("/heartbeat", post(heartbeat)).route("/api/port-check", post(port_check)).with_state(relay.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
         let tmp = tempfile::tempdir().unwrap();
-        let agent = RelayAgent::new();
-        let session = test_session(&agent, &base, "sbn_h1.secret", tmp.path()).await;
-        {
-            let mut inner = agent.lock();
-            inner.cancel = Some(session.cancel.clone());
-            inner.generation = 1;
-            inner.status.running = true;
-        }
+        let session = connected_session(tmp.path(), app).await;
+        let agent = &session.agent;
         session.heartbeat_once().await;
         if mode == PortCheck::LimitedOnce {
             assert_eq!(agent.seen_address().as_deref(), Some(heartbeat_address));
@@ -1188,19 +1122,9 @@ async fn the_heartbeat_matches_the_contract_sample_shared_with_the_relay() {
     }
     let shared: Shared = Arc::new(Mutex::new((Vec::new(), VecDeque::from([response.clone(), response, sample["needMetadataResponse"].clone()]))));
     let app = axum::Router::new().route("/heartbeat", post(heartbeat)).with_state(shared.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
     let tmp = tempfile::tempdir().unwrap();
-    let agent = RelayAgent::new();
-    let session = test_session(&agent, &base, "sbn_h1.secret", tmp.path()).await;
-    {
-        let mut inner = agent.lock();
-        inner.cancel = Some(session.cancel.clone());
-        inner.generation = 1;
-        inner.status.running = true;
-    }
+    let session = connected_session(tmp.path(), app).await;
+    let agent = &session.agent;
     // 권한·허용 서버가 실리게 길드 하나를 둔다
     let guild = "600000000000000001";
     session.server.config_store.update_node_settings(guild, |node| {
@@ -1209,7 +1133,16 @@ async fn the_heartbeat_matches_the_contract_sample_shared_with_the_relay() {
     }).await.unwrap();
 
     assert!(session.heartbeat_once().await, "a newly linked guild is acknowledged at once");
+    let linked = sample["response"]["linkedGuilds"][0]["guildId"].as_str().unwrap();
+    assert!(
+        agent.guild_settings_pending(linked),
+        "wait for the relay to accept the acknowledgement"
+    );
     session.heartbeat_once().await;
+    assert!(
+        agent.guild_settings_pending(linked),
+        "the relay is still reporting this link"
+    );
     let sent = shared.lock().unwrap().0.clone();
     assert_eq!(off_contract(&sent[0], &[&sample["request"]], &[]), vec![], "{}", sent[0]);
     assert!(sent[0]["metadata"]["permissions"][guild].is_object() && sent[0]["metadata"]["actions"].as_array().is_some_and(|a| !a.is_empty()));
@@ -1220,6 +1153,7 @@ async fn the_heartbeat_matches_the_contract_sample_shared_with_the_relay() {
     // 릴레이가 지문을 받아 두었으면 줄여 보내고, 모른다고 하면(needMetadata) 곧바로 전체를 다시 보낸다
     *session.metadata_sent.lock().unwrap() = sent[1]["metadataHash"].as_str().map(str::to_string);
     assert!(session.heartbeat_once().await, "needMetadata asks for the whole metadata again");
+    assert!(!agent.guild_settings_pending(linked));
     let reduced = shared.lock().unwrap().0[2].clone();
     assert_eq!(reduced["metadataUnchanged"], json!(true));
     // 줄인 본문은 전체 본문의 일부 키다 (표본의 줄인 본문은 예시라 PC 부하·예약·확인 응답이 없다)
@@ -1282,6 +1216,341 @@ async fn heartbeat_leaves_out_what_the_relay_drops() {
     assert_eq!(meta["botConfig"].as_object().unwrap().keys().collect::<Vec<_>>(), vec!["prefixes"]);
     // 줄이지 않은 하트비트는 모듈 목록을 싣는다. moduleDetails는 읽는 곳이 없어 싣지 않는다
     assert!(meta["modules"].is_array() && meta.get("moduleDetails").is_none());
+}
+
+/// 메타데이터 수집은 종료를 막지 않고, 종료 안내가 나간 뒤에는 그 표본을 버린다.
+#[tokio::test]
+async fn stopping_discards_a_heartbeat_still_collecting_metadata() {
+    use futures_util::FutureExt;
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let received = paths.clone();
+    let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+        let received = received.clone();
+        async move {
+            received.lock().unwrap().push(req.uri().path().to_owned());
+            axum::Json(json!({ "status": "ok" }))
+        }
+    });
+    let root = tempfile::tempdir().unwrap();
+    let session = connected_session(root.path(), app).await;
+    let busy = session.server.supervisor.write().await;
+    let beat = session.heartbeat_once();
+    tokio::pin!(beat);
+    assert!(beat.as_mut().now_or_never().is_none());
+    tokio::time::timeout(Duration::from_secs(5), session.agent.notify_stopping())
+        .await
+        .unwrap();
+    drop(busy);
+    beat.await;
+    assert_eq!(*paths.lock().unwrap(), ["/v1/host/stopping"]);
+}
+
+/// 릴레이가 이미 하트비트를 받았다면 그 요청이 끝난 뒤에만 종료를 알린다.
+#[tokio::test]
+async fn stopping_waits_for_an_in_flight_heartbeat() {
+    use axum::{routing::post, Json, Router};
+    use tokio::sync::Notify;
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let announce = started.clone();
+    let wait = release.clone();
+    let app = Router::new()
+        .route(
+            "/heartbeat",
+            post(move || async move {
+                announce.notify_one();
+                wait.notified().await;
+                Json(json!({ "status": "ok" }))
+            }),
+        )
+        .route("/v1/host/stopping", post(|| async { Json(json!({ "ok": true })) }));
+    let root = tempfile::tempdir().unwrap();
+    let session = connected_session(root.path(), app).await;
+    let finish = async {
+        tokio::time::timeout(Duration::from_secs(5), started.notified())
+            .await
+            .unwrap();
+        let notice = session.agent.notify_stopping();
+        tokio::pin!(notice);
+        assert!(tokio::time::timeout(Duration::from_millis(150), &mut notice)
+            .await
+            .is_err());
+        release.notify_one();
+        notice.await;
+    };
+    tokio::join!(session.heartbeat_once(), finish);
+}
+
+/// 상태 코드만 성공하고 하트비트 본문이 없으면 새 연결 목록을 처리한 것으로 보지 않는다.
+#[tokio::test]
+async fn a_missing_heartbeat_reply_does_not_start_settings_sync() {
+    let root = tempfile::tempdir().unwrap();
+    let app = axum::Router::new().route(
+        "/heartbeat",
+        axum::routing::post(|| async { axum::http::StatusCode::OK }),
+    );
+    let session = connected_session(root.path(), app).await;
+    session.heartbeat_once().await;
+    assert!(!session.agent.status().connected);
+    assert!(session.agent.status().last_heartbeat_at.is_none());
+}
+
+#[path = "../../tests/common/isolated.rs"]
+mod isolated;
+
+/// 설정을 받는 중에 페어링을 끝내면 늦게 온 응답이 새 세션의 사본을 바꾸지 않는다.
+#[tokio::test]
+async fn disconnecting_a_guild_discards_the_unfinished_settings_read() {
+    let Some(root) = isolated::data_dir() else { return };
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (ready, wait) = (started.clone(), release.clone());
+    let app = axum::Router::new().route(
+        "/api/nodes/g/settings",
+        axum::routing::get(move || async move {
+            ready.notify_one();
+            wait.notified().await;
+            axum::Json(json!({ "locale": "ja" }))
+        }),
+    );
+    let session = connected_session(&root, app).await;
+    crate::relay_client::write_node_token(Some(&session.token)).unwrap();
+    let store = &session.server.config_store;
+    store
+        .update_node_settings("g", |node| {
+            node.insert("discord".into(), json!({ "locale": "ko" }));
+            ((), true)
+        })
+        .await
+        .unwrap();
+    let data = json!({ "linkedGuilds": [{ "guildId": "g", "via": "link", "linkId": "one" }] });
+    let (applied, _) = tokio::join!(session.apply_linked_guilds(&data), async {
+        tokio::time::timeout(Duration::from_secs(5), started.notified())
+            .await
+            .unwrap();
+        assert!(session.agent.guild_settings_pending("g"));
+        session.agent.stop();
+        release.notify_one();
+    });
+    assert!(applied.is_empty());
+    assert!(!session.agent.guild_settings_pending("g"));
+    assert_eq!(
+        store.get_bot_config().await.node_settings["g"]["discord"]["locale"],
+        "ko"
+    );
+    assert!(session.agent.linked_acks().is_empty());
+}
+
+/// 첫 하트비트보다 먼저 앱에서 길드 설정을 저장해도, 릴레이가 인수 대기 중인 변경을 성공으로 기록하지 않는다.
+#[tokio::test]
+async fn a_save_before_the_first_heartbeat_respects_a_pending_link() {
+    use axum::{http::StatusCode, routing::get, Json};
+    let Some(root) = isolated::data_dir() else { return };
+    let pending = || async { (StatusCode::CONFLICT, Json(json!({ "error": "LINK_PENDING" }))) };
+    let app = axum::Router::new()
+        .route(
+            "/api/nodes/g/settings",
+            get(|| async { Json(json!({ "locale": "ja" })) }).patch(pending),
+        )
+        .route("/api/nodes/g/chatbot", axum::routing::put(pending));
+    let session = connected_session(&root, app).await;
+    crate::relay_client::write_node_token(Some(&session.token)).unwrap();
+    let state = &session.server;
+    let store = &state.config_store;
+    store
+        .update_node_settings("g", |node| {
+            node.insert("discord".into(), json!({ "locale": "ko" }));
+            ((), true)
+        })
+        .await
+        .unwrap();
+    let before = store.get_bot_config().await.node_settings;
+    let result = crate::service::discord::patch(state, "g", &json!({ "sleeping": true })).await;
+    assert_eq!(result.unwrap_err().status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(store.get_bot_config().await.node_settings, before);
+    let patch = json!({ "memo": "local" }).as_object().unwrap().clone();
+    let result = crate::service::chatbot::patch_guild(state, "g", patch).await;
+    assert_eq!(result.unwrap_err().status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!store.get_chatbot().guilds.contains_key("g"));
+}
+
+/// 두 설정 중 하나라도 못 받았으면 그 길드만 보류한다. 다른 길드의 동기화와 공통 설정 저장은 계속된다.
+#[tokio::test]
+async fn relinked_guilds_wait_for_both_settings_before_sync() {
+    use axum::{
+        extract::Request,
+        http::{Method, StatusCode},
+        response::IntoResponse,
+        Json,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let Some(root) = isolated::data_dir() else { return };
+    const DISCORD: &str = "600000000000000001";
+    const CHATBOT: &str = "600000000000000002";
+    const OTHER: &str = "600000000000000003";
+    let (tx, mut writes) = tokio::sync::mpsc::unbounded_channel();
+    let beats = Arc::new(AtomicUsize::new(0));
+    let app = axum::Router::new().fallback(move |req: Request| {
+        let (tx, beats) = (tx.clone(), beats.clone());
+        async move {
+            let (method, path) = (req.method().clone(), req.uri().path().to_string());
+            let bytes = axum::body::to_bytes(req.into_body(), 5 << 20).await.unwrap();
+            let body = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+            let settings = |guild: &str| json!({ "guildId": guild, "primary": true, "locale": "ja" });
+            let attempt = beats.load(Ordering::SeqCst);
+            match (method, path.as_str()) {
+                (Method::POST, "/heartbeat") => {
+                    beats.fetch_add(1, Ordering::SeqCst);
+                    if attempt >= 4 {
+                        assert_eq!(body["linkedGuildsAckIds"], json!(["one", "two"]));
+                        return if attempt == 4 {
+                            StatusCode::SERVICE_UNAVAILABLE.into_response()
+                        } else {
+                            Json(json!({ "status": "ok" })).into_response()
+                        };
+                    }
+                    Json(json!({ "status": "ok", "linkedGuilds": [
+                        { "guildId": DISCORD, "via": "link", "linkId": "one" },
+                        { "guildId": CHATBOT, "via": "link", "linkId": "two" }
+                    ] }))
+                    .into_response()
+                }
+                (Method::GET, "/api/hosts/h1/settings") => {
+                    Json([DISCORD, CHATBOT, OTHER].map(settings)).into_response()
+                }
+                (Method::GET, "/api/hosts/h1/nodes") => {
+                    Json([DISCORD, CHATBOT, OTHER].map(|id| json!({ "guildId": id }))).into_response()
+                }
+                (Method::GET, p) if p == format!("/api/nodes/{DISCORD}/settings") => match attempt {
+                    1 => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                    2 => StatusCode::TOO_MANY_REQUESTS.into_response(),
+                    3 => StatusCode::OK.into_response(),
+                    _ => Json(settings(DISCORD)).into_response(),
+                },
+                (Method::GET, p) if p == format!("/api/nodes/{CHATBOT}/chatbot") => match attempt {
+                    1 => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                    2 => StatusCode::OK.into_response(),
+                    3 => StatusCode::REQUEST_TIMEOUT.into_response(),
+                    _ => Json(json!({ "memo": "new" })).into_response(),
+                },
+                (Method::GET, p) if p.ends_with("/settings") => {
+                    Json(settings(p.split('/').nth(3).unwrap())).into_response()
+                }
+                (Method::GET, p) if p.ends_with("/chatbot") => Json(json!({ "memo": "new" })).into_response(),
+                (Method::PATCH, p) if attempt == 1 && p == format!("/api/nodes/{OTHER}/settings") => {
+                    tx.send((path, body)).unwrap();
+                    StatusCode::SERVICE_UNAVAILABLE.into_response()
+                }
+                (Method::PATCH | Method::PUT, _) => {
+                    tx.send((path, body)).unwrap();
+                    Json(json!({ "success": true })).into_response()
+                }
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+    });
+    let session = connected_session(&root, app).await;
+    let state = &session.server;
+    let store = &state.config_store;
+    crate::relay_client::write_node_token(Some(&session.token)).unwrap();
+    let mut chatbot = crate::config_store::ChatbotConfig::default();
+    for guild in [DISCORD, CHATBOT, OTHER] {
+        store
+            .update_node_settings(guild, |node| {
+                node.insert("discord".into(), json!({ "locale": "ko", "prefixes": ["!s"] }));
+                ((), true)
+            })
+            .await
+            .unwrap();
+        chatbot
+            .guilds
+            .entry(guild.into())
+            .or_default()
+            .insert("memo".into(), json!("old"));
+    }
+    store.set_chatbot(&chatbot).unwrap();
+
+    assert!(!session.heartbeat_once().await);
+    assert!(session.agent.linked_acks().is_empty());
+    let mut first = Vec::new();
+    for _ in 0..2 {
+        let (path, _) = tokio::time::timeout(Duration::from_secs(5), writes.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        first.push(path);
+    }
+    first.sort();
+    assert_eq!(
+        first,
+        [
+            format!("/api/nodes/{OTHER}/chatbot"),
+            format!("/api/nodes/{OTHER}/settings")
+        ]
+    );
+    assert_eq!(crate::service::discord::get(state, DISCORD).await["loaded"], false);
+    let err = crate::service::discord::patch(state, DISCORD, &json!({ "sleeping": true }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, StatusCode::SERVICE_UNAVAILABLE);
+    let patch = json!({ "memo": "local" }).as_object().unwrap().clone();
+    let err = crate::service::chatbot::patch_guild(state, CHATBOT, patch)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, StatusCode::SERVICE_UNAVAILABLE);
+    let patch = json!({ "model": "fresh" }).as_object().unwrap().clone();
+    crate::service::chatbot::patch_common(state, patch).await.unwrap();
+    assert_eq!(writes.try_recv().unwrap().0, format!("/api/nodes/{OTHER}/chatbot"));
+    assert!(writes.try_recv().is_err());
+
+    // 408·429도 일시 실패다. 응답 본문이 빠진 200도 설정을 받은 것으로 처리하지 않는다.
+    assert!(!session.heartbeat_once().await);
+    assert!(session.agent.linked_acks().is_empty());
+    // 첫 동기화에서 보내지 못한 다른 길드의 설정은 독립적으로 재시도한다.
+    let (retry, _) = tokio::time::timeout(Duration::from_secs(5), writes.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retry, format!("/api/nodes/{OTHER}/settings"));
+    assert!(!session.heartbeat_once().await);
+    assert!(session.agent.linked_acks().is_empty());
+    assert!(writes.try_recv().is_err());
+    assert!(session.heartbeat_once().await);
+    assert_eq!(session.agent.linked_acks(), ["one", "two"]);
+    let mut synced = BTreeSet::new();
+    for guild in [DISCORD, CHATBOT] {
+        assert_eq!(
+            store.get_bot_config().await.node_settings[guild]["discord"]["locale"],
+            "ja"
+        );
+        assert_eq!(store.get_chatbot().guilds[guild]["memo"], "new");
+        assert!(session.agent.guild_settings_pending(guild));
+    }
+    // ACK를 보냈지만 성공을 확인하지 못했다. 다음 하트비트에서 같은 연결 id로 다시 보낸다.
+    assert!(!session.heartbeat_once().await);
+    assert!(session.agent.guild_settings_pending(CHATBOT));
+    assert!(writes.try_recv().is_err());
+    assert!(!session.heartbeat_once().await);
+    assert!(!session.agent.guild_settings_pending(CHATBOT));
+    assert!(!session.agent.guild_settings_pending(DISCORD));
+    while synced.len() < 4 {
+        let (path, body) = tokio::time::timeout(Duration::from_secs(5), writes.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if path.contains(OTHER) {
+            assert!(path.ends_with("/settings"), "other chatbots were already synced");
+            continue;
+        }
+        if path.ends_with("/chatbot") {
+            assert_eq!(body["memo"], "new");
+            assert_eq!(body["model"], "fresh");
+        } else {
+            assert!(body.get("locale").is_none());
+            assert_eq!(body["prefixes"], json!(["!s"]));
+        }
+        assert!(synced.insert(path));
+    }
 }
 
 /// 새로 묶인 길드를 적용했으면 다음 하트비트가 릴레이가 준 연결 id를 확인 응답(`linkedGuildsAckIds`)으로 싣는다.

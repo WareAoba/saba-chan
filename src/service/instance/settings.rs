@@ -169,14 +169,13 @@ pub(crate) fn settings_rejection(supervisor: &crate::supervisor::Supervisor, ins
     None
 }
 
-/// `PATCH /api/instance/:id` 본체: 보낸 키만 저장하고 게임 설정 파일에 옮긴다. `revision`(GET에서 받은 값)을 주면
-/// 그사이 다른 곳에서 바뀐 인스턴스에는 쓰지 않고 409 `settings_changed`로 거절한다.
-/// 답은 `{success, synced, restart_required, revision, sync_error?, ignored?}`
-pub(crate) async fn update(state: &IPCServer, id: &str, mut settings: Value) -> Outcome {
-    let revision = crate::config_store::patch::take_revision(&mut settings);
-    let (task, _saving) = lock_for_save(state, id, &settings).await?;
-    let mut supervisor = state.supervisor.write().await;
-
+fn check_save<'a>(
+    supervisor: &'a crate::supervisor::Supervisor,
+    id: &str,
+    settings: &Value,
+    revision: Option<&str>,
+    moving: bool,
+) -> Result<(&'a crate::instance::ServerInstance, String), Failure> {
     let Some(instance) = supervisor.instance_store.get(id) else {
         return Err(Failure::instance_not_found(id));
     };
@@ -187,13 +186,13 @@ pub(crate) async fn update(state: &IPCServer, id: &str, mut settings: Value) -> 
     }
 
     // 잠근 뒤 다시 본다: 폴더를 옮기는 다른 저장·작업은 위 잠금을 지나야 한다
-    let moves_folder = settings.get("working_dir").is_some_and(|v| v.as_str() != instance.working_dir.as_deref());
-    if moves_folder && task.is_none() {
+    let folder = changed_folder(instance, settings);
+    if folder.is_some() && !moving {
         return Err(Failure::busy());
     }
     // 다른 인스턴스가 쓰는 폴더(서버 폴더나 인스턴스 폴더, 그 안이나 바깥)로는 옮기지 않는다: 만들 때처럼 한 폴더에 서버 둘을 두지 않는다.
     // 그 인스턴스의 서버·설치·업데이트가 옮긴 서버의 파일을 덮어쓴다
-    if let Some(dir) = settings.get("working_dir").and_then(|v| v.as_str()).filter(|d| moves_folder && !d.is_empty()) {
+    if let Some(dir) = folder {
         if let Some(other) = supervisor.instance_store.folder_user(std::path::Path::new(dir), id) {
             let error = json!({
                 "success": false,
@@ -205,16 +204,49 @@ pub(crate) async fn update(state: &IPCServer, id: &str, mut settings: Value) -> 
         }
     }
 
-    if let Some(rejected) = settings_rejection(&supervisor, instance, id, &settings) {
+    if let Some(rejected) = settings_rejection(supervisor, instance, id, settings) {
         return Err(rejected);
     }
+    Ok((instance, now))
+}
+
+fn apply_patch(instance: &crate::instance::ServerInstance, settings: &Value) -> Result<crate::instance::ServerInstance, Failure> {
+    let mut updated = instance.clone();
+    if let Some(dir) = changed_folder(instance, settings) {
+        updated.working_dir = Some(dir.to_owned());
+    }
+    let stop_timeout = apply_fields(&mut updated, settings)?;
+    store_module_settings(&mut updated, settings, stop_timeout);
+    Ok(updated)
+}
+
+/// `PATCH /api/instance/:id` 본체: 보낸 키만 저장하고 게임 설정 파일에 옮긴다. `revision`(GET에서 받은 값)을 주면
+/// 그사이 다른 곳에서 바뀐 인스턴스에는 쓰지 않고 409 `settings_changed`로 거절한다.
+/// 답은 `{success, synced, restart_required, revision, sync_error?, ignored?}`
+pub(crate) async fn update(state: &IPCServer, id: &str, mut settings: Value) -> Outcome {
+    let revision = crate::config_store::patch::take_revision(&mut settings);
+    let (task, _saving) = lock_for_save(state, id, &settings).await?;
+    let mut supervisor = state.supervisor.write().await;
+    let (instance, seen) = check_save(&supervisor, id, &settings, revision.as_deref(), task.is_some())?;
 
     // 설정값 업데이트
-    let mut updated = instance.clone();
-    let stop_timeout = apply_fields(&mut updated, &settings)?;
+    let mut updated = apply_patch(instance, &settings)?;
     // 켜져 있을 때 값이 바뀐 restart_required 모듈 설정. 데몬은 스스로 재시작하지 않는다
-    let restart_required = if supervisor.is_running(id).await { changed_restart_settings(&supervisor, instance, &updated, &settings) } else { Vec::new() };
-    store_module_settings(&mut updated, &settings, stop_timeout);
+    let running = supervisor.is_running(id).await;
+    let restart_required = if running { changed_restart_settings(&supervisor, instance, &updated, &settings) } else { Vec::new() };
+    // 모드·자동 강퇴·명단이 바뀌었으면 이미 들어와 있는 사람도 다시 본다
+    let sweep = crate::controllers::sweep_needed(instance, &updated);
+    if running && (task.is_some() || instance.module_settings != updated.module_settings || instance.extension_data != updated.extension_data)
+        && supervisor.module_loader.get_module(&updated.module_name).is_ok_and(|m| m.metadata.backup.is_some())
+    {
+        // 경로 hook은 설정 파일 잠금만 쥐고 부른다. 그동안 설정이나 다른 서버의 폴더가 달라졌으면 쓰지 않는다.
+        drop(supervisor);
+        crate::service::shared_folder::remember_running_paths(state, &updated).await?;
+        supervisor = state.supervisor.write().await;
+        let (latest, _) = check_save(&supervisor, id, &settings, Some(&seen), task.is_some())?;
+        // 일정·백업 보관 수·빌드 정보는 설정 revision 밖에서 바뀐다.
+        updated = apply_patch(latest, &settings)?;
+    }
 
     tracing::info!(
         "Updating instance {} with settings: port={:?}, executable_path={:?}, protocol_mode={}, module_settings_count={}",
@@ -229,8 +261,6 @@ pub(crate) async fn update(state: &IPCServer, id: &str, mut settings: Value) -> 
     // 저장
     let updated_clone = updated.clone();
     let new_revision = updated_clone.settings_revision();
-    // 모드·자동 강퇴·명단이 바뀌었으면 이미 들어와 있는 사람도 다시 본다
-    let sweep = crate::controllers::sweep_needed(instance, &updated_clone);
     if let Err(e) = supervisor.instance_store.update(id, updated) {
         return Err(Failure::coded(StatusCode::INTERNAL_SERVER_ERROR, "save_failed", format!("Failed to update instance: {}", e)));
     }
@@ -284,6 +314,23 @@ pub(crate) async fn update(state: &IPCServer, id: &str, mut settings: Value) -> 
     Ok(body)
 }
 
+/// 실제로 옮길 폴더. 서버 폴더가 없을 때만 새 실행 파일(없으면 저장해 둔 실행 파일)에서 추론한다.
+/// 작업 잠금을 고를 때와 잠근 뒤 충돌을 검사하고 저장할 때 같은 경로를 쓴다.
+fn changed_folder<'a>(instance: &'a crate::instance::ServerInstance, settings: &'a Value) -> Option<&'a str> {
+    if let Some(dir) = settings.get("working_dir").and_then(Value::as_str).filter(|d| !d.trim().is_empty()) {
+        return (Some(dir) != instance.working_dir.as_deref()).then_some(dir);
+    }
+    if instance.working_dir.is_some() {
+        return None;
+    }
+    let exe = match settings.get("executable_path") {
+        Some(Value::Null) => return None,
+        Some(Value::String(path)) => path.as_str(),
+        _ => instance.executable_path.as_deref()?,
+    };
+    std::path::Path::new(exe).parent()?.to_str().filter(|d| !d.is_empty())
+}
+
 /// 저장이 설 줄: 서버 폴더를 옮기는 저장은 설치·업데이트·백업·복원이 그 폴더를 쓰지 않을 때만 (업데이트는 시작할 때
 /// 계산한 폴더로 다른 인스턴스를 잠그고 받는다). 같은 값을 다시 보내는 저장은 막지 않는다.
 /// 그 밖의 저장은 설정 파일 줄에 선다: 겹치면 늦게 끝난 게임 파일 쓰기가 나중 저장을 덮는다. 서버 파일을 바꾸는 작업 중이면 거절한다.
@@ -295,7 +342,7 @@ async fn lock_for_save(
 ) -> Result<(Option<crate::instance::lock::InstanceLock>, Option<crate::instance::lock::FilesGuard>), Failure> {
     let moves_folder = {
         let supervisor = state.supervisor.read().await;
-        supervisor.instance_store.get(id).is_some_and(|i| settings.get("working_dir").is_some_and(|v| v.as_str() != i.working_dir.as_deref()))
+        supervisor.instance_store.get(id).is_some_and(|i| changed_folder(i, settings).is_some())
     };
     if moves_folder {
         crate::instance::lock::InstanceLock::take_for_writes(id).await.map(|task| (Some(task), None)).ok_or_else(Failure::busy)
@@ -307,20 +354,6 @@ async fn lock_for_save(
 /// 인스턴스 칸(포트·실행 인자·메모리 상한·게임 채팅·사용 모드·명단·자동 업데이트·실행 파일·폴더·익스텐션 값)을 얹는다.
 /// 돌려주는 것: 정지 대기 시간 (`None`: 보내지 않음, `Some(None)`: 모듈 값으로 되돌림)
 fn apply_fields(updated: &mut crate::instance::ServerInstance, settings: &Value) -> Result<Option<Option<u64>>, Failure> {
-    // working_dir이 null인데 executable_path가 있으면 자동 보정 (이번 요청이 executable_path를 지우면 하지 않는다)
-    if updated.working_dir.is_none() && !settings.get("executable_path").is_some_and(Value::is_null) {
-        if let Some(exe_path) = &updated.executable_path {
-            if let Some(parent) = std::path::Path::new(exe_path).parent() {
-                updated.working_dir = Some(parent.to_string_lossy().to_string());
-                tracing::info!(
-                    "Auto-inferred working_dir to {} from existing executable_path",
-                    parent.display()
-                );
-            }
-        }
-    }
-
-
     // common settings
     // port: 1~65535의 숫자 또는 숫자 문자열 (범위 밖 값을 다른 숫자로 저장하지 않는다). 빈 문자열(바꾸지 않음)은 예전처럼 받는다
     let given_port = settings.get("port").filter(|v| !v.is_null() && v.as_str() != Some(""));
@@ -428,25 +461,8 @@ fn apply_fields(updated: &mut crate::instance::ServerInstance, settings: &Value)
     if cleared("executable_path") {
         updated.executable_path = None;
     }
-    if let Some(executable_path) = settings.get("executable_path").and_then(|v| v.as_str()) {
-        // executable_path는 보통 모듈의 server_executable + working_dir에서 자동 해석되지만,
-        // 명시적으로 설정하면 override로 저장합니다.
-        updated.executable_path = Some(executable_path.to_string());
-        // working_dir이 미설정이면 executable_path의 부모 디렉토리로 자동 설정
-        if updated.working_dir.is_none() {
-            if let Some(parent) = std::path::Path::new(executable_path).parent() {
-                updated.working_dir = Some(parent.to_string_lossy().to_string());
-                tracing::info!(
-                    "Auto-set working_dir to {} from executable_path",
-                    parent.display()
-                );
-            }
-        }
-    }
-
-    // 작업 폴더 (예: GUI가 서버 파일을 설치한 뒤 그 폴더로)
-    if let Some(dir) = settings.get("working_dir").and_then(|v| v.as_str()).filter(|d| !d.trim().is_empty()) {
-        updated.working_dir = Some(dir.to_string());
+    if let Some(executable_path) = settings.get("executable_path").and_then(Value::as_str) {
+        updated.executable_path = Some(executable_path.to_owned());
     }
 
     // protocol_mode 설정 (rest 또는 rcon)

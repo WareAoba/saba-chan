@@ -101,6 +101,9 @@ class Sandbox:
                 ext_id = json.loads(manifest.read_text(encoding="utf-8-sig"))["id"]
                 self.consent_unisolated(f"ext-{ext_id}", manifest.parent)
         self.ipc_port = free_port()
+        # 시험 데몬이 실제 설치 프로그램을 내려받거나 사용 중인 원격 포트를 열지 않게 한다.
+        # 업데이트 시험만 전용 모의 릴레이 주소와 함께 다시 켠다.
+        self.write_config({"updates": {"enabled": False}, "remote": {"enabled": False}})
 
     def consent_unisolated(self, key: str, folder: Path) -> None:
         path = self.data / "config.json"

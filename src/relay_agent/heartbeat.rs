@@ -95,17 +95,24 @@ impl Session {
 
     /// 하트비트 한 번. 릴레이가 메타데이터 전체를 달라고 했거나(`needMetadata`) 새로 묶인 길드에 열 서버를 정했으면 true
     pub(super) async fn heartbeat_once(&self) -> bool {
-        // 업데이트로 내려가는 중: 새 데몬의 heartbeat가 "업데이트 중" 창을 닫는다
-        if self.agent.going_down.load(std::sync::atomic::Ordering::SeqCst) {
+        if *self.agent.going_down.lock().await {
             return false;
         }
         let sent = self.metadata_sent.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let (metadata, hash, unchanged) = heartbeat_metadata(self.metadata().await, sent.as_deref());
-        let acks = self.linked_acks.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let body = heartbeat_body(metadata, &hash, unchanged, &acks);
+        let acks = self.agent.linked_acks();
+        let body = heartbeat_body(metadata, &hash, unchanged, &acks).to_string();
+        // 수집 중에 종료됐으면 버린다. 발송 중에는 종료 통지가 앞서지 않게 응답 머리까지 기다린다.
+        let sending = self.agent.going_down.lock().await;
+        if *sending {
+            return false;
+        }
+        let request = self.send_signed(reqwest::Method::POST, "/heartbeat", Some(body));
+        let response = tokio::time::timeout(RELAY_WAIT, request).await;
+        drop(sending);
         let mut rejected: Option<HeartbeatReject> = None;
         let result = async {
-            let resp = self.send_signed(reqwest::Method::POST, "/heartbeat", Some(body.to_string())).await?;
+            let resp = response.map_err(|_| "heartbeat timed out".to_string())??;
             let status = resp.status();
             let data: Value = resp.json().await.unwrap_or(Value::Null);
             if token_replaced(status, &data) {
@@ -120,6 +127,10 @@ impl Session {
                 rejected = data.get("reason").cloned().and_then(|reason| serde_json::from_value(reason).ok());
                 let field = rejected.as_ref().map(|r| format!(" ({})", r.field)).unwrap_or_default();
                 return Err(format!("heartbeat {}{}: {}{}", status, hint, data.get("error").and_then(|v| v.as_str()).unwrap_or(""), field));
+            }
+            // 잘린 응답을 연결 성공으로 처리하면 다시 연결한 길드를 모른 채 옛 사본을 올린다.
+            if !data.is_object() || data.get("linkedGuilds").is_some_and(|v| !v.is_array()) {
+                return Err("invalid heartbeat reply".to_string());
             }
             Ok(data)
         }
@@ -138,7 +149,9 @@ impl Session {
                 }
                 let seen = self.friend_address(relay_seen_address(&data)).await;
                 let mut seen_changed = false;
+                let mut initial = false;
                 self.agent.update(self.generation, |s| {
+                    initial = s.last_heartbeat_at.is_none();
                     s.last_heartbeat_at = Some(crate::utils::now_ms());
                     s.last_error = None;
                     s.last_error_code = None;
@@ -152,13 +165,17 @@ impl Session {
                 if seen_changed {
                     crate::remote_daemon::on_seen_address(&self.server);
                 }
-                // 릴레이가 받은 확인 응답은 지운다. 그 사이 새로 적용한 길드는 남는다
-                self.linked_acks.lock().unwrap_or_else(|e| e.into_inner()).retain(|g| !acks.contains(g));
-                // 새로 묶인 길드에 열 서버를 정했으면 곧바로 한 번 더 보내 확인 응답과 그 목록을 릴레이에 알린다
-                // (릴레이는 확인 응답을 받기 전까지 그 길드의 명령을 막고 목록을 다시 보낸다)
-                if self.apply_linked_guilds(&data).await {
-                    send_again = true;
-                }
+                // 인수한 설정은 다음 하트비트로 확인한다. 릴레이가 확인한 길드만 다시 동기화한다.
+                let linked = self.apply_linked_guilds(&data).await;
+                let sync_linked = !linked.is_empty();
+                let retry_discord = {
+                    let mut inner = self.agent.lock();
+                    if self.cancel.is_cancelled() {
+                        return false;
+                    }
+                    send_again = inner.pending_guilds.values().any(Option::is_some);
+                    std::mem::take(&mut inner.retry_discord_sync)
+                };
                 // 채널별 최신 릴리즈 id: 이 데몬이 받는 채널의 값이 바뀌었을 때만 확인한다 (ipc/updates).
                 // 그것이 없는 옛 릴레이는 새 릴리즈 알림(`updateHint`)을 대조한다
                 if let Some(ids) = data.get("latestReleases").filter(|v| v.is_object()) {
@@ -170,19 +187,19 @@ impl Session {
                 if let Some(revs) = data.get("latestAddons").filter(|v| v.is_object()) {
                     crate::ipc::updates::on_latest_addons(&self.server.update_state, revs, self.cancel.clone());
                 }
-                // 챗봇 설정은 첫 하트비트 응답(새로 묶인 길드 받기) 뒤에 한 번 릴레이에 맞춘다.
+                // 첫 응답 뒤에는 대기 중인 길드를 빼고, 이후에는 연결을 확인한 길드의 챗봇만 맞춘다.
                 // 세션이 끝나면(연결 해제·토큰 교체) 같이 멈춘다: 예전 토큰으로 설정을 올리지 않게
-                if self.chatbot_sync_due.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                if initial || sync_linked {
                     let (server, cancel) = (self.server.clone(), self.cancel.clone());
                     tokio::spawn(async move {
                         tokio::select! {
                             _ = cancel.cancelled() => {}
-                            _ = crate::service::chatbot::sync_on_connect(&server) => {}
+                            _ = crate::service::chatbot::sync_on_connect(&server, (!initial).then_some(linked)) => {}
                         }
                     });
                 }
                 // 연결이 끊긴 사이 릴레이에 못 보낸 디스코드 길드 설정을 다시 보낸다 (세션과 함께 멈춘다)
-                if crate::service::discord::take_pending_sync() {
+                if initial || sync_linked || retry_discord {
                     let (server, cancel) = (self.server.clone(), self.cancel.clone());
                     tokio::spawn(async move {
                         tokio::select! {

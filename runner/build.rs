@@ -6,7 +6,7 @@ fn main() {
     println!("cargo:rerun-if-changed=icons/saba-runner.ico");
     println!("cargo:rerun-if-changed=build.rs");
     // 데몬은 프로토콜(lib)만 쓴다 (default-features = false): 그때는 exe를 만들지 않는다
-    if std::env::var_os("CARGO_FEATURE_BIN").is_none() {
+    if std::env::var_os("CARGO_FEATURE_BIN").is_none() || std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());

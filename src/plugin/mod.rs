@@ -692,7 +692,7 @@ impl Process {
 
 fn plain(cmd: &mut Command) -> std::io::Result<Process> {
     #[cfg(windows)]
-    let (child, job) = windows_job::spawn(cmd)?;
+    let (child, job) = windows_job::spawn(cmd, windows_job::Purpose::Module)?;
     #[cfg(not(windows))]
     let child = cmd.spawn()?;
     Ok(Process::Plain {
@@ -706,39 +706,32 @@ fn plain(cmd: &mut Command) -> std::io::Result<Process> {
 pub(crate) async fn preparation_output(cmd: &mut Command) -> std::io::Result<std::process::Output> {
     cmd.kill_on_drop(true).stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    #[cfg(unix)]
-    cmd.process_group(0);
     #[cfg(windows)]
-    let (child, job) = windows_job::spawn(cmd)?;
-    #[cfg(not(windows))]
-    let child = cmd.spawn()?;
-    struct Cleanup {
-        pid: Option<u32>,
-        #[cfg(windows)]
-        job: Option<std::os::windows::io::OwnedHandle>,
+    {
+        let (child, _job) = windows_job::spawn(cmd, windows_job::Purpose::Preparation)?;
+        child.wait_with_output().await
     }
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            if let Some(pid) = self.pid {
-                #[cfg(windows)]
-                if let Some(job) = &self.job { windows_job::terminate(job); }
-                let _ = crate::supervisor::process::force_kill_tree(pid);
+    #[cfg(not(windows))]
+    {
+        #[cfg(unix)]
+        cmd.process_group(0);
+        struct Cleanup(Option<u32>);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Some(pid) = self.0 {
+                    let _ = crate::supervisor::process::force_kill_tree(pid);
+                }
             }
         }
+        let child = cmd.spawn()?;
+        let mut cleanup = Cleanup(child.id());
+        let output = child.wait_with_output().await;
+        if output.is_ok() { cleanup.0 = None; }
+        output
     }
-    let mut cleanup = Cleanup {
-        pid: child.id(),
-        #[cfg(windows)]
-        job: Some(job),
-    };
-    let output = child.wait_with_output().await;
-    if output.is_ok() { cleanup.pid = None; }
-    output
 }
 
-/// 평소대로 띄운 Python을 넣는 Job Object (Windows).
-/// 끝낼 때만 쓴다: 닫아도 안의 프로세스는 남는다(모듈 `start`가 띄우고 PID만 돌려주는 서버가 있다).
-/// Job 탈출을 요청하는 프로세스는 막지 않는다 (예전처럼 띄울 수 있게)
+/// 모듈이 시작한 게임 서버는 남기고 환경 준비 명령은 데몬과 함께 끝낸다.
 #[cfg(windows)]
 mod windows_job {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
@@ -746,30 +739,36 @@ mod windows_job {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Thread32First, Thread32Next, THREADENTRY32, TH32CS_SNAPTHREAD};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
     use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, CREATE_NO_WINDOW, CREATE_SUSPENDED, THREAD_SUSPEND_RESUME};
 
-    // 실행기가 자식을 먼저 띄우면 Job 등록만으로는 이미 나온 자식을 포함하지 못한다.
-    pub(super) fn spawn(cmd: &mut tokio::process::Command) -> std::io::Result<(tokio::process::Child, OwnedHandle)> {
-        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
-        let mut child = cmd.spawn()?;
-        let ready = contain(&child).and_then(|job| {
-            let pid = child.id().ok_or_else(|| std::io::Error::other("Plugin process has no PID"))?;
-            resume(pid)?;
-            Ok(job)
-        });
-        match ready {
-            Ok(job) => Ok((child, job)),
-            Err(error) => {
-                let _ = child.start_kill();
-                Err(error)
-            }
-        }
+    pub(super) enum Purpose {
+        Module,
+        Preparation,
     }
 
-    fn contain(child: &tokio::process::Child) -> std::io::Result<OwnedHandle> {
+    // 자식을 먼저 띄울 수 없게 일시 정지한 채 준비해 둔 Job에 넣는다.
+    pub(super) fn spawn(cmd: &mut tokio::process::Command, purpose: Purpose) -> std::io::Result<(tokio::process::Child, OwnedHandle)> {
+        let job = create_job(purpose)?;
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+        let mut child = cmd.spawn()?;
+        if let Err(error) = assign_and_resume(&child, &job) {
+            let _ = child.start_kill();
+            return Err(error);
+        }
+        Ok((child, job))
+    }
+
+    fn assign_and_resume(child: &tokio::process::Child, job: &OwnedHandle) -> std::io::Result<()> {
         let process = child.raw_handle().ok_or_else(|| std::io::Error::other("Plugin process has no handle"))? as HANDLE;
+        if unsafe { AssignProcessToJobObject(job.as_raw_handle() as HANDLE, process) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        resume(child.id().ok_or_else(|| std::io::Error::other("Plugin process has no PID"))?)
+    }
+
+    fn create_job(purpose: Purpose) -> std::io::Result<OwnedHandle> {
         unsafe {
             let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
             if job.is_null() {
@@ -777,14 +776,16 @@ mod windows_job {
             }
             let job = OwnedHandle::from_raw_handle(job as RawHandle);
             let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            limits.BasicLimitInformation.LimitFlags = match purpose {
+                Purpose::Module => JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+                Purpose::Preparation => JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            };
             let ok = SetInformationJobObject(
                 job.as_raw_handle() as HANDLE,
                 JobObjectExtendedLimitInformation,
                 &mut limits as *mut _ as *mut _,
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            ) != 0
-                && AssignProcessToJobObject(job.as_raw_handle() as HANDLE, process) != 0;
+            ) != 0;
             if !ok {
                 return Err(std::io::Error::last_os_error());
             }
@@ -1999,6 +2000,21 @@ print(json.dumps(codes))
         std::fs::write(dir.path().join("manifest.json"), r#"{"id":"extension-id"}"#).unwrap();
         let entry = dir.path().join("python_modules/nested/hook.py");
         assert_eq!(module_name(entry.to_str().unwrap()), "extension-id");
+    }
+
+    // 데몬을 강제로 닫으면 준비 명령의 취소 처리도 실행되지 않는다. 마지막 Job 핸들이 닫힐 때 끝나야 한다.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn environment_command_ends_when_its_job_is_closed() {
+        let python = crate::python_env::detect_system_python().await.expect("test Python");
+        let mut cmd = Command::new(python);
+        cmd.args(["-c", "import time; time.sleep(30)"]).kill_on_drop(true);
+        let (mut child, job) = windows_job::spawn(&mut cmd, windows_job::Purpose::Preparation).unwrap();
+        drop(job);
+        tokio::time::timeout(std::time::Duration::from_secs(3), child.wait())
+            .await
+            .expect("preparation survived the daemon")
+            .unwrap();
     }
 
     #[tokio::test]

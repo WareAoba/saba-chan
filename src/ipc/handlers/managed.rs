@@ -18,34 +18,30 @@ pub async fn get_console_handler(
     State(state): State<IPCServer>,
     axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    let since_id = params.get("since").and_then(|s| s.parse::<u64>().ok());
+    let cursor = super::long_poll::Cursor::from_query(&params);
     let count = params.get("count").and_then(|c| c.parse::<usize>().ok());
     let spans = params.get("spans").is_some_and(|v| v == "1" || v == "true");
     // `?wait=<초>&epoch=<세대>`: 새 줄이 없으면 생길 때까지 기다린다. 기다리는 동안 supervisor 잠금은 쥐지 않는다
-    let known_epoch = params.get("epoch").and_then(|e| e.parse::<u64>().ok());
-    let wait = if since_id.is_some() { super::long_poll::wait_of(&params) } else { std::time::Duration::ZERO };
-    // `disk=seen`: 꺼진 서버의 디스크 기록을 이미 받았다. 디스크 기록은 since를 몰라 매번 같은 줄을 주므로, 기다릴 때는 빼고 준다
-    let disk_seen = !wait.is_zero() && params.get("disk").is_some_and(|v| v == "seen");
+    let wait = if cursor.since.is_some() {
+        super::long_poll::wait_of(&params)
+    } else {
+        std::time::Duration::ZERO
+    };
     let changed = &crate::supervisor::managed_process::CONSOLE_CHANGED;
-    let result = super::long_poll::read_waiting(changed, wait, known_epoch, || read_console(&state, &id, since_id, count, spans, disk_seen)).await;
+    let result = super::long_poll::read_waiting(changed, wait, cursor.epoch, || {
+        read_console(&state, &id, cursor.since, count, spans, cursor.disk_seen)
+    })
+    .await;
     match result {
         Ok(result) => (StatusCode::OK, Json(result)).into_response(),
         Err(e) => super::error(StatusCode::NOT_FOUND, "not_found", e.to_string()),
     }
 }
 
-/// 콘솔 한 번 읽기. `disk_seen`이면 꺼진 서버의 디스크 기록(since를 모른다)은 줄을 빼고 준다. supervisor 잠금은 읽는 동안만 쥔다
+/// 파일을 읽거나 구문 강조를 계산하는 동안에는 supervisor 잠금을 쥐지 않는다.
 async fn read_console(state: &IPCServer, id: &str, since: Option<u64>, count: Option<usize>, spans: bool, disk_seen: bool) -> anyhow::Result<Value> {
-    let supervisor = state.supervisor.read().await;
-    let mut result = if spans {
-        supervisor.get_console_output_with_spans(id, since, count).await?
-    } else {
-        supervisor.get_console_output(id, since, count).await?
-    };
-    if disk_seen && result.get("source").and_then(Value::as_str) == Some("disk") {
-        result["lines"] = json!([]);
-    }
-    Ok(result)
+    let source = state.supervisor.read().await.console_source(id, spans).await;
+    source.read(since, count, disk_seen).await
 }
 
 /// GET /api/instance/:id/console/stream?since=&epoch=&disk=seen&count=200&spans=1 — 콘솔 스트림 (SSE, `long_poll::stream`).
@@ -497,6 +493,7 @@ pub async fn reset_server_handler(
         let (state, id) = (state.clone(), id.clone());
         crate::audit::spawn(async move {
             let guard = guard;
+            let _others = crate::service::shared_folder::hold_reset_users(&state, &id, scope.as_ref()).await?;
             // 백업을 남기지 못했으면 지우지 않는다
             if backup_first {
                 crate::service::backup::take_backup_held(&state, &id, crate::backup::BackupKind::Manual, &guard).await?;
@@ -689,6 +686,40 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use tokio::sync::RwLock;
+
+    #[tokio::test]
+    async fn console_skips_seen_disk_history_even_without_a_wait() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut sup = Supervisor::new_with_instances_dir(
+            tmp.path().join("modules").to_str().unwrap(),
+            tmp.path().join("instances").to_str().unwrap(),
+        );
+        let mut server = crate::instance::ServerInstance::new("test", "game");
+        server.id = "srv".into();
+        sup.instance_store.add(server).unwrap();
+        let log = crate::supervisor::managed_process::console_log_path(&sup.instance_store.instance_dir("srv"));
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, "yesterday\n").unwrap();
+        let state = IPCServer::new(
+            Arc::new(RwLock::new(sup)),
+            "127.0.0.1:0",
+            crate::daemon_log::DaemonLogBuffer::new(),
+        );
+        let read = |params| async {
+            let res = get_console_handler(Path("srv".into()), State(state.clone()), axum::extract::Query(params)).await;
+            crate::ipc::internal::into_internal(res.into_response()).await.body
+        };
+        let initial = read(HashMap::new()).await;
+        assert_eq!(initial["lines"][0]["content"], "yesterday");
+        let seen = read(HashMap::from([
+            ("disk".into(), "seen".into()),
+            ("spans".into(), "1".into()),
+        ]))
+        .await;
+        assert_eq!(seen["source"], "disk");
+        assert_eq!(seen["lines"], json!([]));
+        assert_eq!(read(HashMap::new()).await, initial);
+    }
 
     /// 게임 설정 파일 쓰기·초기화 (출시 전 감사): PATCH와 같은 검증을 지나야 쓰고, 쓴 뒤에는 인스턴스 포트·설정 캐시를 파일 값에 맞춘다.
     /// 초기화는 켜진 서버에 하지 않는다

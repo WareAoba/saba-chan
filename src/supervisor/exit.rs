@@ -16,7 +16,7 @@ impl Supervisor {
         }
         let stop_origin = self.runtime.existing(instance_id, |r| r.stop_requested.take()).flatten();
         let stop_requested = stop_origin.is_some();
-        let Some(instance) = self.instance_store.get(instance_id).cloned() else { return };
+        let Some(instance) = self.instance_store.get(instance_id) else { return };
         // 준비되기 전에 끝났으면 그 시작의 준비 알림을 닫는다
         ready::exited(&self.runtime, instance_id, &instance.name, stop_requested);
         let became_ready = ready::take_ready(&self.runtime, instance_id);
@@ -48,7 +48,7 @@ impl Supervisor {
             ready: (!ready_patterns.is_empty()).then(|| became_ready || ready::any_match(&ready_patterns, &tail)),
         });
 
-        let Effective { auto_restart, restart_on_unknown_exit: on_unknown, .. } = Effective::of(&instance);
+        let Effective { auto_restart, restart_on_unknown_exit: on_unknown, .. } = Effective::of(instance);
         let mut attempt = None;
         let (restart_in, note, note_code) = if may_restart && crash::wants_restart(verdict.kind, auto_restart, on_unknown) {
             let planned = self.runtime.with(instance_id, |r| crash::next_restart_delay(&mut r.restart_history, Instant::now()).map(|delay| (delay, r.run_generation)));
@@ -98,7 +98,7 @@ impl Supervisor {
     /// 정지 요청 없이 사라진 non-managed 서버를 판정한다. 데몬이 띄운 프로세스라 종료 상태(`exit`)를 알면 managed와 같은
     /// `crash::classify_unmanaged`로 가른다(코드 0이나 창 닫기·Ctrl+C면 서버 창·게임 안에서 끈 정상 정지). 콘솔이 없어 콘솔 문구는 보지 않는다.
     /// 모르면(데몬을 다시 켠 뒤 붙었거나 자동 감지한 프로세스, 런처가 넘겨 준 PID) 원인 모를 종료다. 다시 띄우지 않는다
-    pub(super) fn judge_unrequested_exit(&mut self, instance: &crate::instance::ServerInstance, exit: Option<managed_process::ProcessExit>, ran_secs: u64) {
+    pub(super) fn judge_unrequested_exit(&self, instance: &crate::instance::ServerInstance, exit: Option<managed_process::ProcessExit>, ran_secs: u64) {
         let verdict = match exit {
             Some(exit) => {
                 let artifacts = self.module_loader.get_module(&instance.module_name).map(|m| m.metadata.crash_artifacts.clone()).unwrap_or_default();
@@ -131,7 +131,7 @@ impl Supervisor {
     /// `attempt`는 다시 띄우기로 했을 때 그 복구 시도의 번호 (끝을 알리는 이벤트와 같은 `restartAttempt`)
     /// 시작 실패는 시킨 쪽(`source`·`userName?`·`remoteHost?`, `instance.started`와 같다)을 함께 싣는다: 켜는 중에 실패했으면 `started_by`,
     /// 켜진 뒤 곧 끝났으면 그 시작을 알린 쪽. 앱 버튼으로 켠 실패에 앱이 효과음을 내지 않게 한다
-    pub(super) fn record_exit(&mut self, instance_id: &str, instance_name: &str, event: crash::ExitEvent, attempt: Option<u64>, started_by: Option<crate::audit::Origin>) {
+    pub(super) fn record_exit(&self, instance_id: &str, instance_name: &str, event: crash::ExitEvent, attempt: Option<u64>, started_by: Option<crate::audit::Origin>) {
         let (evidence_code, evidence_args) = crash::evidence_code(&event.verdict.evidence);
         let mut data = serde_json::json!({
             "instanceId": instance_id,

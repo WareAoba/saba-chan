@@ -124,7 +124,9 @@ async fn stop(ctx: &Ctx, force: bool) -> Result<()> {
     };
     let pid = h.get("pid").and_then(Value::as_u64);
     // 끊김은 데몬이 이미 내려가는 중일 수 있어 아래에서 확인한다. 다른 거절은 이유를 남긴다
-    let refused = match ctx.api.shutdown().await {
+    let shutdown = ctx.api.shutdown().await;
+    let timeout = saba_chan_updater_lib::constants::daemon_stop_timeout(shutdown.as_ref().ok());
+    let refused = match shutdown {
         Ok(_) => None,
         Err(e) if is_down(&e) => None,
         Err(e) => Some(t!("daemon.shutdown_refused", error = e)),
@@ -134,7 +136,7 @@ async fn stop(ctx: &Ctx, force: bool) -> Result<()> {
         ctx.out.warn(why);
     }
     let spin = crate::progress::spinner(&t!("daemon.stopping"));
-    let deadline = Instant::now() + bootstrap::STOP_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     while asked && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(400)).await;
         if ctx.api.health().await.is_err() {
@@ -255,10 +257,15 @@ mod tests {
         assert_eq!(launcher_warning(&json!({ "stops_with_launcher": false })), None);
     }
 
-    /// 데몬의 종료 hook 한도(30초)가 지나기 전에 강제 종료를 묻지 않는다
+    /// 종료 훅(30초)이 끝나기 전에 강제 종료를 묻지 않는다. 백업 중이면 저장 완료(120초)도 기다린다.
     #[test]
-    fn stop_waits_longer_than_the_daemon_shutdown_hooks() {
-        assert!(bootstrap::STOP_TIMEOUT > Duration::from_secs(30));
+    fn stop_waits_for_autosave_only_during_a_backup() {
+        use saba_chan_updater_lib::constants::daemon_stop_timeout;
+        let normal = daemon_stop_timeout(None);
+        assert!(normal > Duration::from_secs(30));
+        assert_eq!(daemon_stop_timeout(Some(&json!({ "success": true }))), normal);
+        assert_eq!(daemon_stop_timeout(Some(&json!({ "backup_in_progress": false }))), normal);
+        assert!(daemon_stop_timeout(Some(&json!({ "backup_in_progress": true }))) > normal + Duration::from_secs(120));
     }
 
     /// GUI 진단과 같은 값을 빠짐없이 보인다: 없는 토큰 파일과 설치되지 않은 익스텐션이 눈에 띄어야 한다

@@ -151,7 +151,7 @@ impl Boundary {
             let Some((key, suffix)) = data_root_parts(pattern) else {
                 continue;
             };
-            let verified = metadata.is_some_and(|m| {
+            let verified = key == "home" && metadata.is_some_and(|m| {
                 let entry = crate::plugin::resolve_modules_dir().join(&instance.module_name).join(&m.entry);
                 crate::sandbox::trust_of_entry(&entry) == saba_chan_updater_lib::integrity::Trust::Verified
             });
@@ -218,6 +218,17 @@ impl Boundary {
             .filter_map(|root| checked_path(root))
             .any(|root| relative_to(&real, &root).is_some())
             .then_some(path)
+    }
+
+    /// 파일을 공유할 수 있는 서버만 골라 모듈에 실제 월드 경로를 묻는다.
+    pub(crate) fn overlaps(&self, targets: &[PathBuf]) -> bool {
+        self.roots
+            .iter()
+            .any(|root| targets.iter().any(|p| saba_chan_updater_lib::paths_overlap(root, p)))
+    }
+
+    pub(crate) fn may_share_files(&self, other: &Self) -> bool {
+        self.overlaps(&other.roots)
     }
 
     /// 경계의 뿌리 자체인가 (그 안의 한 자리가 아니라)

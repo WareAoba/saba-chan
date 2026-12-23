@@ -130,9 +130,63 @@ type = "password"
     .expect("write needs-ext module.toml");
     fs::write(needs_ext.join("lifecycle.py"), "# minimal\n").expect("write needs-ext lifecycle.py");
 
+    // 각 서버가 같은 외부 폴더에서 고른 월드만 백업한다.
+    let worlds = tmp.join("external-world");
+    fs::create_dir_all(&worlds).unwrap();
+    fs::write(
+        worlds.join("module.toml"),
+        r#"[module]
+schema_version = 1
+name = "external-world"
+version = "1.0.0"
+entry = "lifecycle.py"
+[backup]
+hook = true
+[[settings.fields]]
+name = "storage"
+type = "file"
+[[settings.fields]]
+name = "slot"
+type = "text"
+[extensions.saba-core]
+data_roots = ["{storage}"]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        worlds.join("lifecycle.py"),
+        r#"import json, os, sys
+action = sys.argv[1]
+if action == "functions":
+    print(json.dumps({"success": True, "functions":["backup_paths", "reset_preview", "reset_server"]}))
+    sys.exit()
+cfg = json.load(sys.stdin)
+world = os.path.join(cfg["storage"], cfg["slot"] + ".dat")
+result = {"success": True}
+if action == "backup_paths":
+    result["success"] = cfg["slot"] != "unavailable"
+    result["paths"] = [world]
+elif action == "reset_preview":
+    result["scopes"] = [
+        {"id":"world", "items":[{"paths":[world]}]},
+        {"id":"settings", "items":[{"paths":["settings.ini"]}]},
+    ]
+elif action == "reset_server":
+    result["selected"] = cfg.get("scope", "default")
+print(json.dumps(result))
+"#,
+    )
+    .unwrap();
+
     // edition 2024: 환경 변수 쓰기는 unsafe다. 테스트 준비에서만 쓴다
     unsafe { std::env::set_var("SABA_MODULES_PATH", tmp.to_str().unwrap()) };
-    for name in ["e2e-mock", "test-module", "rest-module", "needs-ext-module"] {
+    for name in [
+        "e2e-mock",
+        "test-module",
+        "rest-module",
+        "needs-ext-module",
+        "external-world",
+    ] {
         saba_core::sandbox::set_consent(saba_core::sandbox::Consent::Unisolated, &format!("module-{name}"), true)
             .expect("consent to the copied test module");
     }
@@ -1124,6 +1178,72 @@ async fn e2e_version_auto_detect_and_persist() {
     let _ = fs::remove_dir_all(&work_dir);
     task.abort();
     cleanup_dirs(&m_dir, &i_dir, &d_dir);
+}
+
+#[tokio::test]
+async fn e2e_shared_external_world_reset_respects_the_chosen_scope() {
+    if find_python().is_none() {
+        eprintln!("SKIP: Python not found");
+        return;
+    }
+    let (base, sup, task, modules, instances, data) = boot_e2e_ipc().await;
+    let client = saba_chan_updater_lib::tls::http_client_builder().build().unwrap();
+    let storage = instances.join("shared");
+    fs::create_dir_all(&storage).unwrap();
+    fs::write(storage.join("one.dat"), "live").unwrap();
+    let make = |name: &str| {
+        let mut inst = saba_core::instance::ServerInstance::new(name, "external-world");
+        inst.module_settings.insert("storage".into(), json!(storage));
+        inst.module_settings.insert("slot".into(), json!("one"));
+        inst.user_settings.insert("storage".into());
+        inst
+    };
+    let mut own = make("a");
+    let mut other = make("b");
+    let endpoint = format!("{base}/api/instance/{}/server/reset", own.id);
+    let reset = |scope: &str| client.post(&endpoint).json(&json!({ "scope": scope }));
+    {
+        let mut s = sup.write().await;
+        s.instance_store.add(own.clone()).unwrap();
+        s.instance_store.add(other.clone()).unwrap();
+        s.tracker.track(&other.id, std::process::id());
+    }
+    let rejected = reset("world").send().await.unwrap();
+    assert_eq!(rejected.status(), 409);
+    assert_eq!(rejected.json::<Value>().await.unwrap()["error_code"], "server_running");
+    let local = reset("settings").send().await.unwrap().json::<Value>().await.unwrap();
+    assert_eq!(local["selected"], "settings", "{local}");
+    other.module_settings.insert("slot".into(), json!("two"));
+    sup.write()
+        .await
+        .instance_store
+        .update(&other.id, other.clone())
+        .unwrap();
+    let separate = reset("world").send().await.unwrap().json::<Value>().await.unwrap();
+    assert_eq!(separate["selected"], "world", "{separate}");
+
+    // 다른 폴더만 쓰는 서버가 있으면 기본 초기화에 백업 함수가 필요하지 않다.
+    own.module_settings.insert("slot".into(), json!("unavailable"));
+    other
+        .module_settings
+        .insert("storage".into(), json!(instances.join("separate")));
+    {
+        let mut s = sup.write().await;
+        s.instance_store.update(&own.id, own.clone()).unwrap();
+        s.instance_store.update(&other.id, other.clone()).unwrap();
+    }
+    let separate = client
+        .post(&endpoint)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(separate["selected"], "default", "{separate}");
+    task.abort();
+    cleanup_dirs(&modules, &instances, &data);
 }
 
 #[tokio::test]

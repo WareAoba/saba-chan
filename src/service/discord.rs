@@ -500,20 +500,27 @@ fn invalid(field: &str, reason: &str) -> Failure {
     )
 }
 
+pub(super) fn settings_unavailable() -> Failure {
+    Failure::coded(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "relay_unavailable",
+        "Could not read this server's settings from the relay",
+    )
+}
+
 /// 읽고-바꾸고-저장하기를 한 번에 하나씩 (동시에 온 두 PATCH가 서로의 키를 지우지 않게)
 static SETTINGS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// 릴레이에 닿지 않아 보내지 못한 설정이 있다. 하트비트가 다시 성공하면 `sync_on_connect`로 다시 보낸다
-static PENDING_SYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub fn take_pending_sync() -> bool {
-    PENDING_SYNC.swap(false, std::sync::atomic::Ordering::SeqCst)
+/// 첫 하트비트 전에 저장했거나 릴레이가 읽고 쓰는 사이 대표 PC 연결이 달라졌다.
+pub(super) fn link_pending(outcome: &Result<(StatusCode, Value), String>) -> bool {
+    matches!(outcome, Ok((StatusCode::CONFLICT, body))
+        if matches!(body.get("error").and_then(Value::as_str), Some("LINK_PENDING" | "NODE_MOVED")))
 }
 
-/// 연결 실패나 릴레이 쪽 오류(5xx)면 다시 보낼 만하다. 거절(4xx)은 다시 보내도 같다
+/// 연결 실패·릴레이 오류·시간 초과·호출 제한은 다음 하트비트에 다시 시도한다
 pub(super) fn retry_later(outcome: &Result<(StatusCode, Value), String>) -> bool {
     match outcome {
-        Ok((c, _)) => c.is_server_error(),
+        Ok((c, _)) => c.is_server_error() || matches!(c.as_u16(), 408 | 429) || link_pending(outcome),
         Err(_) => true,
     }
 }
@@ -522,6 +529,9 @@ pub(super) fn retry_later(outcome: &Result<(StatusCode, Value), String>) -> bool
 /// 페어링했는데 릴레이를 읽지 못하면 `None`: 기본값으로 착각해 저장하면 다음 동기화가 릴레이 값을 덮어쓴다.
 /// 부른 쪽이 릴레이 값을 이미 읽었으면 `read`로 넘긴다 (같은 GET을 두 번 보내지 않는다)
 async fn current(state: &IPCServer, guild: &str, read: Option<&RelaySettings>) -> Option<GuildSettings> {
+    if state.relay_agent.guild_settings_pending(guild) {
+        return None;
+    }
     let bot = state.config_store.get_bot_config().await;
     if let Some(s) = GuildSettings::of_guild(&bot.node_settings, guild, &bot) {
         return Some(s);
@@ -565,7 +575,7 @@ async fn relay_settings(base: &str, guild: &str) -> RelaySettings {
     }
     let path = format!("/api/nodes/{}/settings", encode_path_segment(guild));
     match call(base, reqwest::Method::GET, &path, None).await {
-        Ok((c, body)) if c.is_success() => RelaySettings::Found(body),
+        Ok((c, body)) if c.is_success() && body.is_object() => RelaySettings::Found(body),
         Ok((StatusCode::NOT_FOUND, _)) => RelaySettings::Absent,
         _ => RelaySettings::Unreachable,
     }
@@ -660,7 +670,7 @@ pub(crate) async fn patch(state: &IPCServer, guild: &str, body: &Value) -> Outco
     }
     let _turn = SETTINGS_LOCK.lock().await;
     let Some(before) = current(state, guild, None).await else {
-        return Err(Failure::coded(StatusCode::SERVICE_UNAVAILABLE, "relay_unavailable", "Could not read this server's settings from the relay"));
+        return Err(settings_unavailable());
     };
     let mut next = before.clone();
     if let Err((field, reason)) = next.apply(patch) {
@@ -681,6 +691,9 @@ pub(crate) async fn patch(state: &IPCServer, guild: &str, body: &Value) -> Outco
         }
     }
     let outcome = push(state, &base, guild, &before.relay_body(), &next).await;
+    if link_pending(&outcome) {
+        return Err(settings_unavailable());
+    }
     // 릴레이가 값을 거절했으면 저장하지 않는다 (연결 실패는 저장하고 다음 연결 때 맞춘다)
     if matches!(&outcome, Ok((c, _)) if *c == StatusCode::BAD_REQUEST) {
         return Err(Failure::new(StatusCode::BAD_REQUEST, crate::relay_client::refused_row(guild, &outcome, "invalid_input")));
@@ -689,14 +702,9 @@ pub(crate) async fn patch(state: &IPCServer, guild: &str, body: &Value) -> Outco
         return Err(Failure::coded(StatusCode::INTERNAL_SERVER_ERROR, "save_failed", e.to_string()));
     }
     if retry_later(&outcome) {
-        PENDING_SYNC.store(true, std::sync::atomic::Ordering::SeqCst);
+        state.relay_agent.retry_discord_sync();
     }
     Ok(json!({ "success": true, "settings": with_relay_owned(view(guild, &next), &Value::Object(owned)), "sync": result_row(guild, &outcome) }))
-}
-
-/// 다음 하트비트가 성공하면 `sync_on_connect`를 돌린다
-pub fn request_sync() {
-    PENDING_SYNC.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// 하트비트가 이 PC에 새로 묶였다고 알린 길드(`linkedGuilds`). 데몬에 사본이 남아 있으면(풀었다가 다시 묶은 길드)
@@ -718,12 +726,14 @@ async fn adopt_from(state: &IPCServer, base: &str, guild: &str) -> bool {
     let outcome = call(base, reqwest::Method::GET, &path, None).await;
     match &outcome {
         Ok((c, body)) if c.is_success() => {
+            if !body.is_object() {
+                return false;
+            }
             s.adopt_relay_kept(body);
             if let Err(e) = save(state, guild, &s).await {
                 tracing::warn!("[Discord] could not keep the relay settings of relinked guild {}: {}", guild, e);
                 return false;
             }
-            request_sync();
             true
         }
         // 거절(이 PC의 길드가 아니다 등)은 다시 물어도 같다
@@ -781,9 +791,12 @@ async fn relay_rows(state: &IPCServer, base: &str, bot: &BotConfig) -> Vec<Relay
     }
     let mut rows = Vec::new();
     for guild in guilds {
+        if state.relay_agent.guild_settings_pending(&guild) {
+            continue;
+        }
         let path = format!("/api/nodes/{}/settings", encode_path_segment(&guild));
         let relay = match call(base, reqwest::Method::GET, &path, None).await {
-            Ok((c, body)) if c.is_success() => Some(body),
+            Ok((c, body)) if c.is_success() && body.is_object() => Some(body),
             _ => None,
         };
         rows.push(RelayRow { guild, relay, primary: true });
@@ -794,6 +807,9 @@ async fn relay_rows(state: &IPCServer, base: &str, bot: &BotConfig) -> Vec<Relay
 async fn sync_with(state: &IPCServer, base: &str) {
     let bot = state.config_store.get_bot_config().await;
     for RelayRow { guild, relay, primary } in relay_rows(state, base, &bot).await {
+        if state.relay_agent.guild_settings_pending(&guild) {
+            continue;
+        }
         let (s, have) = match (GuildSettings::of_guild(&bot.node_settings, &guild, &bot), relay) {
             (Some(s), relay) => (s, relay.unwrap_or(Value::Null)),
             (None, Some(body)) => {
@@ -820,7 +836,7 @@ async fn sync_with(state: &IPCServer, base: &str) {
             tracing::warn!("[Discord] settings sync to guild {} failed: {}", guild, result_row(&guild, &outcome));
         }
         if retry_later(&outcome) {
-            PENDING_SYNC.store(true, std::sync::atomic::Ordering::SeqCst);
+            state.relay_agent.retry_discord_sync();
         }
     }
 }

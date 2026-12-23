@@ -39,7 +39,7 @@ const DISK_LIST_TTL: Duration = Duration::from_secs(60);
 const IDLE_DROP_AFTER: Duration = Duration::from_secs(180);
 
 /// 핸들러가 supervisor에서 복사해 넘기는 인스턴스 정보
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstanceRoot {
     pub id: String,
     pub name: String,
@@ -68,6 +68,30 @@ pub struct MetricsSnapshot {
     pub adapters: Vec<AdapterMetrics>,
     /// 잴 수 있는 GPU (없으면 빈 목록). GPU를 묻지 않은 요청(`?gpu=true` 없음)은 null
     pub gpus: Option<Vec<GpuMetrics>>,
+}
+
+impl MetricsSnapshot {
+    /// 요약에서도 전체 디스크 전송률은 유지한다. 다음 상세 요청을 위해 캐시 원본은 그대로 둔다.
+    fn for_request(mut self, measure_dirs: bool, gpu: bool, net_enabled: bool) -> Self {
+        if !gpu {
+            self.gpus = None;
+        }
+        if !measure_dirs {
+            if net_enabled {
+                self.net_trace = NetTraceMetrics::status("idle");
+            }
+            let physical = self.disk_io.source == "physical";
+            for instance in &mut self.instances {
+                if physical {
+                    instance.disk_read_bps = 0;
+                    instance.disk_write_bps = 0;
+                }
+                instance.net_rx_bps = None;
+                instance.net_tx_bps = None;
+            }
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -202,46 +226,54 @@ impl Usage {
     }
 }
 
-/// 각 프로세스를 조상 중 가장 가까운 인스턴스 PID에 붙인다. 어느 인스턴스에도 안 붙으면 `others`.
-/// 반환: (인스턴스 id → 합계, 나머지 합계, 인스턴스에 붙은 PID → 인스턴스 id)
-fn attribute(
+/// 각 프로세스를 조상 중 가장 가까운 인스턴스 PID에 붙인다. None은 어느 인스턴스에도 속하지 않는다.
+fn attribute<'a>(
     procs: &HashMap<u32, ProcSample>,
-    roots: &[(String, u32)],
-) -> (HashMap<String, Usage>, Usage, HashMap<u32, String>) {
-    let root_of: HashMap<u32, &str> = roots.iter().map(|(id, pid)| (*pid, id.as_str())).collect();
-    let mut owner: HashMap<u32, Option<&str>> = HashMap::new();
-    let mut by_instance: HashMap<String, Usage> = roots.iter().map(|(id, _)| (id.clone(), Usage::default())).collect();
-    let mut others = Usage::default();
+    roots: &[(&'a str, u32)],
+) -> (HashMap<&'a str, Usage>, Usage, HashMap<u32, Option<&'a str>>) {
+    use std::collections::hash_map::Entry;
 
+    let mut others = Usage::default();
+    if roots.is_empty() {
+        for sample in procs.values() {
+            others.add(sample);
+        }
+        return (HashMap::new(), others, HashMap::new());
+    }
+
+    let mut owner = HashMap::with_capacity(procs.len());
+    let mut by_instance = HashMap::with_capacity(roots.len());
+    for &(id, pid) in roots {
+        if procs.contains_key(&pid) {
+            owner.insert(pid, Some(id));
+        }
+        by_instance.insert(id, Usage::default());
+    }
+
+    let mut chain = Vec::new();
     for (&pid, sample) in procs {
-        // 조상을 따라 올라가며 처음 만나는 인스턴스 PID가 주인. 고리(잘못된 parent)는 길이로 끊는다
-        let mut chain = Vec::new();
+        chain.clear();
         let mut cur = Some(pid);
         let found = loop {
             let Some(p) = cur else { break None };
-            if let Some(known) = owner.get(&p) {
-                break *known;
-            }
-            if let Some(id) = root_of.get(&p) {
-                break Some(*id);
-            }
-            if chain.len() > 64 {
-                break None;
-            }
+            // 올라갈 때 임시로 None을 남기면 부모가 고리를 이뤄도 같은 PID에서 멈춘다.
+            match owner.entry(p) {
+                Entry::Occupied(entry) => break *entry.get(),
+                Entry::Vacant(entry) => entry.insert(None),
+            };
             chain.push(p);
             cur = procs.get(&p).and_then(|s| s.parent);
         };
-        for p in chain {
-            owner.insert(p, found);
-        }
-        owner.insert(pid, found);
-        match found {
-            Some(id) => by_instance.entry(id.to_string()).or_default().add(sample),
-            None => others.add(sample),
+        if let Some(id) = found {
+            for &p in &chain {
+                owner.insert(p, Some(id));
+            }
+            by_instance.entry(id).or_default().add(sample);
+        } else {
+            others.add(sample);
         }
     }
-    let owners = owner.into_iter().filter_map(|(pid, id)| id.map(|id| (pid, id.to_string()))).collect();
-    (by_instance, others, owners)
+    (by_instance, others, owner)
 }
 
 /// `path`가 들어 있는 마운트 지점 (가장 긴 접두어)
@@ -307,13 +339,20 @@ fn per_sec(bytes: u64, window: Duration) -> u64 {
     }
 }
 
+struct CachedSample {
+    at: Instant,
+    roots: Vec<InstanceRoot>,
+    extra_dirs: Vec<PathBuf>,
+    snapshot: MetricsSnapshot,
+}
+
 struct Sampler {
     system: System,
     networks: Networks,
     disks: Disks,
     disks_listed_at: Option<Instant>,
     last_refresh: Option<Instant>,
-    last: Option<(Instant, MetricsSnapshot)>,
+    last: Option<CachedSample>,
     physical_io: PhysicalIo,
     /// 마지막으로 잰 실제 디스크 (잰 시각, (읽기, 쓰기) 초당 바이트)
     physical_rates: Option<(Instant, (u64, u64))>,
@@ -435,10 +474,24 @@ impl SystemMonitor {
         sampler.last_request = Instant::now();
         // 인스턴스 IO 몫은 펼친 화면에서만, 전체 디스크 IO를 프로세스 합으로 낼 때는 늘 필요하다
         let want_io = measure_dirs || sampler.physical_rates.is_none();
-        if let Some((at, snap)) = &sampler.last {
-            if at.elapsed() < MIN_SAMPLE_INTERVAL && (sampler.proc_io || !want_io) && (snap.gpus.is_some() || !gpu) {
-                return snap.clone();
+        let net_enabled = self.net_enabled.load(std::sync::atomic::Ordering::Relaxed);
+        // 서버를 켜고 끄거나 측정 대상이 바뀐 직후에는 이전 서버의 사용량을 돌려주지 않는다.
+        if let Some(last) = &mut sampler.last
+            && last.at.elapsed() < MIN_SAMPLE_INTERVAL
+            && (sampler.proc_io || !want_io)
+            && (last.snapshot.gpus.is_some() || !gpu)
+            && !(measure_dirs && net_enabled && last.snapshot.net_trace.status == "idle")
+            && last.roots == roots
+        {
+            // 폴더 측정이 끝났거나 릴레이와 앱이 다른 디스크를 요청하면 디스크 표만 다시 만든다.
+            let sizes = self.dir_sizes.lock().unwrap_or_else(|e| e.into_inner());
+            let measured_at = sizes.measured_at.map(|(_, ms)| ms);
+            if last.extra_dirs != extra_dirs || last.snapshot.disks.first().is_some_and(|d| d.sizes_at_ms != measured_at) {
+                last.snapshot.disks = build_disks(&sampler.disks, roots, extra_dirs, &sizes);
+                last.extra_dirs = extra_dirs.to_vec();
             }
+            drop(sizes);
+            return last.snapshot.clone().for_request(measure_dirs, gpu, net_enabled);
         }
         // 프로세스 IO는 직전에 읽은 때부터의 차이라, 건너뛴 뒤 처음 읽을 때도 구간을 새로 만든다
         let fresh = sampler.last_refresh.is_none_or(|t| t.elapsed() > STALE_AFTER) || (want_io && !sampler.proc_io);
@@ -459,11 +512,16 @@ impl SystemMonitor {
         }
         sampler.hw = sampler.hardware.read(&sampler.system, gpu);
         let sizes = self.dir_sizes.lock().unwrap_or_else(|e| e.into_inner());
-        let net = self.net.take(self.net_enabled.load(std::sync::atomic::Ordering::Relaxed), measure_dirs);
+        let net = self.net.take(net_enabled, measure_dirs);
         let snap = build_snapshot(sampler, roots, extra_dirs, &sizes, window, net);
         drop(sizes);
-        sampler.last = Some((Instant::now(), snap.clone()));
-        snap
+        sampler.last = Some(CachedSample {
+            at: Instant::now(),
+            roots: roots.to_vec(),
+            extra_dirs: extra_dirs.to_vec(),
+            snapshot: snap.clone(),
+        });
+        snap.for_request(measure_dirs, gpu, net_enabled)
     }
 
     fn refresh(sampler: &mut Sampler, want_io: bool) {
@@ -547,10 +605,7 @@ fn build_snapshot(
             )
         })
         .collect();
-    let pids: Vec<(String, u32)> = roots
-        .iter()
-        .filter_map(|r| r.pid.filter(|p| procs.contains_key(p)).map(|p| (r.id.clone(), p)))
-        .collect();
+    let pids: Vec<_> = roots.iter().filter_map(|r| r.pid.map(|p| (r.id.as_str(), p))).collect();
     let (by_instance, others, owners) = attribute(&procs, &pids);
     let (net_trace, net_by_instance) = match net {
         Ok((counts, net_window)) => {
@@ -589,7 +644,7 @@ fn build_snapshot(
     let instances: Vec<InstanceMetrics> = roots
         .iter()
         .map(|r| {
-            let u = by_instance.get(&r.id).cloned().unwrap_or_default();
+            let u = by_instance.get(r.id.as_str()).cloned().unwrap_or_default();
             InstanceMetrics {
                 id: r.id.clone(),
                 name: r.name.clone(),
@@ -777,6 +832,38 @@ fn build_disks(disks: &Disks, roots: &[InstanceRoot], extra_dirs: &[PathBuf], si
 mod tests {
     use super::*;
 
+    #[test]
+    fn cached_summary_omits_instance_disk_rates_with_physical_counters() {
+        let monitor = SystemMonitor::new();
+        let roots = vec![InstanceRoot {
+            id: "sample".into(), name: "sample".into(), pid: Some(123), dirs: vec![], ports: vec![],
+        }];
+        // 사용자 PC의 프로세스와 디스크를 조회하지 않고, 펼친 표본을 메모리에 넣는다.
+        let mut sampler = Sampler {
+            system: System::new().unwrap(), networks: Networks::new().unwrap(), disks: Disks::new().unwrap(),
+            disks_listed_at: None, last_refresh: None, last: None, physical_io: PhysicalIo::new(),
+            physical_rates: Some((Instant::now(), (500, 600))), proc_io: true, last_request: Instant::now(),
+            hardware: Hardware::new(), hw: hardware::Reading::default(),
+        };
+        let mut snapshot = build_snapshot(&sampler, &roots, &[], &DirSizes::default(), Duration::from_secs(1), Err("off"));
+        let row = &mut snapshot.instances[0];
+        row.running = true;
+        row.process_count = 1;
+        row.disk_read_bps = 100;
+        row.disk_write_bps = 200;
+        let sampled = snapshot.sampled_at_ms;
+        sampler.last = Some(CachedSample { at: Instant::now(), roots: roots.clone(), extra_dirs: vec![], snapshot });
+        *monitor.sampler.lock().unwrap() = Some(sampler);
+        let summary = monitor.sample(&roots, &[], false, false);
+        assert_eq!(summary.sampled_at_ms, sampled);
+        assert_eq!((summary.disk_io.source, summary.disk_io.read_bps, summary.disk_io.write_bps), ("physical", 500, 600));
+        let row = &summary.instances[0];
+        assert_eq!((row.disk_read_bps, row.disk_write_bps), (0, 0), "summary must omit per-process rates");
+        let full = monitor.sample(&roots, &[], true, false);
+        let cached = &full.instances[0];
+        assert_eq!((cached.disk_read_bps, cached.disk_write_bps), (100, 200));
+    }
+
     fn p(parent: Option<u32>, cpu: f32, memory: u64, read: u64) -> ProcSample {
         ProcSample { parent, cpu, memory, read, written: 0 }
     }
@@ -803,7 +890,7 @@ mod tests {
             (30, p(Some(1), 20.0, 1500, 7)),
         ]
         .into();
-        let roots = vec![("a".to_string(), 11), ("b".to_string(), 20), ("gone".to_string(), 99)];
+        let roots = [("a", 11), ("b", 20), ("gone", 99)];
         let (by, others, owners) = attribute(&procs, &roots);
 
         assert_eq!(by["a"], Usage { processes: 2, cpu: 160.0, memory: 2100, read: 350, written: 0 });
@@ -812,15 +899,24 @@ mod tests {
         // 러너(10)와 init은 인스턴스 몫이 아니다
         assert_eq!(others, Usage { processes: 3, cpu: 21.5, memory: 1515, read: 7, written: 0 });
         // 네트워크 몫을 나눌 PID 주인: 인스턴스 트리만
-        assert_eq!(owners.get(&12).map(String::as_str), Some("a"));
-        assert_eq!(owners.get(&20).map(String::as_str), Some("b"));
-        assert!(!owners.contains_key(&10) && !owners.contains_key(&30));
+        assert_eq!(owners[&12], Some("a"));
+        assert_eq!(owners[&20], Some("b"));
+        assert_eq!((owners[&10], owners[&30]), (None, None));
+    }
+
+    #[test]
+    fn no_active_servers_leave_all_io_to_other_processes() {
+        let procs = [(1, p(None, 1.0, 10, 7)), (2, p(Some(1), 2.0, 20, 8))].into();
+        let (by, others, owners) = attribute(&procs, &[]);
+        assert!(by.is_empty() && owners.is_empty());
+        assert_eq!(others, Usage { processes: 2, cpu: 3.0, memory: 30, read: 15, written: 0 });
     }
 
     #[test]
     fn parent_cycles_do_not_hang() {
-        let procs: HashMap<u32, ProcSample> = [(5, p(Some(6), 1.0, 1, 0)), (6, p(Some(5), 1.0, 1, 0))].into();
-        let (_, others, _) = attribute(&procs, &[]);
+        let procs: HashMap<u32, ProcSample> =
+            [(5, p(Some(6), 1.0, 1, 0)), (6, p(Some(5), 1.0, 1, 0)), (9, p(None, 1.0, 1, 0))].into();
+        let (_, others, _) = attribute(&procs, &[("running", 9)]);
         assert_eq!(others.processes, 2);
     }
 
@@ -919,12 +1015,54 @@ mod tests {
     }
 
     #[test]
+    fn a_server_stop_is_visible_within_the_sample_interval() {
+        let monitor = SystemMonitor::new();
+        let mut roots = [InstanceRoot {
+            id: "sample".into(),
+            name: "sample".into(),
+            pid: Some(std::process::id()),
+            dirs: vec![],
+            ports: vec![],
+        }];
+        let running = monitor.sample(&roots, &[], false, false);
+        assert!(running.instances[0].running);
+
+        roots[0].pid = None;
+        let stopped = monitor.sample(&roots, &[], false, false);
+        let server = &stopped.instances[0];
+        assert!(!server.running);
+        assert_eq!((server.process_count, server.memory_bytes), (0, 0));
+        assert_eq!(monitor.sample(&roots, &[], false, false).sampled_at_ms, stopped.sampled_at_ms);
+    }
+
+    #[test]
+    fn cached_summary_shows_a_finished_directory_measurement_without_another_sample() {
+        let monitor = SystemMonitor::new();
+        let relay = monitor.sample(&[], &[], false, false);
+        let dirs = [PathBuf::from(&relay.volumes[0].mount)];
+        let summary = monitor.sample(&[], &dirs, false, false);
+        assert_eq!(summary.sampled_at_ms, relay.sampled_at_ms);
+        assert!(summary.disks[0].sizes_at_ms.is_none());
+        monitor.dir_sizes.lock().unwrap().measured_at = Some((Instant::now(), 1234));
+        let full = monitor.sample(&[], &dirs, true, false);
+        assert_eq!(full.disks[0].sizes_at_ms, Some(1234));
+        assert_eq!(full.sampled_at_ms, summary.sampled_at_ms);
+        let relay = monitor.sample(&[], &[], false, false);
+        assert!(relay.disks.is_empty());
+        assert_eq!(relay.sampled_at_ms, full.sampled_at_ms);
+    }
+
+    #[test]
     fn gpu_is_read_only_when_asked() {
         let monitor = SystemMonitor::new();
         // GPU를 고르지 않은 화면은 NVIDIA 라이브러리를 올리지 않는다 (한 번 올리면 약 20MB가 데몬이 끝날 때까지 남는다)
         assert!(monitor.sample(&[], &[], false, false).gpus.is_none());
         // 직전 표본이 GPU 없이 떴으면 GPU를 원하는 요청은 그 표본을 재사용하지 않는다
-        assert!(monitor.sample(&[], &[], false, true).gpus.is_some());
+        let with_gpu = monitor.sample(&[], &[], false, true);
+        assert!(with_gpu.gpus.is_some());
+        let summary = monitor.sample(&[], &[], false, false);
+        assert!(summary.gpus.is_none());
+        assert_eq!(summary.sampled_at_ms, with_gpu.sampled_at_ms);
     }
 
     #[test]

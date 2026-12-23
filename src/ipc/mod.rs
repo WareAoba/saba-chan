@@ -820,17 +820,18 @@ impl IPCServer {
         }
     }
 
-    /// 응답을 먼저 보낼 수 있게 잠깐 뒤에 종료를 요청한다 (정리 경로는 main이 처리).
     pub(crate) fn host_context(&self, id: &str) -> crate::plugin::host::Context {
         crate::plugin::host::Runtime::new(&self.supervisor, self.credentials.clone()).for_instance(id)
     }
 
+    /// 새 백업은 요청을 받은 순간부터 막는다. 응답을 보내는 동안 main에서 잠깐 기다린다.
     pub fn request_shutdown(&self) {
-        let stop = self.stop_requested.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
-            stop.cancel();
-        });
+        self.stop_requested.cancel();
+    }
+
+    /// 요청자가 연결을 끊어도 별도 태스크에서 진행하는 저장·묶기·자동 저장 재개가 끝나야 한다.
+    pub async fn wait_for_backups(&self) {
+        drop(self.update_state.backups.write().await);
     }
 
     /// 데몬 HTTP 라우터 전체 (인증·감사 미들웨어 포함). 액션 카탈로그도 이것을 안에서 부른다
@@ -1157,6 +1158,8 @@ impl IPCServer {
                         tracing::info!("IPC bind succeeded on attempt {}", attempt);
                     }
                     tracing::info!("IPC listening on http://{}", self.listen_addr);
+
+                    crate::service::backup::resume_interrupted(&self).await;
 
                     // 릴레이 에이전트 자동 시작 (노드 토큰 + autoStart일 때)
                     let agent_server = self.clone();

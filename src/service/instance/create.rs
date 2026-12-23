@@ -795,7 +795,7 @@ fn apply_module_definition(
     }
     // REST 포트를 모듈 기본값으로 채우는가 (사용자가 정하지 않은 값만 예약 범위 밖으로 옮긴다)
     let rest_port_defaulted =
-        loaded_module.metadata.rest().is_some_and(|rest| !chosen.get(&rest.port_setting).is_some_and(|v| !v.is_null()));
+        loaded_module.metadata.rest().is_some_and(|rest| chosen.get(&rest.port_setting).is_none_or(Value::is_null));
 
     // 만들 때 동의한 약관 (`[[agreements]]` id). 이 PC에서만 받는다
     let accepted = super::requested_agreements(payload, "accept_agreements")?;

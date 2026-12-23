@@ -399,7 +399,7 @@ pub fn remove_install(id: &str) -> Option<Arc<Install>> {
 
 /// 끝난 지 오래된 설치를 표에서 뺀다: 클라이언트가 지우지 않고 떠나도 출력과 pty가 데몬 수명 내내 남지 않게
 fn clear_finished() {
-    installs().retain(|_, s| !s.lock().finished_at.is_some_and(|at| at.elapsed() > FINISHED_KEPT));
+    installs().retain(|_, s| s.lock().finished_at.is_none_or(|at| at.elapsed() <= FINISHED_KEPT));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

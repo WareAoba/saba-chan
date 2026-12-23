@@ -2,8 +2,33 @@
 
 use super::*;
 use super::start::announce_started;
+use crate::process_monitor::ProcessScan;
 
 impl Supervisor {
+    pub fn process_scan(&self) -> ProcessScan {
+        let mut tracked = false;
+        let mut names = Vec::new();
+        for instance in self.instance_store.list() {
+            if self.tracker.get_pid(&instance.id).is_some() {
+                tracked = true;
+            } else if instance.auto_detect
+                && let Some(name) = &instance.process_name
+            {
+                let name = name.to_lowercase();
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        if !names.is_empty() {
+            ProcessScan::Detect(names)
+        } else if tracked {
+            ProcessScan::Pids
+        } else {
+            ProcessScan::Skip
+        }
+    }
+
     /// 표본을 뜰 인스턴스 목록 (프로세스 PID와 폴더)
     pub(crate) fn sample_roots(&self) -> Vec<crate::system_monitor::InstanceRoot> {
         self.instance_store
@@ -61,11 +86,11 @@ impl Supervisor {
             self.runtime.with(dead_id, |r| r.stop_cooldown = Some(Instant::now()));
         }
         
-        let all_instances_snapshot = self.instance_store.list().to_vec();
+        let all_instances = self.instance_store.list();
         let mut tracked_count = 0;
         let mut auto_detected_count = 0;
         
-        for instance in &all_instances_snapshot {
+        for instance in all_instances {
             // 이미 추적 중이면 상태만 확인 (snapshot 기반 — 시스템 콜 없음)
             if let Some(pid) = self.tracker.get_pid(&instance.id) {
                 tracked_count += 1;
@@ -106,6 +131,8 @@ impl Supervisor {
                     if unrequested {
                         let ran_secs = started_at.map_or(u64::MAX, |t| saba_runner::now().saturating_sub(t));
                         self.judge_unrequested_exit(instance, launched.flatten(), ran_secs);
+                    } else if !judged {
+                        self.finish_external_stop(instance);
                     }
                 }
                 continue;
@@ -140,28 +167,29 @@ impl Supervisor {
                 }
                 if let Some(process_name) = &instance.process_name {
                     // 모듈에서 cmd_patterns 가져오기 — java.exe 같은 범용 프로세스를 구분하기 위한 커맨드라인 패턴
-                    let cmd_patterns = self.module_loader.get_module(&instance.module_name).map(|m| m.metadata.cmd_patterns.clone()).unwrap_or_default();
+                    let module = self.module_loader.get_module(&instance.module_name).ok();
+                    let cmd_patterns = module.as_ref().map_or(&[][..], |m| m.metadata.cmd_patterns.as_slice());
 
                     // snapshot 기반 검색 — 시스템 콜 없음
-                    let processes = process_monitor::find_by_name_and_cmd_in(process_snapshot, process_name, &cmd_patterns);
+                    let processes =
+                        process_monitor::find_by_name_and_cmd_in(process_snapshot, process_name, cmd_patterns);
                     // 후보가 없으면 주인 가리기(인스턴스마다 실행 파일 경로 풀기)를 2초마다 하지 않는다
                     if processes.is_empty() {
                         continue;
                     }
 
                     // 같은 게임 인스턴스가 여럿이면 폴더로 주인을 가리고, 다른 인스턴스가 잡은 PID는 빼고 고른다
-                    let siblings: Vec<&crate::instance::ServerInstance> = all_instances_snapshot
+                    let siblings = all_instances
                         .iter()
-                        .filter(|i| i.module_name == instance.module_name && i.id != instance.id)
-                        .collect();
-                    let taken: std::collections::HashSet<u32> = all_instances_snapshot
+                        .filter(|i| i.module_name == instance.module_name && i.id != instance.id);
+                    let taken: std::collections::HashSet<u32> = all_instances
                         .iter()
                         .filter(|i| i.id != instance.id)
                         .filter_map(|i| self.tracker.get_pid(&i.id))
                         .collect();
                     let (own_roots, other_roots) = process_monitor::drop_shared_roots(
                         self.instance_roots(instance),
-                        siblings.iter().flat_map(|i| self.instance_roots(i)).collect(),
+                        siblings.flat_map(|i| self.instance_roots(i)).collect(),
                     );
                     let picked = process_monitor::pick_owned_process(&processes, &taken, &own_roots, &other_roots);
 
@@ -180,7 +208,6 @@ impl Supervisor {
                                 if self.skip_port_check.load(Ordering::Relaxed) {
                                     tracing::debug!("Port conflict check skipped for auto-detected '{}' (disabled by GUI setting)", instance.name);
                                 } else {
-                                let all_instances = self.instance_store.list();
                                 let running_ids: std::collections::HashSet<String> = all_instances
                                     .iter()
                                     .filter(|i| i.id != instance.id && self.tracker.get_pid(&i.id).is_some())
@@ -247,6 +274,40 @@ impl Supervisor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn scan_follows_tracking_and_untracked_detection_targets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut sup = Supervisor::new_with_instances_dir(
+            tmp.path().join("modules").to_str().unwrap(),
+            tmp.path().join("instances").to_str().unwrap(),
+        );
+        let mut inst = crate::instance::ServerInstance::new("manual", "none");
+        let id = inst.id.clone();
+        inst.process_name = Some("Game".into());
+        inst.auto_detect = false;
+        sup.instance_store.add(inst).unwrap();
+        assert_eq!(sup.process_scan(), ProcessScan::Skip);
+        sup.tracker.track(&id, 4_000_001);
+        assert_eq!(sup.process_scan(), ProcessScan::Pids);
+        sup.instance_store.adjust_in_memory(|i| i.auto_detect = true);
+        assert_eq!(sup.process_scan(), ProcessScan::Pids);
+        sup.tracker.untrack(&id);
+        assert_eq!(sup.process_scan(), ProcessScan::Detect(vec!["game".into()]));
+        let server = crate::process_monitor::RunningProcess {
+            pid: 4_000_002,
+            name: "MyGameServer".into(),
+            cwd: Some(sup.instance_store.instance_dir(&id).to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        sup.skip_port_check.store(true, Ordering::Relaxed);
+        sup.monitor_processes_taken_at(&[server], u64::MAX).await.unwrap();
+        assert_eq!(sup.tracker.get_pid(&id), Some(4_000_002));
+        assert_eq!(sup.process_scan(), ProcessScan::Pids);
+        sup.tracker.untrack(&id);
+        sup.instance_store.adjust_in_memory(|i| i.process_name = None);
+        assert_eq!(sup.process_scan(), ProcessScan::Skip);
+    }
 
     #[tokio::test]
     async fn test_process_monitoring() {

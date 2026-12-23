@@ -103,12 +103,16 @@ public class FakeMinecraft {
                 case "save-all":
                     Files.writeString(level, "fake-level saved " + System.currentTimeMillis() + "\n");
                     log("Server thread", "INFO", "Saving the game (this may take a moment!)");
+                    Path delay = dir.resolve("e2e-save-delay-ms");
+                    if (Files.exists(delay)) Thread.sleep(Long.parseLong(Files.readString(delay)));
                     log("Server thread", "INFO", "Saved the game");
                     break;
                 case "save-off":
+                    Files.writeString(dir.resolve("autosave-off"), "");
                     log("Server thread", "INFO", "Automatic saving is now disabled");
                     break;
                 case "save-on":
+                    Files.deleteIfExists(dir.resolve("autosave-off"));
                     log("Server thread", "INFO", "Automatic saving is now enabled");
                     break;
                 case "help":

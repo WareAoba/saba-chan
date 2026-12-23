@@ -2416,14 +2416,27 @@ async fn a_shared_check_does_not_hold_the_manager_while_it_asks_the_relay() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_cli_apply_does_not_wait_for_a_running_cli() {
-    use std::io::Write;
+    use std::io::{Read, Write};
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
     let tmp = tempfile::tempdir().unwrap();
     let mut manager = UpdateManager::new(UpdateConfig::default(), tmp.path().join("modules").to_str().unwrap());
     manager.install_root = tmp.path().join("install");
     std::fs::create_dir_all(&manager.install_root).unwrap();
     let cli = manager.install_root.join("saba-chan-cli");
-    std::fs::copy("/bin/sleep", &cli).unwrap();
-    let mut running = std::process::Command::new(&cli).arg("60").spawn().unwrap();
+    // BusyBox에서도 복사한 실행 파일이 셸로 동작하도록 argv[0]을 지정한다.
+    std::fs::copy("/bin/sh", &cli).unwrap();
+    let mut running = std::process::Command::new(&cli)
+        .arg0("sh")
+        .args(["-c", "printf ready; read -r done"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = [0; 5];
+    running.stdout.take().unwrap().read_exact(&mut ready).unwrap();
+    assert_eq!(&ready, b"ready");
+    assert!(running.try_wait().unwrap().is_none());
     let zip_path = tmp.path().join("saba-chan-cli-linux-x64.zip");
     {
         let mut zw = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
@@ -2434,10 +2447,12 @@ async fn a_cli_apply_does_not_wait_for_a_running_cli() {
 
     let started = std::time::Instant::now();
     let applied = manager.apply_binary_update(&Component::Cli, &zip_path.to_string_lossy()).await;
-    let _ = running.kill();
-    let _ = running.wait();
+    let still_running = running.try_wait().unwrap().is_none();
+    drop(running.stdin.take());
+    running.wait().unwrap();
 
     applied.unwrap();
+    assert!(still_running, "교체 중 실행 중인 CLI가 종료됨");
     assert!(started.elapsed() < std::time::Duration::from_secs(10), "waited {:?}", started.elapsed());
     assert_eq!(std::fs::read(&cli).unwrap(), b"new");
 }

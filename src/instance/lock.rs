@@ -39,6 +39,10 @@ pub(crate) struct InstanceLock {
 }
 
 impl InstanceLock {
+    pub(crate) fn is_for(&self, id: &str) -> bool {
+        self.key == id
+    }
+
     /// 파일을 읽기만 하는 긴 작업(백업, 백업 지우기)이나 인스턴스가 아닌 키(`module-install:<id>`)
     pub(crate) fn take(key: &str) -> Option<Self> {
         Self::mark(key, Work::Reads).then(|| Self { key: key.to_string(), _files: None })

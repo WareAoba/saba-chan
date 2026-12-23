@@ -243,8 +243,7 @@ pub(crate) async fn begin_server_update_holding(
 
     // 요청의 출처·언어를 지닌 채 돈다 (모듈 진행 문구가 요청한 화면 언어로)
     Ok(crate::audit::spawn(async move {
-        let _others = others;
-        let updated = job.run(target, &guard).await;
+        let updated = job.run(target, &guard, &others).await;
         // 5초 후 프로비저닝 tracker 자동 정리
         let (tracker, id) = (job.state.provision_tracker.clone(), job.id.clone());
         tokio::spawn(async move {
@@ -271,7 +270,7 @@ struct UpdateJob {
 
 impl UpdateJob {
     /// 업데이트 전 백업 → 모듈 호출 → 결과 기록. 성공 여부를 돌려준다
-    async fn run(&self, target: crate::supervisor::InstanceInstall, guard: &crate::instance::lock::InstanceLock) -> bool {
+    async fn run(&self, target: crate::supervisor::InstanceInstall, guard: &crate::instance::lock::InstanceLock, others: &[crate::instance::lock::InstanceLock]) -> bool {
         // ── Phase 0: 업데이트 전 백업. 백업할 것이 없으면 그냥 진행, 실패하면 업데이트하지 않는다 ──
         let before = match crate::service::backup::take_backup_held(&self.state, &self.id, crate::backup::BackupKind::PreUpdate, guard).await {
             Ok(made) => made.map(|b| b.name),
@@ -331,7 +330,7 @@ impl UpdateJob {
         };
         // 버전 설치와 같이 업데이트 전 백업으로 되돌린다 (반쯤 바뀐 월드·설정을 남기지 않는다)
         if let Some(name) = before {
-            crate::service::instance::install::put_back(&self.state, &self.id, &name, guard, &mut body).await;
+            crate::service::instance::install::put_back(&self.state, &self.id, &name, guard, others, &mut body).await;
         }
         self.fail(error, Some(body));
         false
@@ -467,6 +466,8 @@ mod tests {
         sup.instance_store.add(inst).unwrap();
         let state = crate::ipc::IPCServer::new(std::sync::Arc::new(tokio::sync::RwLock::new(sup)), "127.0.0.1:0", crate::daemon_log::DaemonLogBuffer::new());
 
+        // 아래에서 확인하는 진행 문구의 언어를 시험 PC의 언어와 분리한다.
+        state.config_store.set_gui_settings_from_json(json!({"language": "en"})).await.unwrap();
         let done = super::begin_server_update(&state, &id).await.ok().expect("the update starts");
         assert!(!done.await.unwrap(), "the test module answers with what it got as a failure");
         let error = state.provision_tracker.get(&id).and_then(|p| p.error).expect("the failure reason");

@@ -182,7 +182,7 @@ pub fn silent_for(rt: &Runtimes, instance_id: &str, pid: Option<u32>, now: std::
 }
 
 /// 시험이 응답 실패 한 번을 적는다
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn fail_for_test(rt: &Runtimes, instance_id: &str, pid: Option<u32>, reason: &str, at: std::time::Instant) {
     record(rt, instance_id, pid, Err(reason.to_string()), at);
 }

@@ -348,12 +348,23 @@ type PushOutcome = Result<(StatusCode, Value), String>;
 /// 설정 전체를 길드마다 PUT. 노드 토큰이 없으면 아무것도 하지 않는다.
 /// `previous`가 있으면 거절(400)된 길드에서 멈추고 이미 받은 길드를 그 값으로 되돌린다.
 /// 둘째 값은 이 PC 설정에만 남은 옛 길드 (`gone_guilds`): 부른 쪽이 설정에서 지운다
-pub async fn push_all(state: &IPCServer, cfg: &ChatbotConfig, previous: Option<&ChatbotConfig>) -> (Vec<(String, PushOutcome)>, Vec<String>) {
+async fn push_all(
+    state: &IPCServer,
+    cfg: &ChatbotConfig,
+    previous: Option<&ChatbotConfig>,
+    only: Option<BTreeSet<String>>,
+) -> (Vec<(String, PushOutcome)>, Vec<String>) {
     if crate::relay_client::load_node_token().is_none() {
         return (Vec::new(), Vec::new());
     }
     let base = relay_base(state).await;
-    let (guilds, hosted) = guild_ids(state, &base, cfg).await;
+    let (guilds, hosted) = match only {
+        Some(ids) => (ids, None),
+        None => guild_ids(state, &base, cfg).await,
+    };
+    let guilds = guilds
+        .into_iter()
+        .filter(|g| !state.relay_agent.guild_settings_pending(g));
     let put = |guild: String, body: Map<String, Value>| {
         let base = base.clone();
         async move {
@@ -395,7 +406,13 @@ fn forget_guilds(cfg: &mut ChatbotConfig, gone: &[String]) -> bool {
     cfg.guilds.len() != before
 }
 
-/// 길드마다 `new`를 보낸다. 한 길드가 값을 거절(400)하면 거기서 멈추고, 이미 받은 길드에 `old`를 다시 보낸다.
+/// 공통 설정은 인수 중인 길드에 나중에 보낸다. 그 길드 자체를 고쳤으면 저장을 보류한다.
+fn rejected_save(guild: &str, outcome: &PushOutcome, new: &ChatbotConfig, old: &ChatbotConfig) -> bool {
+    matches!(outcome, Ok((StatusCode::BAD_REQUEST, _)))
+        || (super::discord::link_pending(outcome) && new.guilds.get(guild) != old.guilds.get(guild))
+}
+
+/// 길드마다 `new`를 보낸다. 한 길드가 값을 거절하면 거기서 멈추고, 이미 받은 길드에 `old`를 다시 보낸다.
 /// 거절되면 데몬은 저장하지 않으므로 받은 길드만 새 값으로 남지 않게 한다
 async fn push_or_restore<F, Fut>(guilds: impl IntoIterator<Item = String>, new: &ChatbotConfig, old: &ChatbotConfig, put: F) -> Vec<(String, PushOutcome)>
 where
@@ -405,7 +422,7 @@ where
     let mut out: Vec<(String, PushOutcome)> = Vec::new();
     for guild in guilds {
         let outcome = put(guild.clone(), put_body(new, &guild)).await;
-        let rejected = matches!(&outcome, Ok((c, _)) if *c == StatusCode::BAD_REQUEST);
+        let rejected = rejected_save(&guild, &outcome, new, old);
         out.push((guild, outcome));
         if rejected {
             for (guild, outcome) in &out {
@@ -429,9 +446,13 @@ async fn delete_remote(state: &IPCServer, cfg: &ChatbotConfig) -> (bool, Vec<Val
     }
     let base = relay_base(state).await;
     let (guilds, hosted) = guild_ids(state, &base, cfg).await;
-    let listed = hosted.is_some();
+    let mut complete = hosted.is_some();
     let mut rows = Vec::new();
     for guild in guilds {
+        if state.relay_agent.guild_settings_pending(&guild) {
+            complete = false;
+            continue;
+        }
         let path = format!("/api/nodes/{}/chatbot", encode_path_segment(&guild));
         let outcome = call(&base, reqwest::Method::DELETE, &path, None).await;
         // 이미 없는 노드(404)는 지워진 것으로 본다
@@ -441,11 +462,11 @@ async fn delete_remote(state: &IPCServer, cfg: &ChatbotConfig) -> (bool, Vec<Val
         rows.push(row);
     }
     // 길드 목록을 못 받았으면 빠진 길드가 있을 수 있다
-    (listed && rows.iter().all(|r| r["ok"] == json!(true)), rows)
+    (complete && rows.iter().all(|r| r["ok"] == json!(true)), rows)
 }
 
-/// 릴레이 에이전트가 연결된 직후 한 번
-pub async fn sync_on_connect(state: &IPCServer) {
+/// 연결 직후 한 번, 그 뒤에는 새로 설정을 받아 온 길드만.
+pub async fn sync_on_connect(state: &IPCServer, only: Option<BTreeSet<String>>) {
     let _turn = SAVE_LOCK.lock().await;
     let cfg = state.config_store.get_chatbot();
     if cfg.pending_relay_delete {
@@ -465,7 +486,7 @@ pub async fn sync_on_connect(state: &IPCServer) {
         return;
     }
     let mut cfg = settled(state, cfg).await;
-    let (pushed, gone) = push_all(state, &cfg, None).await;
+    let (pushed, gone) = push_all(state, &cfg, None, only).await;
     for (guild, outcome) in pushed {
         if !matches!(&outcome, Ok((c, _)) if c.is_success()) {
             tracing::warn!("[Chatbot] sync to guild {} failed: {}", guild, result_row(&guild, &outcome));
@@ -502,8 +523,11 @@ async fn adopt_from(state: &IPCServer, base: &str, guild: &str) -> bool {
     let body = match &outcome {
         Ok((c, body)) if c.is_success() => body,
         // 거절(이 PC의 길드가 아니다 등)은 다시 물어도 같다
-        _ => return !crate::service::discord::retry_later(&outcome),
+        _ => return !super::discord::retry_later(&outcome),
     };
+    if !body.is_object() {
+        return false;
+    }
     let defaults = relay_defaults();
     let values: Map<String, Value> = defaults
         .keys()
@@ -550,14 +574,25 @@ async fn settled(state: &IPCServer, mut cfg: ChatbotConfig) -> ChatbotConfig {
 /// 챗봇 설정을 바꾼다 (`PUT /api/chatbot`): 저장하고 길드마다 릴레이에 맞춘다
 pub(crate) async fn put(state: &IPCServer, patch: ChatbotPatch) -> Outcome {
     let _turn = SAVE_LOCK.lock().await;
+    if patch.guilds.as_ref().is_some_and(|guilds| {
+        guilds.keys().any(|g| state.relay_agent.guild_settings_pending(g))
+    }) {
+        return Err(super::discord::settings_unavailable());
+    }
     let mut cfg = settled(state, state.config_store.get_chatbot()).await;
     let previous = cfg.clone();
     if let Err(e) = apply(&mut cfg, patch) {
         return Err(Failure::coded(StatusCode::BAD_REQUEST, "validation_failed", e));
     }
-    let (pushed, gone) = push_all(state, &cfg, Some(&previous)).await;
+    let (pushed, gone) = push_all(state, &cfg, Some(&previous), None).await;
     // 릴레이가 값을 거절했으면 저장하지 않는다(받은 길드는 push_all이 되돌렸다). 연결 실패는 저장하고 다음 연결 때 맞춘다
-    if let Some((guild, outcome)) = pushed.iter().find(|(_, o)| matches!(o, Ok((c, _)) if *c == StatusCode::BAD_REQUEST)) {
+    if let Some((guild, outcome)) = pushed
+        .iter()
+        .find(|(guild, o)| rejected_save(guild, o, &cfg, &previous))
+    {
+        if super::discord::link_pending(outcome) {
+            return Err(super::discord::settings_unavailable());
+        }
         return Err(Failure::new(StatusCode::BAD_REQUEST, refused_row(guild, outcome, "validation_failed")));
     }
     forget_guilds(&mut cfg, &gone);

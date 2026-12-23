@@ -6,18 +6,25 @@ use std::sync::Arc;
 use std::path::{Path, PathBuf};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command as TokioCommand;
-use tokio::sync::{mpsc, Mutex, watch};
+use tokio::sync::{mpsc, Mutex, OwnedSemaphorePermit, Semaphore, watch};
 use serde::{Serialize, Deserialize};
 use anyhow::Result;
 use regex::Regex;
 
+mod log_file;
 mod runner;
+use log_file::read_log_tail;
+pub(crate) use log_file::lines_before;
 pub use runner::{clear_run_dir, run_dir, runner_server_pid};
 pub use runner::{MemoryLimitAtStart, RunnerLaunch, RunnerMissing};
 pub use runner::{latest_session_log, runner_binary, sessions_dir, DEFAULT_LOG_SESSIONS};
 #[allow(unused_imports)] // 바이너리에서는 아직 코어 교체 판정을 부르는 곳이 없다
 pub use runner::READS_RUNNER_FORMATS;
 
+/// 서버 출력이 밀려도 명령과 시스템 안내를 기록할 자리는 따로 남긴다.
+const STDIN_QUEUE_LINES: usize = 256;
+const DISK_OUTPUT_LINES: usize = 256;
+const DISK_QUEUE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 const CONSOLE_LOG_FILENAME: &str = "console.log";
 /// 이만큼 쌓이면 콘솔 로그 파일을 돌린다
 const CONSOLE_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
@@ -25,7 +32,7 @@ const CONSOLE_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 pub(crate) const CONSOLE_LOG_ROTATIONS: usize = 2;
 
 /// 콘솔 버퍼가 들고 있는 줄 수
-const DEFAULT_LOG_BUFFER: usize = 10_000;
+pub(crate) const DEFAULT_LOG_BUFFER: usize = 10_000;
 /// 디스크 로그에서 콘솔 기록을 되살릴 때 끝에서 읽는 최대 크기 (버퍼 한 벌에 넉넉한 양)
 const LOG_TAIL_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -44,6 +51,12 @@ pub struct LogLine {
     /// 입력 줄(`Input`)을 시킨 쪽: 감사 출처와 그 이름 (`audit::Origin`). 디스크에는 남기지 않는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<InputBy>,
+}
+
+impl LogLine {
+    fn new(source: LogSource, content: String, level: LogLevel) -> Self {
+        Self { id: 0, timestamp: crate::utils::now_secs(), source, content, level, by: None }
+    }
 }
 
 /// 콘솔에 보낸 명령을 시킨 쪽 (`source`는 감사 출처: gui·cli·discord·web·schedule…)
@@ -89,7 +102,7 @@ struct LogBuffer {
     next_id: u64,
     max_size: usize,
     /// 디스크 기록 채널 (None이면 파일에 쓰지 않는다)
-    file_tx: Option<mpsc::UnboundedSender<String>>,
+    writer: Option<DiskWriter>,
     /// 이 버퍼의 세대. 줄 번호는 버퍼마다 0부터라, 클라이언트는 세대가 바뀌면 이어 읽던 번호를 버린다
     epoch: u64,
     /// 방금 stdin으로 보낸 명령과 보낸 시각: 서버가 그 줄을 되풀이해 찍으면 한 번만 버린다 (`take_echo`)
@@ -131,10 +144,10 @@ impl LogBuffer {
 
     fn with_capacity(max_size: usize) -> Self {
         Self {
-            lines: VecDeque::with_capacity(max_size),
+            lines: VecDeque::with_capacity(max_size.min(DEFAULT_LOG_BUFFER / 16)),
             next_id: 0,
             max_size,
-            file_tx: None,
+            writer: None,
             epoch: next_epoch(),
             echo: None,
             session_log: None,
@@ -146,13 +159,15 @@ impl LogBuffer {
     fn append_own(&mut self, line: &LogLine) {
         use std::io::Write;
         let Some(path) = &self.session_log else { return };
-        let disk_line = format_log_line_for_disk(line);
-        let written = std::fs::OpenOptions::new().append(true).open(path).and_then(|mut f| f.write_all(format!("{disk_line}\n").as_bytes()));
+        let mut disk_line = format_log_line_for_disk(line);
+        disk_line.push('\n');
+        let written = std::fs::OpenOptions::new().append(true).open(path).and_then(|mut f| f.write_all(disk_line.as_bytes()));
         match written {
             Ok(()) => {
                 if self.own.len() >= OWN_LINES_KEPT {
                     self.own.pop_front();
                 }
+                disk_line.pop();
                 self.own.push_back(disk_line);
             }
             Err(e) => tracing::debug!("Could not add a console line to {}: {}", path.display(), e),
@@ -184,66 +199,36 @@ impl LogBuffer {
         echoed
     }
 
-    fn push(&mut self, source: LogSource, content: String, level: LogLevel) -> LogLine {
-        let line = self.push_at(crate::utils::now_secs(), source, content, level);
-        self.append_own(&line);
-        line
-    }
-
-    /// 시각을 정해서 넣는다 (러너 로그처럼 줄마다 쓴 시각이 이미 있을 때)
-    fn push_at(&mut self, timestamp: u64, source: LogSource, content: String, level: LogLevel) -> LogLine {
-        self.push_line(timestamp, source, content, level, None)
-    }
-
-    /// 보낸 명령 한 줄과 시킨 쪽
-    fn push_input(&mut self, command: &str, by: InputBy) -> LogLine {
-        let line = self.push_line(crate::utils::now_secs(), LogSource::Input, command.to_string(), LogLevel::Info, Some(by));
-        self.append_own(&line);
-        line
-    }
-
-    fn push_line(&mut self, timestamp: u64, source: LogSource, content: String, level: LogLevel, by: Option<InputBy>) -> LogLine {
-        let line = LogLine {
-            id: self.next_id,
-            timestamp,
-            source,
-            content,
-            level,
-            by,
+    /// 서버 출력만 슬롯을 쓴다. 사용자 입력은 stdin에 넣은 뒤 기다리지 않고 같은 잠금에서 남긴다.
+    fn record(&mut self, line: LogLine, slot: Option<OwnedSemaphorePermit>) {
+        let failed = if let Some(writer) = &self.writer {
+            (line.source.is_server_output() && slot.is_none())
+                || writer.tx.try_send((format_log_line_for_disk(&line), slot)).is_err()
+        } else {
+            self.append_own(&line);
+            false
         };
-        self.next_id += 1;
+        self.push(line);
+        if failed {
+            self.writer = None;
+            tracing::warn!("Log disk writer stopped or stalled — disk logging disabled");
+            self.push(LogLine::new(
+                LogSource::System,
+                "⚠ Log file writer stopped — disk logs may be incomplete. Check disk space.".to_string(),
+                LogLevel::Warn,
+            ));
+        }
+    }
 
+    /// 새 줄과 러너에서 읽은 줄 모두 이 버퍼의 번호를 받는다.
+    fn push(&mut self, mut line: LogLine) {
+        line.id = self.next_id;
+        self.next_id += 1;
         if self.lines.len() >= self.max_size {
             self.lines.pop_front();
         }
-        self.lines.push_back(line.clone());
+        self.lines.push_back(line);
         CONSOLE_CHANGED.notify_waiters();
-
-        // Persist to disk — writer 실패 시 시스템 경고를 콘솔 버퍼에 삽입
-        if let Some(ref tx) = self.file_tx {
-            let disk_line = format_log_line_for_disk(&line);
-            if tx.send(disk_line).is_err() {
-                // Writer task가 죽었으므로 더 이상 디스크에 쓰지 않음
-                self.file_tx = None;
-                tracing::warn!("Log disk writer channel closed — disk logging disabled");
-                // GUI에 표시될 시스템 경고 라인 삽입
-                let warn_line = LogLine {
-                    id: self.next_id,
-                    timestamp: crate::utils::now_secs(),
-                    source: LogSource::System,
-                    content: "⚠ Log file writer stopped — disk logs may be incomplete. Check disk space.".to_string(),
-                    level: LogLevel::Warn,
-                    by: None,
-                };
-                self.next_id += 1;
-                if self.lines.len() >= self.max_size {
-                    self.lines.pop_front();
-                }
-                self.lines.push_back(warn_line);
-            }
-        }
-
-        line
     }
 
     /// 다음 줄이 받을 id. `get_since(cursor())`는 지금 이후에 나온 줄만 준다
@@ -253,14 +238,12 @@ impl LogBuffer {
 
     /// `since_id`부터(포함) 모든 줄
     fn get_since(&self, since_id: u64) -> Vec<LogLine> {
-        self.lines.iter()
-            .filter(|l| l.id >= since_id)
-            .cloned()
-            .collect()
+        let start = self.lines.partition_point(|line| line.id < since_id);
+        self.lines.range(start..).cloned().collect()
     }
 
     fn get_recent(&self, count: usize) -> Vec<LogLine> {
-        self.lines.iter().rev().take(count).rev().cloned().collect()
+        self.lines.range(self.lines.len().saturating_sub(count)..).cloned().collect()
     }
 }
 
@@ -415,7 +398,7 @@ impl ManagedProcess {
         let pid = child.id()
             .ok_or_else(|| anyhow::anyhow!("Failed to get PID of spawned process"))?;
 
-        let (stdin_tx, stdin_rx) = mpsc::channel::<StdinLine>(256);
+        let (stdin_tx, stdin_rx) = mpsc::channel::<StdinLine>(STDIN_QUEUE_LINES);
         let (running_tx, running_rx) = watch::channel(true);
 
         let log_buffer = console_buffer(instance_dir);
@@ -473,14 +456,14 @@ impl ManagedProcess {
                 // 손자 프로세스가 파이프를 쥐고 있으면 오래 기다리지 않는다.
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(2), futures_join(readers)).await;
                 tracing::info!("{}", exit_msg);
-                buf.lock().await.push(LogSource::System, exit_msg, LogLevel::Info);
+                record_line(&buf, LogLine::new(LogSource::System, exit_msg, LogLevel::Info), false).await;
                 let _ = running.send(false);
             });
         }
 
         {
             let msg = format!("Process started with PID {}", pid);
-            log_buffer.lock().await.push(LogSource::System, msg, LogLevel::Info);
+            record_line(&log_buffer, LogLine::new(LogSource::System, msg, LogLevel::Info), false).await;
         }
 
         Ok(Self {
@@ -511,16 +494,20 @@ impl ManagedProcess {
         if crate::commands::has_line_break(command) {
             anyhow::bail!("command must be a single line");
         }
-        // 서버가 읽기 전에 적어 둔다: 되풀이 줄이 보내기보다 먼저 버퍼에 닿을 수 있다
-        self.log_buffer.lock().await.expect_echo(command);
         let (delivered_tx, delivered) = tokio::sync::oneshot::channel();
-        self.stdin_tx.try_send((command.to_string(), delivered_tx)).map_err(|e| match e {
-            mpsc::error::TrySendError::Full(_) => anyhow::Error::new(StdinFull),
-            mpsc::error::TrySendError::Closed(_) => anyhow::anyhow!("stdin channel closed"),
-        })?;
-        // 대기열에 넣었으면 콘솔에 보낸 줄을 남긴다 (서버의 답보다 먼저 오게 쓰기 전에). 시킨 쪽은 지금 요청의 감사 출처
-        let origin = crate::audit::current();
-        self.log_buffer.lock().await.push_input(command, InputBy { source: origin.source, user_name: origin.user_name });
+        {
+            let mut log = self.log_buffer.lock().await;
+            self.stdin_tx.try_send((command.to_string(), delivered_tx)).map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => anyhow::Error::new(StdinFull),
+                mpsc::error::TrySendError::Closed(_) => anyhow::anyhow!("stdin channel closed"),
+            })?;
+            // 이 뒤에 요청이 취소돼도 명령 기록은 남는다. 거절된 명령은 되풀이로 등록하지 않는다.
+            log.expect_echo(command);
+            let origin = crate::audit::current();
+            let mut line = LogLine::new(LogSource::Input, command.to_string(), LogLevel::Info);
+            line.by = Some(InputBy { source: origin.source, user_name: origin.user_name });
+            log.record(line, None);
+        }
         // 대기열에 넣은 것으로 끝내지 않는다: 서버(또는 러너)에 실제로 썼는지까지 본다.
         // 서버가 입력을 읽지 않아 쓰기가 막히면 오래 기다리지 않고 실패로 알린다
         match tokio::time::timeout(STDIN_DELIVERY_WAIT, delivered).await {
@@ -602,7 +589,7 @@ impl ManagedProcess {
                     Err(e) => format!("Log follower '{}' error: {}", desc, e),
                 };
                 tracing::info!("{}", exit_msg);
-                buf.lock().await.push(LogSource::System, exit_msg, LogLevel::Info);
+                record_line(&buf, LogLine::new(LogSource::System, exit_msg, LogLevel::Info), false).await;
                 let _ = running.send(false);
             });
         }
@@ -610,7 +597,7 @@ impl ManagedProcess {
         {
             let msg = format!("Log streaming started: '{}'", description_owned);
             tracing::info!("{}", msg);
-            log_buffer.lock().await.push(LogSource::System, msg, LogLevel::Info);
+            record_line(&log_buffer, LogLine::new(LogSource::System, msg, LogLevel::Info), false).await;
         }
 
         Ok(Self {
@@ -636,6 +623,16 @@ impl ManagedProcess {
         self.log_buffer.lock().await.get_since(since_id)
     }
 
+    /// 같은 잠금에서 버퍼 세대와 그 세대의 줄을 함께 읽는다.
+    pub(crate) async fn console_snapshot(&self, since: Option<u64>, count: usize) -> (u64, Vec<LogLine>) {
+        let buf = self.log_buffer.lock().await;
+        let lines = match since {
+            Some(id) => buf.get_since(id),
+            None => buf.get_recent(count),
+        };
+        (buf.epoch, lines)
+    }
+
     /// 콘솔 버퍼의 세대 (`LogBuffer::epoch`)
     pub async fn console_epoch(&self) -> u64 {
         self.log_buffer.lock().await.epoch
@@ -656,7 +653,7 @@ impl ManagedProcess {
 
     /// 데몬이 남기는 안내 한 줄 (콘솔과 디스크 로그에 같이 남는다)
     pub async fn push_system_line(&self, content: String, level: LogLevel) {
-        self.log_buffer.lock().await.push(LogSource::System, content, level);
+        record_line(&self.log_buffer, LogLine::new(LogSource::System, content, level), false).await;
     }
 
     /// 끝난 방식. 아직 돌고 있거나 알 수 없게 끝났으면 None.
@@ -685,23 +682,20 @@ impl ManagedProcess {
         }).await.unwrap_or_default();
         let next_id = history.last().map(|l| l.id + 1).unwrap_or(0);
 
-        let mut log_buf = LogBuffer::with_capacity(DEFAULT_LOG_BUFFER);
+        let mut log_buf = LogBuffer::new();
         log_buf.next_id = next_id;
-        for line in history {
-            log_buf.lines.push_back(line);
-        }
+        log_buf.lines.extend(history);
 
         let log_path = console_log_path(instance_dir);
-        log_buf.file_tx = Some(spawn_disk_writer(log_path));
+        log_buf.writer = Some(spawn_disk_writer(log_path));
 
         let sys_msg = format!(
             "── Daemon restarted. Reattached to running process (PID {}). \
              stdin is unavailable until next restart. ──",
             pid
         );
-        log_buf.push(LogSource::System, sys_msg, LogLevel::Warn);
-
         let log_buffer = Arc::new(Mutex::new(log_buf));
+        record_line(&log_buffer, LogLine::new(LogSource::System, sys_msg, LogLevel::Warn), false).await;
 
         let poller_handle = {
             let running = running_tx.clone();
@@ -712,7 +706,7 @@ impl ManagedProcess {
                     if !super::process::is_process_alive(pid) {
                         let exit_msg = format!("Process (PID {}) exited", pid);
                         tracing::info!("{}", exit_msg);
-                        buf.lock().await.push(LogSource::System, exit_msg, LogLevel::Info);
+                        record_line(&buf, LogLine::new(LogSource::System, exit_msg, LogLevel::Info), false).await;
                         let _ = running.send(false);
                         break;
                     }
@@ -927,7 +921,7 @@ pub fn latest_console_log(instance_dir: &Path) -> PathBuf {
 fn console_buffer(instance_dir: Option<&Path>) -> Arc<Mutex<LogBuffer>> {
     let mut buf = LogBuffer::new();
     if let Some(dir) = instance_dir {
-        buf.file_tx = Some(spawn_disk_writer(console_log_path(dir)));
+        buf.writer = Some(spawn_disk_writer(console_log_path(dir)));
     }
     Arc::new(Mutex::new(buf))
 }
@@ -942,6 +936,35 @@ fn log_level_regex(pattern: Option<&str>) -> Option<Regex> {
             None
         }
     }
+}
+
+/// 파일 대기열이 가득 차면 콘솔 잠금을 놓고 기다린다. 조회와 종료 처리를 막지 않는다.
+async fn record_line(buffer: &Mutex<LogBuffer>, line: LogLine, echo: bool) {
+    let mut buf = buffer.lock().await;
+    if echo && line.source == LogSource::Stdout && buf.take_echo(&line.content) {
+        return;
+    }
+
+    let slot = if line.source.is_server_output() && let Some(writer) = &buf.writer {
+        let output = writer.output.clone();
+        match output.clone().try_acquire_owned() {
+            Ok(slot) => Some(slot),
+            Err(_) => {
+                drop(buf);
+                let slot = tokio::time::timeout(DISK_QUEUE_WAIT, output.acquire_owned()).await;
+                buf = buffer.lock().await;
+                slot.ok().and_then(Result::ok)
+            }
+        }
+    } else {
+        None
+    };
+    buf.record(line, slot);
+}
+
+fn output_level(source: LogSource, content: &str, re: Option<&Regex>) -> LogLevel {
+    let level = parse_log_level(content, re);
+    if source == LogSource::Stderr && level == LogLevel::Info { LogLevel::Warn } else { level }
 }
 
 /// 프로세스 출력을 한 줄씩 콘솔 버퍼로 옮긴다. stderr는 Info를 Warn으로 올린다.
@@ -963,22 +986,29 @@ fn spawn_console_reader<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
                 Some(start) => line[start..].to_string(),
                 None => line,
             };
-            let level = parse_log_level(&content, re.as_deref());
-            let mut buf = buf.lock().await;
-            if source == LogSource::Stderr {
-                // stderr 줄은 적어도 Warn
-                let effective = if level == LogLevel::Info { LogLevel::Warn } else { level };
-                buf.push(LogSource::Stderr, content, effective);
-            } else if !(echo && buf.take_echo(&content)) {
-                buf.push(source, content, level);
-            }
+            let level = output_level(source, &content, re.as_deref());
+            record_line(&buf, LogLine::new(source, content, level), echo).await;
         }
     })
 }
 
+type DiskLine = (String, Option<OwnedSemaphorePermit>);
+
+struct DiskWriter {
+    tx: mpsc::Sender<DiskLine>,
+    output: Arc<Semaphore>,
+}
+
+impl DiskWriter {
+    fn channel(output_limit: usize) -> (Self, mpsc::Receiver<DiskLine>) {
+        let (tx, rx) = mpsc::channel(output_limit + STDIN_QUEUE_LINES);
+        (Self { tx, output: Arc::new(Semaphore::new(output_limit)) }, rx)
+    }
+}
+
 /// 줄을 파일에 쓰는 뒤 작업. 돌려준 채널을 놓으면 끝난다
-fn spawn_disk_writer(log_path: PathBuf) -> mpsc::UnboundedSender<String> {
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+fn spawn_disk_writer(log_path: PathBuf) -> DiskWriter {
+    let (writer, mut rx) = DiskWriter::channel(DISK_OUTPUT_LINES);
 
     tokio::spawn(async move {
         use tokio::fs::{self, OpenOptions};
@@ -1005,8 +1035,8 @@ fn spawn_disk_writer(log_path: PathBuf) -> mpsc::UnboundedSender<String> {
         // 줄마다 쓰기 호출을 하지 않게 모았다가, 큐가 비면 내려 쓴다 (출력이 몰려도 파일에는 곧 남는다)
         let mut file = BufWriter::new(file);
 
-        while let Some(line) = rx.recv().await {
-            let data = format!("{}\n", line);
+        while let Some((mut data, _slot)) = rx.recv().await {
+            data.push('\n');
             let data_len = data.len() as u64;
             let written = match file.write_all(data.as_bytes()).await {
                 Ok(()) if rx.is_empty() => file.flush().await,
@@ -1042,7 +1072,7 @@ fn spawn_disk_writer(log_path: PathBuf) -> mpsc::UnboundedSender<String> {
         let _ = file.flush().await;
     });
 
-    tx
+    writer
 }
 
 /// Rotate `console.log` → `console.log.1`, `console.log.1` → `console.log.2`, etc.
@@ -1066,33 +1096,14 @@ async fn rotate_log_files(log_path: &Path) {
 
 /// 디스크 콘솔 로그의 마지막 `count`줄. 데몬을 다시 켰을 때 콘솔 기록을 되살린다
 pub fn read_console_log_from_disk(instance_dir: &Path, count: usize) -> Vec<LogLine> {
-    let log_path = latest_console_log(instance_dir);
-    let Some((lines, _)) = read_log_tail(&log_path, count, LOG_TAIL_MAX_BYTES) else {
+    read_console_file(&latest_console_log(instance_dir), count)
+}
+
+pub(super) fn read_console_file(log_path: &Path, count: usize) -> Vec<LogLine> {
+    let Some((lines, _)) = read_log_tail(log_path, count, LOG_TAIL_MAX_BYTES) else {
         return Vec::new();
     };
     lines.iter().enumerate().map(|(i, raw)| parse_disk_log_line(i as u64, raw)).collect()
-}
-
-/// 파일 끝에서 최대 `max_bytes`만 읽어 마지막 `count`줄과 파일 길이를 돌려준다.
-/// 로그 파일 전체를 메모리에 올리지 않는다. 중간에서 읽기 시작하면 잘린 첫 줄은 버린다
-fn read_log_tail(path: &Path, count: usize, max_bytes: u64) -> Option<(Vec<String>, u64)> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    // 한 바이트 앞부터 읽어, 시작점이 줄 머리인지(앞 바이트가 줄바꿈인지) 가린다
-    let start = len.saturating_sub(max_bytes).saturating_sub(1);
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut bytes = Vec::new();
-    file.take(len - start).read_to_end(&mut bytes).ok()?;
-    let body = if start == 0 {
-        &bytes[..]
-    } else {
-        bytes.iter().position(|b| *b == b'\n').map_or(&bytes[bytes.len()..], |i| &bytes[i + 1..])
-    };
-    let text = String::from_utf8_lossy(body);
-    let lines: Vec<&str> = text.lines().collect();
-    let first = lines.len().saturating_sub(count);
-    Some((lines[first..].iter().map(|l| l.to_string()).collect(), len))
 }
 
 /// 디스크 줄 → `LogLine` (`[2026-03-05 12:34:56] [STDOUT/INFO] 내용`, 모양이 다르면 그대로 stdout 줄로)
@@ -1182,14 +1193,68 @@ mod tests {
         assert!(proc.send_command("stop").await.is_err());
     }
 
+    #[tokio::test]
+    async fn an_accepted_command_is_logged_even_if_output_is_full_and_the_caller_leaves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut proc = ManagedProcess::create_reattached_stub(std::process::id(), tmp.path()).await;
+        let (stdin, mut input) = mpsc::channel(1);
+        proc.stdin_tx = stdin;
+        let (tx, mut disk) = DiskWriter::channel(1);
+        proc.log_buffer.lock().await.writer = Some(tx);
+        record_line(&proc.log_buffer, LogLine::new(LogSource::Stdout, "busy".into(), LogLevel::Info), false).await;
+        {
+            let send = proc.send_command("status");
+            tokio::pin!(send);
+            tokio::select! {
+                line = input.recv() => assert_eq!(line.unwrap().0, "status"),
+                _ = &mut send => panic!("no delivery acknowledgement yet"),
+            }
+        }
+        let last = proc.get_recent_console(1).await;
+        assert_eq!(last[0].source, LogSource::Input);
+        assert!(disk.try_recv().unwrap().0.ends_with("busy"));
+        assert!(disk.try_recv().unwrap().0.ends_with("status"));
+    }
+
+    #[tokio::test]
+    async fn a_stopped_disk_writer_warns_once_and_keeps_the_console_live() {
+        let (tx, rx) = DiskWriter::channel(1);
+        drop(rx);
+        let buf = Mutex::new(LogBuffer { writer: Some(tx), ..LogBuffer::new() });
+        for text in ["before", "after"] {
+            record_line(&buf, LogLine::new(LogSource::Stdout, text.into(), LogLevel::Info), false).await;
+        }
+        let lines = buf.lock().await.get_since(0);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].content, "before");
+        assert_eq!((lines[1].source, lines[1].level), (LogSource::System, LogLevel::Warn));
+        assert_eq!(lines[2].content, "after");
+    }
+
+    /// 디스크가 밀려도 메모리에서 콘솔을 볼 수 있고, 기록기는 줄을 순서대로 받는다.
+    #[tokio::test]
+    async fn a_slow_disk_bounds_pending_output_without_locking_the_console() {
+        let (tx, mut rx) = DiskWriter::channel(1);
+        let buf = Arc::new(Mutex::new(LogBuffer { writer: Some(tx), ..LogBuffer::new() }));
+        let reader = spawn_console_reader(b"first\nsecond\nthird\n".as_slice(), LogSource::Stdout, buf.clone(), None, None, false);
+        tokio::task::yield_now().await;
+        assert_eq!(rx.len(), 1);
+        assert_eq!(buf.try_lock().unwrap().get_recent(1)[0].content, "first");
+        for text in ["first", "second", "third"] {
+            assert!(rx.recv().await.unwrap().0.ends_with(text));
+        }
+        reader.await.unwrap();
+        assert_eq!(buf.lock().await.cursor(), 3);
+    }
+
     /// 기록기는 몰려온 줄을 모아 쓰되, 큐가 비면 바로 내려 써서 서버가 도는 동안에도 파일에 다 남는다
     #[tokio::test]
     async fn the_disk_writer_flushes_a_burst_while_the_server_still_runs() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("console.log");
-        let tx = spawn_disk_writer(path.clone());
+        let writer = spawn_disk_writer(path.clone());
         for i in 0..2000 {
-            tx.send(format!("line {i}")).unwrap();
+            writer.tx.send((format!("line {i}"), None)).await.unwrap();
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
@@ -1200,7 +1265,7 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "only {lines} lines reached the disk");
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        drop(tx);
+        drop(writer);
     }
 
     /// UTF-8이 아닌 줄 하나로 콘솔 읽기가 끝나지 않는다: 끝나면 파이프가 차서 서버가 멈춘다
@@ -1333,28 +1398,12 @@ mod tests {
 
     /// 명령 직전 커서로 읽으면 명령 뒤의 줄만 온다 (직전 줄이 답에 섞이지 않는다)
     #[test]
-    fn log_tail_reads_only_the_end_of_the_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("log");
-        std::fs::write(&path, "first line\nsecond\nthird\nfourth\n").unwrap();
-        let tail = |count, max| read_log_tail(&path, count, max).unwrap();
-        // 끝 14바이트 안에서 잘린 줄은 버린다
-        assert_eq!(tail(10, 14), (vec!["third".to_string(), "fourth".to_string()], 31));
-        // 시작점이 줄 머리면 그 줄은 남긴다
-        assert_eq!(tail(10, 13).0, vec!["third", "fourth"]);
-        assert_eq!(tail(10, 12).0, vec!["fourth"]);
-        assert_eq!(tail(1, 1000).0, vec!["fourth"]);
-        assert_eq!(tail(10, 1000).0.len(), 4);
-        assert!(read_log_tail(&dir.path().join("missing"), 10, 1000).is_none());
-    }
-
-    #[test]
     fn cursor_reads_only_lines_after_it() {
         let mut buffer = LogBuffer::new();
         assert!(buffer.get_since(buffer.cursor()).is_empty());
-        buffer.push(LogSource::Stdout, "Done (0.512s)!".into(), LogLevel::Info);
+        buffer.push(LogLine::new(LogSource::Stdout, "Done (0.512s)!".into(), LogLevel::Info));
         let before = buffer.cursor();
-        buffer.push(LogSource::Stdout, "There are 0 of 20 players online".into(), LogLevel::Info);
+        buffer.push(LogLine::new(LogSource::Stdout, "There are 0 of 20 players online".into(), LogLevel::Info));
         let after: Vec<_> = buffer.get_since(before).into_iter().map(|l| l.content).collect();
         assert_eq!(after, vec!["There are 0 of 20 players online"]);
     }
@@ -1364,10 +1413,13 @@ mod tests {
     fn test_log_buffer_ring() {
         let mut buffer = LogBuffer::with_capacity(5);
         for i in 0..10 {
-            buffer.push(LogSource::Stdout, format!("line {}", i), LogLevel::Info);
+            buffer.push(LogLine::new(LogSource::Stdout, format!("line {}", i), LogLevel::Info));
         }
         let kept: Vec<_> = buffer.get_recent(100).into_iter().map(|l| (l.id, l.content)).collect();
         assert_eq!(kept, (5..10).map(|i| (i, format!("line {i}"))).collect::<Vec<_>>());
+        assert_eq!(buffer.get_since(0).len(), 5);
+        assert_eq!(buffer.get_since(8)[0].content, "line 8");
+        assert!(buffer.get_since(u64::MAX).is_empty());
     }
 
     /// `get_since(id)`는 그 번호부터(포함) 돌려준다. 아직 없는 번호면 빈 목록
@@ -1375,7 +1427,7 @@ mod tests {
     fn test_log_buffer_get_since_returns_from_id_inclusive() {
         let mut buffer = LogBuffer::new();
         for content in ["first", "second", "third"] {
-            buffer.push(LogSource::Stdout, content.into(), LogLevel::Info);
+            buffer.push(LogLine::new(LogSource::Stdout, content.into(), LogLevel::Info));
         }
         let contents = |since| buffer.get_since(since).into_iter().map(|l| l.content).collect::<Vec<_>>();
         assert_eq!(contents(0), ["first", "second", "third"]);
@@ -1388,11 +1440,11 @@ mod tests {
     fn test_log_buffer_polling_sequence_no_missing_lines() {
         let mut buffer = LogBuffer::new();
         for i in 0..3 {
-            buffer.push(LogSource::Stdout, format!("line{i}"), LogLevel::Info);
+            buffer.push(LogLine::new(LogSource::Stdout, format!("line{i}"), LogLevel::Info));
         }
         let since_id = buffer.get_since(0).last().unwrap().id + 1;
-        buffer.push(LogSource::Stdout, "line3".into(), LogLevel::Info);
-        buffer.push(LogSource::Stdout, "line4".into(), LogLevel::Info);
+        buffer.push(LogLine::new(LogSource::Stdout, "line3".into(), LogLevel::Info));
+        buffer.push(LogLine::new(LogSource::Stdout, "line4".into(), LogLevel::Info));
         let poll2: Vec<_> = buffer.get_since(since_id).into_iter().map(|l| l.content).collect();
         assert_eq!(poll2, ["line3", "line4"]);
     }

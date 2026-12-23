@@ -310,7 +310,7 @@ impl ManagedProcess {
         buf.next_id = history.last().map(|l| l.id + 1).unwrap_or(0);
         buf.lines.extend(history);
         if let Some(msg) = notice {
-            buf.push(LogSource::System, msg, LogLevel::Info);
+            buf.push(LogLine::new(LogSource::System, msg, LogLevel::Info));
         }
         // 다시 붙었다는 안내는 남기지 않는다 (데몬을 켤 때마다 쌓인다). 이 뒤로 데몬이 넣는 줄만 세션 로그에 덧붙인다
         buf.session_log = Some(info.log.clone());
@@ -325,56 +325,8 @@ impl ManagedProcess {
         let tail = {
             let buf = log_buffer.clone();
             let path = info.log.clone();
-            let ended = ended_rx;
-            tokio::spawn(async move {
-                let mut partial: Vec<u8> = Vec::new();
-                // 연 파일을 계속 쓴다: 서버마다 100ms마다 파일을 다시 열지 않게
-                let mut follow = Some(Follow { path, file: None, pos: offset });
-                loop {
-                    let stopped = *ended.borrow();
-                    let Some(mut reading) = follow.take() else { break };
-                    let chunk = tokio::task::spawn_blocking(move || {
-                        let bytes = reading.read_new();
-                        (reading, bytes)
-                    })
-                    .await
-                    .ok();
-                    let chunk = chunk.and_then(|(kept, bytes)| {
-                        follow = Some(kept);
-                        bytes
-                    });
-                    if let Some(bytes) = chunk {
-                        partial.extend_from_slice(&bytes);
-                        // 줄마다 버퍼를 앞으로 당기지 않는다: 위치만 옮기며 자르고, 남은 꼬리는 끝에서 한 번만 정리한다
-                        let mut start = 0;
-                        while let Some(nl) = partial[start..].iter().position(|b| *b == b'\n') {
-                            let raw = String::from_utf8_lossy(&partial[start..start + nl + 1]);
-                            start += nl + 1;
-                            let raw = raw.trim_end_matches(['\r', '\n']);
-                            if buf.lock().await.take_own(raw) {
-                                continue;
-                            }
-                            let mut line = parse_disk_log_line(0, raw);
-                            line.level = match line.source {
-                                LogSource::System => line.level,
-                                source => {
-                                    let level = parse_log_level(&line.content, regex.as_ref());
-                                    if source == LogSource::Stderr && level == LogLevel::Info { LogLevel::Warn } else { level }
-                                }
-                            };
-                            let mut buf = buf.lock().await;
-                            if !(line.source == LogSource::Stdout && buf.take_echo(&line.content)) {
-                                buf.push_at(line.timestamp, line.source, line.content, line.level);
-                            }
-                        }
-                        partial.drain(..start);
-                    }
-                    if stopped {
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                }
-            })
+            let follow = Follow { path, file: None, pos: offset };
+            tokio::spawn(follow.run(buf, ended_rx, regex))
         };
 
         // 종료 감시: exit.json이 생기거나 러너가 사라지면 끝
@@ -391,7 +343,8 @@ impl ManagedProcess {
                     if exit.is_some() || !crate::supervisor::process::is_process_alive(runner_pid) {
                         *exit_slot.lock().unwrap_or_else(|e| e.into_inner()) = exit.as_ref().map(ProcessExit::from);
                         if exit.is_none() {
-                            buf.lock().await.push(LogSource::System, "saba-runner exited without an exit record".into(), LogLevel::Warn);
+                            let line = LogLine::new(LogSource::System, "saba-runner exited without an exit record".into(), LogLevel::Warn);
+                            record_line(&buf, line, false).await;
                         }
                         let _ = ended_tx.send(true);
                         let _ = tail.await; // 마지막 출력까지 버퍼에 옮긴 뒤 끝났다고 알린다
@@ -404,7 +357,7 @@ impl ManagedProcess {
 
         let token_for_interrupt = token.clone();
         // stdin: 러너 포트로 한 줄씩. 연결이 끊기면 다음 명령 때 다시 붙는다.
-        let (stdin_tx, mut stdin_rx) = mpsc::channel::<super::StdinLine>(256);
+        let (stdin_tx, mut stdin_rx) = mpsc::channel::<super::StdinLine>(STDIN_QUEUE_LINES);
         {
             let port = info.port;
             tokio::spawn(async move {
@@ -486,6 +439,9 @@ async fn connect_stdin(port: u16, token: &str) -> Option<tokio::net::TcpStream> 
     Some(stream)
 }
 
+/// 출력이 몰려도 한 번에 세션 로그 전체를 복사하지 않는다.
+const FOLLOW_CHUNK: usize = 256 * 1024;
+
 /// 따라 읽는 세션 로그와 다음에 읽을 자리
 struct Follow {
     path: PathBuf,
@@ -494,36 +450,90 @@ struct Follow {
 }
 
 impl Follow {
+    async fn run(mut self, buf: Arc<Mutex<LogBuffer>>, ended: watch::Receiver<bool>, regex: Option<Regex>) {
+        let mut partial = Vec::new();
+        loop {
+            let stopped = *ended.borrow();
+            let Ok((follow, chunk)) = tokio::task::spawn_blocking(move || {
+                let bytes = self.read_new();
+                (self, bytes)
+            }).await else { break };
+            self = follow;
+            if let Some(bytes) = chunk {
+                let full = bytes.len() == FOLLOW_CHUNK;
+                partial.extend_from_slice(&bytes);
+                let mut start = 0;
+                while let Some(nl) = partial[start..].iter().position(|b| *b == b'\n') {
+                    let raw = String::from_utf8_lossy(&partial[start..start + nl]);
+                    start += nl + 1;
+                    let raw = raw.trim_end_matches('\r');
+                    let mut line = parse_disk_log_line(0, raw);
+                    if line.source != LogSource::System {
+                        line.level = output_level(line.source, &line.content, regex.as_ref());
+                    }
+                    let mut log = buf.lock().await;
+                    if log.take_own(raw) || (line.source == LogSource::Stdout && log.take_echo(&line.content)) {
+                        continue;
+                    }
+                    log.push(line);
+                }
+                partial.drain(..start);
+                // 종료 시에는 넘긴 파일 끝과 새 파일을 모두 비운 뒤에만 멈춘다.
+                if full || stopped {
+                    continue;
+                }
+            } else if stopped {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+
     /// 지난번 뒤로 쓴 바이트. 없으면 None.
     /// 러너가 파일을 앞 조각으로 넘겼으면(`saba_runner::session_log_piece`) 쥐고 있던 파일을 끝까지 읽은 다음 새 파일을 처음부터 읽는다
     fn read_new(&mut self) -> Option<Vec<u8>> {
         if self.file.is_none() {
             self.file = std::fs::File::open(&self.path).ok();
         }
-        let mut bytes = self.file.as_mut().and_then(|f| read_from(f, self.pos));
-        // 넘긴 뒤의 새 파일은 읽던 자리보다 짧다 (새 파일이 0.1초 안에 상한만큼 자라지는 않는다)
-        if bytes.is_none() && std::fs::metadata(&self.path).is_ok_and(|m| m.len() < self.pos) {
-            self.file = std::fs::File::open(&self.path).ok();
-            self.pos = 0;
-            bytes = self.file.as_mut().and_then(|f| read_from(f, 0));
+        let file = self.file.as_mut()?;
+        let opened = file.metadata().ok()?;
+        if opened.len() > self.pos {
+            return read_from(file, &mut self.pos, opened.len());
         }
-        self.pos += bytes.as_ref().map_or(0, |b| b.len() as u64);
-        bytes
+
+        // 읽는 동안 러너가 파일을 넘겼으면 새 조각이 이미 이전 조각만큼 자랐을 수 있다.
+        let live = std::fs::metadata(&self.path).ok()?;
+        if live.len() == self.pos
+            && live.modified().ok() == opened.modified().ok()
+            && live.created().ok() == opened.created().ok()
+        {
+            return None;
+        }
+        // 두 조회 사이에 같은 파일에 덧붙인 경우에는 이어 읽는다.
+        let end = file.metadata().ok()?.len();
+        if end > self.pos {
+            return read_from(file, &mut self.pos, end);
+        }
+        self.file = Some(std::fs::File::open(&self.path).ok()?);
+        self.pos = 0;
+        read_from(self.file.as_mut()?, &mut self.pos, live.len())
     }
 }
 
-/// `pos`부터 파일 끝까지. 새 내용이 없으면 None.
-fn read_from(file: &mut std::fs::File, pos: u64) -> Option<Vec<u8>> {
-    if file.metadata().ok()?.len() <= pos {
+/// 읽기를 시작할 때 정한 끝까지 한 조각만 읽는다. 이후의 출력은 다음 조각에서 읽는다.
+fn read_from(file: &mut std::fs::File, pos: &mut u64, end: u64) -> Option<Vec<u8>> {
+    let len = end.saturating_sub(*pos).min(FOLLOW_CHUNK as u64);
+    if len == 0 {
         return None;
     }
-    file.seek(SeekFrom::Start(pos)).ok()?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
+    file.seek(SeekFrom::Start(*pos)).ok()?;
+    let mut bytes = vec![0; len as usize];
+    file.read_exact(&mut bytes).ok()?;
+    *pos += len;
     Some(bytes)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
@@ -691,6 +701,7 @@ mod tests {
     }
 
     /// 시간 안에 서버를 띄우지 못한 러너는 그 자식까지 끝낸다: 늦게 뜬 서버 옆에 두 번째 서버가 뜨지 않게
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_runner_that_never_reports_is_stopped_with_its_server() {
         let tmp = tempfile::tempdir().unwrap();
@@ -713,6 +724,7 @@ mod tests {
     }
 
     /// 서버만 띄우고 보고 없이 먼저 죽은 러너도 그 서버를 남기지 않는다
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_runner_that_dies_without_reporting_does_not_leave_its_server() {
         let tmp = tempfile::tempdir().unwrap();
@@ -731,6 +743,7 @@ mod tests {
     }
 
     /// 데몬이 떨어졌다 다시 붙어도 콘솔 기록과 stdin이 이어지고, 끝나면 종료 기록이 남는다
+    #[cfg(unix)]
     #[tokio::test]
     async fn runner_keeps_console_and_stdin_across_reattach() {
         let Some(runner) = runner_binary() else {
@@ -775,6 +788,7 @@ mod tests {
     }
 
     /// 모듈이 [launch] log_files로 밝힌 파일 로그도 콘솔에 합쳐진다
+    #[cfg(unix)]
     #[tokio::test]
     async fn declared_log_files_join_the_console() {
         let Some(runner) = runner_binary() else {
@@ -958,29 +972,61 @@ mod tests {
         assert_eq!(left, ["20260102-000000.log"]);
     }
 
-    // 러너가 세션 로그를 앞 조각으로 넘겨도 콘솔은 넘기기 전의 마지막 줄과 새 파일의 줄을 빠짐없이 차례로 받는다
     #[test]
-    fn following_continues_across_a_rotated_session_log() {
+    fn a_burst_of_session_output_is_read_in_bounded_chunks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("session.log");
+        let expected = "출력\n".repeat(100_000).into_bytes();
+        std::fs::write(&path, &expected).unwrap();
+        let mut follow = Follow { path, file: None, pos: 0 };
+        let mut seen = follow.read_new().unwrap();
+        assert!(seen.len() < expected.len());
+        while let Some(chunk) = follow.read_new() {
+            seen.extend_from_slice(&chunk);
+        }
+        assert_eq!(seen, expected);
+    }
+
+    #[test]
+    fn rotating_to_an_equal_or_larger_session_piece_keeps_its_first_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("session.log");
+        let mut old = std::fs::File::create(&path).unwrap();
+        std::io::Write::write_all(&mut old, b"old\n").unwrap();
+        old.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000)).unwrap();
+        drop(old);
+        let mut follow = Follow { path: path.clone(), file: None, pos: 0 };
+        assert_eq!(follow.read_new().unwrap(), b"old\n");
+        std::fs::rename(&path, saba_runner::session_log_piece(&path, 2)).unwrap();
+        std::fs::write(&path, b"new\n").unwrap();
+        assert_eq!(follow.read_new().unwrap(), b"new\n");
+        assert!(follow.read_new().is_none());
+        std::fs::rename(&path, saba_runner::session_log_piece(&path, 1)).unwrap();
+        std::fs::write(&path, b"new first\nnew last\n").unwrap();
+        assert_eq!(follow.read_new().unwrap(), b"new first\nnew last\n");
+        assert!(follow.read_new().is_none());
+    }
+
+    // 러너가 세션 로그를 앞 조각으로 넘겨도 콘솔은 넘기기 전의 마지막 줄과 새 파일의 줄을 빠짐없이 차례로 받는다
+    #[tokio::test]
+    async fn following_continues_across_a_rotated_session_log() {
         use std::io::Write;
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("session.log");
-        let mut follow = Follow { path: path.clone(), file: None, pos: 0 };
-        let mut seen = Vec::new();
-        let mut read = |follow: &mut Follow| {
-            while let Some(bytes) = follow.read_new() {
-                seen.extend(bytes);
-            }
-        };
-
         let mut old = std::fs::File::create(&path).unwrap();
         old.write_all(b"one\ntwo\n").unwrap();
-        read(&mut follow);
+        let mut follow = Follow { path: path.clone(), file: None, pos: 0 };
+        assert_eq!(follow.read_new().unwrap(), b"one\ntwo\n");
+
         old.write_all(b"three\n").unwrap();
         std::fs::rename(&path, saba_runner::session_log_piece(&path, 1)).unwrap();
         std::fs::write(&path, b"four\n").unwrap();
-        read(&mut follow);
-
-        assert_eq!(String::from_utf8(seen).unwrap(), "one\ntwo\nthree\nfour\n");
+        // 종료 신호가 이미 왔어도 이전 파일의 끝과 다음 파일을 모두 읽는다.
+        let buf = Arc::new(Mutex::new(LogBuffer::new()));
+        let (_tx, stopped) = watch::channel(true);
+        follow.run(buf.clone(), stopped, None).await;
+        let lines = buf.lock().await.get_since(0);
+        assert_eq!(lines.iter().map(|l| l.content.as_str()).collect::<Vec<_>>(), ["three", "four"]);
     }
 }
 

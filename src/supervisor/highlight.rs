@@ -73,6 +73,16 @@ pub struct Highlighter {
 }
 
 impl Highlighter {
+    /// 서버 콘솔과 데몬 로그가 같은 형식의 UTF-16 구간을 보낸다.
+    pub(crate) fn add_spans(&self, lines: &mut [serde_json::Value], field: &str) {
+        for line in lines {
+            if let Some(obj) = line.as_object_mut() {
+                let text = obj.get(field).and_then(serde_json::Value::as_str).unwrap_or_default();
+                obj.insert("spans".into(), serde_json::json!(self.spans(text)));
+            }
+        }
+    }
+
     /// 모듈 규칙 + 공통 규칙. 쓸 수 없는 모듈 규칙은 경고만 남기고 뺀다
     pub fn new(module: &str, rules: &[HighlightRule]) -> Self {
         let mut ordered: Vec<&HighlightRule> = rules.iter().collect();

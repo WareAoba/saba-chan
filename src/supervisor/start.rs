@@ -1033,6 +1033,7 @@ mod tests {
     }
 
     /// 준비 알림을 기다린다 (그 인스턴스의 것만)
+    #[cfg(unix)]
     async fn ready_event(sub: &mut crate::events::Subscription, id: &str) -> Value {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {

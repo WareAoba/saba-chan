@@ -1,7 +1,16 @@
 use serde::{Deserialize, Serialize};
 use sysinfo::System;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// 2초 감시는 추적 중인 PID와 자동 감지 후보만 필요하다. 서버를 옮길 때는 모두 본다
+#[derive(Debug, PartialEq)]
+pub enum ProcessScan {
+    Skip,
+    Pids,
+    Detect(Vec<String>),
+    All,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RunningProcess {
     pub pid: u32,
     pub name: String,
@@ -16,28 +25,44 @@ pub struct RunningProcess {
 
 /// 크로스 플랫폼: 실행 중인 모든 프로세스 목록 가져오기
 pub fn get_running_processes() -> Vec<RunningProcess> {
+    snapshot(&mut None, ProcessScan::All)
+}
+
+fn snapshot(system: &mut Option<System>, scan: ProcessScan) -> Vec<RunningProcess> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
     // 감시 루프가 2초마다 부른다. Windows는 목록을 들고 있어 `OnlyIfNotSet`이 새로 뜬 프로세스의 경로·커맨드라인만 읽는다
     // (매번 모든 프로세스를 열어 읽는 비용이 크다). 끝난 프로세스는 refresh가 빼고, PID 재사용은 시작 시각으로 가린다.
     // Unix는 런처가 같은 PID로 서버를 exec하면 실행 정보가 바뀌므로 매번 읽는다 (/proc 읽기라 싸다)
     // sysinfo가 지원하지 않는 OS면 System을 만들지 못한다: 목록을 비워 둔다
-    static SYSTEM: std::sync::LazyLock<std::sync::Mutex<Option<System>>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(System::new().ok()));
-    let mut guard = SYSTEM.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(sys) = guard.as_mut() else { return Vec::new() };
+    if system.is_none() {
+        *system = System::new().ok();
+    }
+    let Some(sys) = system.as_mut() else { return Vec::new() };
     let update = if cfg!(windows) { UpdateKind::OnlyIfNotSet } else { UpdateKind::Always };
-    // 기본 refresh_processes()는 커맨드라인·작업 폴더를 읽지 않는다: 자동 감지(cmd_patterns, 주인 가리기)에 필요하다
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing().with_exe(update).with_cmd(update).with_cwd(update),
-    );
-    
+    // 런처가 종료되면 러너가 새 PID를 알려 준다. 기존 추적 PID로 한정하지 않는다
+    let mut kind = ProcessRefreshKind::nothing().without_tasks();
+    if scan != ProcessScan::Pids {
+        kind = kind.with_exe(update).with_cmd(update).with_cwd(update);
+    }
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+
     let processes: Vec<RunningProcess> = sys.processes()
         .iter()
         .map(|(pid, process)| {
+            let pid = pid.as_u32();
+            if scan == ProcessScan::Pids {
+                return RunningProcess { pid, ..Default::default() };
+            }
+            let name = process.name().to_string_lossy();
+            if let ProcessScan::Detect(names) = &scan {
+                let lower = name.to_lowercase();
+                if !names.iter().any(|pattern| lower.contains(pattern)) {
+                    return RunningProcess { pid, ..Default::default() };
+                }
+            }
             RunningProcess {
-                pid: pid.as_u32(),
-                name: process.name().to_string_lossy().into_owned(),
+                pid,
+                name: name.into_owned(),
                 executable_path: process.exe().and_then(|p| p.to_str()).map(String::from),
                 cmd: process.cmd().iter().map(|arg| arg.to_string_lossy().into_owned()).collect(),
                 cwd: process.cwd().and_then(|p| p.to_str()).map(String::from),
@@ -148,17 +173,33 @@ pub fn find_by_name_and_cmd_in<'a>(processes: &'a [RunningProcess], name: &str, 
         .collect()
 }
 
-// ── Async wrappers ─────────────────────────────────────────
-// sysinfo 시스템 콜은 동기적으로 OS 프로세스 테이블 전체를 스캔합니다.
-// tokio 워커 스레드에서 직접 호출하면 런타임 전체가 블로킹되므로,
-// spawn_blocking을 통해 전용 블로킹 스레드풀에서 실행합니다.
+/// 2초 감시 작업만 이전 스캔의 프로세스 목록을 보관한다.
+#[derive(Default)]
+pub struct ProcessMonitor {
+    system: Option<System>,
+}
 
-/// `get_running_processes`의 비동기 래퍼.
-/// write lock 밖에서 한 번 호출하여 snapshot을 만들고, lock 안에서 snapshot 기반 검색을 사용합니다.
-pub async fn get_running_processes_async() -> Vec<RunningProcess> {
-    tokio::task::spawn_blocking(get_running_processes)
-        .await
-        .unwrap_or_default()
+impl ProcessMonitor {
+    /// 감독기 쓰기 잠금 밖에서 감시에 필요한 정보만 수집한다.
+    pub async fn scan(&mut self, scan: ProcessScan) -> anyhow::Result<Vec<RunningProcess>> {
+        let mut system = self.system.take();
+        if scan == ProcessScan::Skip {
+            // Windows에서 sysinfo가 쥔 프로세스 핸들을 놓는다. 이미 비어 있으면 작업을 띄우지 않는다.
+            if let Some(system) = system {
+                tokio::task::spawn_blocking(move || drop(system)).await?;
+            }
+            return Ok(Vec::new());
+        }
+        let (system, processes) = tokio::task::spawn_blocking(move || {
+            let processes = snapshot(&mut system, scan);
+            (system, processes)
+        })
+        .await?;
+        self.system = system;
+        // 데몬 자신조차 보이지 않는 조회 실패를 서버 전체 종료로 오인하지 않는다
+        anyhow::ensure!(!processes.is_empty(), "process list is empty");
+        Ok(processes)
+    }
 }
 
 #[cfg(test)]
@@ -166,29 +207,45 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
+    #[tokio::test]
+    async fn skipping_scans_releases_process_handles_and_allows_a_later_scan() {
+        let mut monitor = ProcessMonitor::default();
+        let listed = monitor.scan(ProcessScan::Pids).await.unwrap();
+        assert!(is_running_in(&listed, std::process::id()));
+        assert!(monitor.system.is_some());
+        for _ in 0..2 {
+            assert!(monitor.scan(ProcessScan::Skip).await.unwrap().is_empty());
+            assert!(monitor.system.is_none());
+        }
+        let listed = monitor.scan(ProcessScan::Pids).await.unwrap();
+        assert!(is_running_in(&listed, std::process::id()));
+    }
+
     /// 목록을 들고 있어도 나중에 뜬 프로세스는 커맨드라인까지 잡히고, 끝난 프로세스는 빠진다
     #[cfg(unix)]
     #[test]
     fn a_later_process_is_listed_with_its_command_and_drops_out_after_it_ends() {
-        get_running_processes();
+        let mut system = None;
+        snapshot(&mut system, ProcessScan::All);
         let mut child = std::process::Command::new("sleep").arg("31.4159").spawn().unwrap();
         let pid = child.id();
-        let listed = get_running_processes().into_iter().find(|p| p.pid == pid).expect("new process listed");
+        let listed = snapshot(&mut system, ProcessScan::All).into_iter().find(|p| p.pid == pid).expect("new process listed");
         assert!(listed.cmd.iter().any(|a| a == "31.4159"), "{:?}", listed.cmd);
         child.kill().unwrap();
         child.wait().unwrap();
-        assert!(get_running_processes().iter().all(|p| p.pid != pid));
+        assert!(snapshot(&mut system, ProcessScan::All).iter().all(|p| p.pid != pid));
     }
 
     /// 런처가 같은 PID로 실제 서버를 exec하면 다음 스캔에서 바뀐 커맨드라인이 보인다
     #[cfg(unix)]
     #[test]
     fn a_launcher_that_execs_the_server_shows_the_new_command() {
+        let mut system = None;
         let mut child = std::process::Command::new("sh").args(["-c", "sleep 0.5; exec sleep 27.1828"]).spawn().unwrap();
         let pid = child.id();
-        assert!(get_running_processes().iter().any(|p| p.pid == pid));
+        assert!(snapshot(&mut system, ProcessScan::All).iter().any(|p| p.pid == pid));
         std::thread::sleep(std::time::Duration::from_millis(1500));
-        let listed = get_running_processes().into_iter().find(|p| p.pid == pid).expect("still listed");
+        let listed = snapshot(&mut system, ProcessScan::All).into_iter().find(|p| p.pid == pid).expect("still listed");
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(listed.cmd.iter().any(|a| a == "27.1828"), "{:?}", listed.cmd);

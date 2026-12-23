@@ -30,7 +30,10 @@ class MacApp(unittest.TestCase):
         self.assertEqual(app.name, "Saba-chan.app")
         # 공유 모듈 파일은 데몬이 자기 안의 판으로 데이터 폴더에 맞춘다 (`plugin::ensure_shared_modules`): 묶음에 넣지 않는다
         self.assertEqual(macos, sorted(package_macos.EXES))
-        self.assertTrue(all(modes[e] == 0o755 for e in package_macos.EXES), modes)
+        with self.subTest("번들의 실행 권한"):
+            if sys.platform == "win32":
+                self.skipTest("Windows 파일 시스템에서는 POSIX 실행 비트를 확인할 수 없다")
+            self.assertTrue(all(modes[e] == 0o755 for e in package_macos.EXES), modes)
         self.assertEqual(plist["CFBundleExecutable"], "saba-chan-gui")
         self.assertEqual(plist["CFBundleIdentifier"], "com.saba-chan.app")
         # 짧은 버전은 그대로, CFBundleVersion은 숫자만

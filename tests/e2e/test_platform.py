@@ -15,6 +15,11 @@ from harness.paths import IS_WINDOWS
 DONE = r"Done \([^)]+\)!"
 
 
+def test_sandbox_disables_auto_updates_and_the_remote_port(daemon):
+    assert daemon.api.ok("GET", "/api/updates/config")["config"]["enabled"] is False
+    assert daemon.api.ok("GET", "/api/remote/settings")["enabled"] is False
+
+
 def _session_log_text(folder_or_data) -> str:
     return "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in folder_or_data.rglob("logs/sessions/*.log"))
 

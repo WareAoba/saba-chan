@@ -8,6 +8,10 @@ use std::path::{Path as FsPath, PathBuf};
 
 use crate::ipc::{CommandRequest, IPCServer};
 use crate::backup::{self, BackupInfo, BackupKind};
+use crate::supervisor::managed_process::ManagedProcess;
+
+mod autosave;
+pub(crate) use autosave::resume_interrupted;
 
 pub(crate) const DEFAULT_KEEP: usize = 10;
 /// 원격(디스코드·챗봇)이 만드는 백업의 종류별 상한. 원격 백업은 정리하지 않으므로 끝없이 쌓이지 않게 막는다
@@ -92,8 +96,13 @@ fn rejected(reply: &str, failures: &[String]) -> Option<String> {
 /// 켜진 서버의 자동 저장을 멈추고 저장한다. 서버가 명령을 거절하면(명령 답이 실패 모양) 백업을 만들지 않는다.
 /// 저장 완료 줄이 선언돼 있으면 저장 명령을 보낸 뒤의 콘솔에 그 줄이 나올 때까지 기다리고, 나오지 않으면 백업을 만들지 않는다.
 /// 선언이 없으면 예전처럼 3초 기다린다
-async fn save_for_backup(state: &IPCServer, id: &str, spec: &crate::module_loader::ModuleBackup, failures: &[String]) -> Result<(), SaveNotDone> {
-    let proc = state.supervisor.read().await.managed_store.get(id).await;
+async fn save_for_backup(
+    state: &IPCServer,
+    id: &str,
+    spec: &crate::module_loader::ModuleBackup,
+    failures: &[String],
+    proc: Option<&ManagedProcess>,
+) -> Result<(), SaveNotDone> {
     let done = spec.save_done_pattern.as_deref().and_then(|p| match regex::Regex::new(p) {
         Ok(re) => Some(re),
         Err(e) => {
@@ -104,7 +113,7 @@ async fn save_for_backup(state: &IPCServer, id: &str, spec: &crate::module_loade
     let mut confirmed = false;
     for cmd in [spec.pause_command.as_deref(), spec.save_command.as_deref()].into_iter().flatten() {
         let is_save = Some(cmd) == spec.save_command.as_deref();
-        let cursor = match &proc {
+        let cursor = match proc {
             Some(p) => Some(p.console_cursor().await),
             None => None,
         };
@@ -125,7 +134,7 @@ async fn save_for_backup(state: &IPCServer, id: &str, spec: &crate::module_loade
             return Err(SaveNotDone::Rejected { command: cmd.to_string(), reason });
         }
         let Some(done) = done_here else { continue };
-        let (Some(p), Some(mut next)) = (&proc, cursor) else {
+        let (Some(p), Some(mut next)) = (proc, cursor) else {
             // 콘솔을 볼 수 없는 서버(RCON 등): 답에 없으면 확인할 길이 없다
             return Err(SaveNotDone::Unconfirmed { command: cmd.to_string() });
         };
@@ -202,9 +211,13 @@ fn server_base(instance: &crate::instance::ServerInstance, instance_dir: &FsPath
 
 /// 모듈이 `[backup]`을 선언하지 않았으면 Ok(None)
 async fn plan(state: &IPCServer, id: &str) -> Result<Option<Plan>, Failure> {
+    plan_for(state, id, None).await
+}
+
+async fn plan_for(state: &IPCServer, id: &str, proposed: Option<&crate::instance::ServerInstance>) -> Result<Option<Plan>, Failure> {
     let (spec, base, dir, keep, hook_call, lookup, boundary, module_name) = {
         let supervisor = state.supervisor.read().await;
-        let Some(instance) = supervisor.instance_store.get(id).cloned() else {
+        let Some(instance) = proposed.or_else(|| supervisor.instance_store.get(id)).cloned() else {
             return Err(Failure::instance_not_found(id));
         };
         let module = supervisor.module_loader.get_module(&instance.module_name).ok();
@@ -273,7 +286,16 @@ async fn plan(state: &IPCServer, id: &str) -> Result<Option<Plan>, Failure> {
 
 /// 이 인스턴스의 백업이 담는 경로 (지금 없는 것 포함). 모듈이 `[backup]`을 선언하지 않았거나 경로를 알 수 없으면 빈 목록
 pub(crate) async fn backup_targets(state: &IPCServer, id: &str) -> Vec<PathBuf> {
-    plan(state, id).await.ok().flatten().map(|plan| plan.targets).unwrap_or_default()
+    checked_targets(state, id).await.unwrap_or_default()
+}
+
+/// 파일을 덮을 때는 경로를 조회하지 못한 경우를 빈 목록으로 간주하지 않는다.
+pub(super) async fn checked_targets(state: &IPCServer, id: &str) -> Result<Vec<PathBuf>, Failure> {
+    Ok(plan(state, id).await?.map(|plan| plan.targets).unwrap_or_default())
+}
+
+pub(super) async fn proposed_targets(state: &IPCServer, instance: &crate::instance::ServerInstance) -> Result<Vec<PathBuf>, Failure> {
+    Ok(plan_for(state, &instance.id, Some(instance)).await?.map(|plan| plan.targets).unwrap_or_default())
 }
 
 /// 백업 하나를 만들고 오래된 자동 백업을 정리한다. 백업할 것이 없으면 Ok(None).
@@ -344,10 +366,23 @@ async fn bare_plan(state: &IPCServer, id: &str) -> Result<Plan, Failure> {
     })
 }
 
+fn begin_backup(state: &IPCServer) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, Failure> {
+    // 먼저 등록해야 종료 쪽이 확인과 등록 사이에 백업이 끝난 것으로 보지 않는다.
+    state
+        .update_state
+        .backups
+        .clone()
+        .try_read_owned()
+        .ok()
+        .filter(|_| !state.stop_requested.is_cancelled() && !state.update_state.updater_launched())
+        .ok_or_else(|| Failure::coded(StatusCode::CONFLICT, "backup_busy", "The daemon is shutting down"))
+}
+
 /// `protect`: 정리에서 빼 둘 백업 이름 (복원 중인 백업)
 /// `also`: 지금 설정이 가리키지 않아도 함께 담을 경로 (복원이 덮을 경로). 없는 것과 이미 담는 경로와 겹치는 것은 뺀다.
 /// 결과는 시작 전에 실패한 것(모듈 hook 등)까지 `backup.done`으로 알린다
 async fn take_backup_locked(state: &IPCServer, id: &str, kind: BackupKind, protect: Option<String>, also: &[PathBuf]) -> Result<Option<BackupInfo>, Failure> {
+    let _active = begin_backup(state)?;
     let result = make_backup(state, id, kind, protect, also).await;
     announce_done(state, id, kind, &result).await;
     result
@@ -363,6 +398,8 @@ async fn make_backup(state: &IPCServer, id: &str, kind: BackupKind, protect: Opt
         None if !also.is_empty() => bare_plan(state, id).await?,
         None => return Ok(None),
     };
+    // 실행 중인 월드를 빠뜨리고 다음 월드나 설정 파일만 담은 백업을 성공으로 남기지 않는다.
+    super::shared_folder::check_running_backup(state, id, &plan.targets).await?;
     add_paths(&mut plan.paths, also);
     if plan.paths.is_empty() {
         return Ok(None);
@@ -384,9 +421,22 @@ async fn make_backup(state: &IPCServer, id: &str, kind: BackupKind, protect: Opt
     // 정지·재시작은 작업 잠금을 기다리지 않는다: 묶는 사이 꺼지거나 다시 켜졌는지 프로세스를 추적하기 시작한 시각으로 가린다.
     // 실행 세대는 정지를 요청하는 순간 오르므로(정지가 실패해도) 쓰지 않는다. PID는 런처가 끝나고 진짜 서버로 넘어갈 때
     // 같은 실행에서도 바뀐다(`replace_pid`, 시작 시각은 그대로)
-    let started = state.supervisor.read().await.tracker.get_start_time(id);
+    let (started, proc) = {
+        let sup = state.supervisor.read().await;
+        (
+            sup.tracker.get_start_time(id),
+            if live { sup.managed_store.get(id).await } else { None },
+        )
+    };
+    let pending = if let (Some(proc), Some(cmd)) = (proc.as_deref(), resume.as_deref())
+        && plan.spec.pause_command.is_some()
+    {
+        autosave::record(state, id, proc, &plan.module_name, cmd).await?
+    } else {
+        None
+    };
     let saved = if live {
-        save_for_backup(state, id, &plan.spec, &failures).await
+        save_for_backup(state, id, &plan.spec, &failures, proc.as_deref()).await
     } else {
         Ok(())
     };
@@ -410,8 +460,26 @@ async fn make_backup(state: &IPCServer, id: &str, kind: BackupKind, protect: Opt
         .and_then(|r| r)
     };
     // 묶는 사이 서버가 꺼졌으면 종료 저장이 쓰는 중인 파일을 읽었을 수 있다: 백업을 남기지 않고, 오래된 백업도 정리하지 않는다
-    let stopped = live && (!is_running(state, id).await || state.supervisor.read().await.tracker.get_start_time(id) != started);
-    let mut result = match result {
+    let stopped = if live {
+        let sup = state.supervisor.read().await;
+        let running = match proc.as_ref() {
+            Some(before) => autosave::current_run(&sup, id, before).await,
+            None => sup.is_running(id).await,
+        };
+        !running || sup.tracker.get_start_time(id) != started
+    } else {
+        false
+    };
+    // 오래된 백업 정리는 자동 저장이 다시 켜진 뒤에 한다. 그사이 꺼지거나 바뀐 서버에는 재개를 보내지 않는다.
+    let mut not_resumed = None;
+    if let Some(cmd) = resume.as_deref().filter(|_| !stopped)
+        && !autosave::resume(state, id, cmd, &failures).await
+    {
+        not_resumed = Some(cmd);
+    } else if let Some(path) = pending {
+        autosave::clear(&path).await;
+    }
+    let result = match result {
         Ok(made) if stopped => {
             tracing::warn!("'{}' stopped while it was being backed up; discarding {}", id, made.name);
             let (dir, name) = (dir.clone(), made.name.clone());
@@ -439,23 +507,17 @@ async fn make_backup(state: &IPCServer, id: &str, kind: BackupKind, protect: Opt
         }
         Err(e) => Err(e),
     };
-    // 백업이 실패했어도 자동 저장을 되돌리지 못했으면 그것도 알린다 (서버가 자동 저장이 꺼진 채 돈다).
-    // 그사이 꺼진 서버에는 보내지 않는다 (다시 켜진 서버는 자동 저장이 켜진 채 시작한다)
-    let mut not_resumed = None;
-    if let Some(cmd) = resume.as_deref().filter(|_| !stopped) {
-        // 저장 명령처럼 답의 첫 줄이 모듈의 실패 모양이면 서버가 재개를 거절한 것이다
-        let resumed = save_reply(state, id, cmd, None).await.is_some_and(|reply| {
-            let first = reply.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
-            rejected(first, &failures).is_none()
-        });
-        if !resumed {
-            tracing::warn!("Command '{}' failed after backing up '{}'; the server may not save automatically until it restarts", cmd, id);
-            // 백업은 남았어도 서버가 자동 저장을 하지 않는다: 성공으로 알리지 않는다
-            match &result {
-                Ok(made) => result = Err(AutosaveNotResumed { backup: made.name.clone() }.into()),
-                Err(_) => not_resumed = Some(cmd.to_string()),
+    // 백업은 남았어도 서버가 자동 저장을 하지 않는다: 성공으로 알리지 않는다
+    if not_resumed.is_some()
+        && let Ok(made) = &result
+    {
+        let (status, body) = backup_error(
+            &AutosaveNotResumed {
+                backup: made.name.clone(),
             }
-        }
+            .into(),
+        );
+        return Err(Failure::new(status, body));
     }
     result.map(Some).map_err(|e| {
         let (status, mut body) = backup_error(&e);
@@ -662,6 +724,7 @@ async fn find_snapshot(state: &IPCServer, id: &str, which: Option<&str>) -> Resu
 
 /// 스냅샷을 사바쨩 백업으로 적는다 (작업 잠금을 쥔 채). 없는 경로는 뺀다
 async fn keep_snapshot_locked(state: &IPCServer, id: &str, snapshot: GameSnapshot, kind: BackupKind) -> Result<BackupInfo, Failure> {
+    let _active = begin_backup(state)?;
     let dir = backups_dir(state, id).await?;
     if kind == BackupKind::Snapshot && crate::audit::current().is_relay() && remote_cap_reached(&dir, kind).await? {
         return Err(backup_limit());
@@ -899,19 +962,20 @@ pub(crate) async fn restore(state: &IPCServer, id: &str, name: String) -> Outcom
         return Err(Failure::coded(StatusCode::CONFLICT, "server_running", "Stop the server before restoring a backup"));
     }
     let work = async move {
+        let others = super::shared_folder::hold_overlapping(&state, &id).await?;
         // 게임 스냅샷은 잠깐 사바쨩 백업으로 적어 같은 복원 길(안전 백업·되돌리기)로 되돌린 뒤 그 백업을 지운다
         let response = match name.strip_prefix(SNAPSHOT_PREFIX) {
             Some(sid) => {
                 let snapshot = find_snapshot(&state, &id, Some(sid)).await?;
                 let staged = keep_snapshot_locked(&state, &id, snapshot, BackupKind::Manual).await?;
-                let restored = restore_held(&state, &id, &staged.name, &guard, true).await;
+                let restored = restore_held(&state, &id, &staged.name, &guard, &others, true).await;
                 if let Ok(dir) = backups_dir(&state, &id).await {
                     let staged = staged.name.clone();
                     let _ = tokio::task::spawn_blocking(move || backup::delete(&dir, &staged)).await;
                 }
                 restored?
             }
-            None => restore_held(&state, &id, &name, &guard, true).await?,
+            None => restore_held(&state, &id, &name, &guard, &others, true).await?,
         };
         drop(guard);
         Ok(response)
@@ -921,7 +985,14 @@ pub(crate) async fn restore(state: &IPCServer, id: &str, name: String) -> Outcom
 
 /// 작업 잠금을 쥔 채 백업 하나를 되돌린다. `safety`면 덮기 전에 지금 상태를 안전 백업으로 남긴다
 /// (설치 실패 뒤 자동 복원은 반쯤 바뀐 상태를 남길 까닭이 없어 남기지 않는다)
-pub(crate) async fn restore_held(state: &IPCServer, id: &str, name: &str, _guard: &InstanceLock, safety: bool) -> Result<Value, Failure> {
+pub(crate) async fn restore_held(
+    state: &IPCServer,
+    id: &str,
+    name: &str,
+    _guard: &InstanceLock,
+    others: &[InstanceLock],
+    safety: bool,
+) -> Result<Value, Failure> {
     let dir = backups_dir(state, id).await?;
     // 백업은 만들 때의 절대 경로로 돌아간다: 서버 폴더를 옮긴 뒤면 옛 폴더(이제 다른 인스턴스 것일 수 있다)에 쓰게 되니 거절한다
     let (mut roots, boundary, instance_dir, base, home) = {
@@ -959,6 +1030,7 @@ pub(crate) async fn restore_held(state: &IPCServer, id: &str, name: &str, _guard
     if targets.iter().any(|t| stale(t) || boundary.resolve(t).is_none() || !crate::module_paths::is_inside(t, &roots)) {
         return Err(outside());
     }
+    let _shared = super::shared_folder::hold_data_users(state, id, &targets, others).await?;
     // 지금 상태를 먼저 남긴다: 잘못 고른 백업도 되돌릴 수 있게. 지금 설정이 가리키지 않아도 복원이 덮을 경로는 함께 담는다
     // 복원할 백업은 이 안전 백업의 정리 대상에서 뺀다
     let safety = if safety { take_backup_locked(state, id, BackupKind::PreRestore, Some(name.to_string()), &targets).await?.map(|b| b.name) } else { None };
@@ -1102,6 +1174,18 @@ pub(crate) mod tests {
 
     async fn code(r: impl IntoResponse) -> String {
         crate::ipc::internal::into_internal(r).await.body["error_code"].as_str().unwrap_or_default().to_string()
+    }
+
+    #[tokio::test]
+    async fn shutdown_refuses_a_new_scheduled_backup() {
+        let (state, id, tmp) = server_with(&live_module(None), None).await;
+        std::fs::create_dir_all(tmp.path().join("server/world")).unwrap();
+        std::fs::write(tmp.path().join("server/world/level.dat"), b"data").unwrap();
+        state.request_shutdown();
+        let err = take_backup(&state, &id, BackupKind::Scheduled)
+            .await
+            .expect_err("shutdown accepted");
+        assert_eq!(err.code().as_deref(), Some("backup_busy"));
     }
 
     #[tokio::test]
@@ -2015,6 +2099,228 @@ print(json.dumps({'success': True, 'snapshots': [{'id': 'startup/backup_1', 'cre
     }
 
     #[tokio::test]
+    async fn running_world_changes_do_not_freeze_dynamic_backup_entries() {
+        use crate::service::instance::settings::update;
+        let module = NO_BACKUP.replace("schema_version = 1", "schema_version = 2");
+        let toml = format!("{module}[backup]\nhook = true\n[[settings.fields]]\nname = 'slot'\ntype = 'text'\nrestart_required = true\n");
+        let hook = r#"import json, os, sys
+c = json.load(sys.stdin)
+if sys.argv[1] == 'backup_paths':
+    slot = c.get('slot', 'one')
+    if slot == 'unknown':
+        print(json.dumps({'success': False, 'error_code': 'backup_failed'}))
+    else:
+        plugins = [p for p in os.listdir(c['working_dir']) if p.endswith('.plugin')]
+        print(json.dumps({'success': True, 'paths': [slot + '.dat', *plugins]}))
+else:
+    print(json.dumps({'success': True, 'functions': ['backup_paths']}))
+"#;
+        let (state, id, tmp) = server_with(&toml, Some(hook)).await;
+        let dir = tmp.path().join("server");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("one.dat"), b"world").unwrap();
+        std::fs::write(dir.join("old.plugin"), b"before").unwrap();
+        state.supervisor.read().await.tracker.track(&id, std::process::id());
+        let backup = || take_backup(&state, &id, BackupKind::Scheduled);
+        let change = |slot: &'static str| update(&state, &id, json!({"slot": slot}));
+        assert_eq!(change("unknown").await.unwrap_err().code().as_deref(), Some("backup_failed"));
+        // 먼저 실행한 PATCH가 경로를 묻는 동안 별도 일정 API가 바꾼 보관 개수도 유지한다.
+        let edit_schedule = async {
+            assert!(InstanceLock::try_take_for_writes(&id).is_none(), "the settings save is in progress");
+            let mut sup = tokio::time::timeout(std::time::Duration::from_secs(5), state.supervisor.write()).await.expect("backup_paths holds the daemon lock");
+            let mut current = sup.instance_store.get(&id).unwrap().clone();
+            current.backup_keep = Some(33);
+            sup.instance_store.update(&id, current).unwrap();
+        };
+        let (changed, ()) = tokio::join!(biased; change("two"), edit_schedule);
+        changed.unwrap();
+        assert_eq!(state.supervisor.read().await.instance_store.get(&id).unwrap().backup_keep, Some(33));
+        assert_eq!(backup().await.unwrap_err().code().as_deref(), Some("server_running"));
+        std::fs::remove_file(dir.join("old.plugin")).unwrap();
+        std::fs::write(dir.join("new.plugin"), b"after").unwrap();
+        change("one").await.unwrap();
+        let saved = backup().await.unwrap().unwrap();
+        let paths = backup::backed_up_paths(&backups_dir(&state, &id).await.unwrap(), &saved.name).unwrap();
+        assert!(paths.contains(&dir.join("one.dat")));
+        assert!(paths.contains(&dir.join("new.plugin")));
+    }
+
+    #[tokio::test]
+    async fn shared_external_world_blocks_only_writes_to_that_world() {
+        let module = NO_BACKUP.replace("schema_version = 1", "schema_version = 2");
+        let toml = format!(
+            "{module}
+[backup]
+paths = ['{{storage}}/{{slot}}.dat', 'settings.ini']
+[[settings.fields]]
+name = 'storage'
+type = 'file'
+restart_required = true
+[[settings.fields]]
+name = 'slot'
+type = 'text'
+restart_required = true
+[extensions.saba-core]
+data_roots = ['{{storage}}']
+"
+        );
+        let (state, id, tmp) = server_with(&toml, Some("print('{\"success\":true}')")).await;
+        let outside = tmp.path().join("shared");
+        let world = outside.join("one.dat");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(&world, b"old").unwrap();
+        let other_id = {
+            let mut sup = state.supervisor.write().await;
+            let mut own = sup.instance_store.get(&id).unwrap().clone();
+            own.module_settings.insert("storage".into(), json!(outside));
+            own.module_settings.insert("slot".into(), json!("one"));
+            own.user_settings.insert("storage".into());
+            let mut other = crate::instance::ServerInstance::new("other", "plain");
+            other.working_dir = Some(tmp.path().join("different").to_string_lossy().into_owned());
+            other.module_settings = own.module_settings.clone();
+            other.imported_settings.insert("storage".into());
+            let other_id = other.id.clone();
+            sup.instance_store.update(&id, own).unwrap();
+            sup.instance_store.add(other).unwrap();
+            other_id
+        };
+        let name = take_backup(&state, &id, BackupKind::Manual)
+            .await
+            .unwrap()
+            .unwrap()
+            .name;
+        std::fs::write(&world, b"live").unwrap();
+        let restore_world = || restore(&state, &id, name.clone());
+        let busy = InstanceLock::take(&other_id).unwrap();
+        assert_eq!(
+            restore_world().await.unwrap_err().code().as_deref(),
+            Some("instance_busy")
+        );
+        drop(busy);
+        state
+            .supervisor
+            .read()
+            .await
+            .tracker
+            .track(&other_id, std::process::id());
+        assert_eq!(
+            restore_world().await.unwrap_err().code().as_deref(),
+            Some("server_running")
+        );
+        let reset = || crate::ipc::handlers::managed::reset_server_handler(
+            Path(id.clone()),
+            State(state.clone()),
+            LooseJson(None),
+        );
+        assert_eq!(code(reset().await).await, "server_running");
+        assert_eq!(std::fs::read(&world).unwrap(), b"live");
+
+        // 재시작 전까지는 처음 켰던 파일에 계속 쓴다. 다음 실행의 이름과 폴더를 차례로 바꿔도 지킨다.
+        use crate::service::instance::settings::update;
+        update(&state, &other_id, json!({"slot": "two"})).await.unwrap();
+        assert_eq!(restore_world().await.unwrap_err().code().as_deref(), Some("server_running"));
+        // 같은 프로세스가 자동 감지로 다시 잡히면 추적을 시작한 시각만 달라진다.
+        state.supervisor.read().await.tracker.track_since(&other_id, std::process::id(), crate::utils::now_secs() + 1);
+        assert_eq!(code(reset().await).await, "server_running");
+        std::fs::write(outside.join("two.dat"), b"unrelated").unwrap();
+        let backup_other = || take_backup(&state, &other_id, BackupKind::Manual);
+        assert_eq!(backup_other().await.unwrap_err().code().as_deref(), Some("server_running"));
+        update(&state, &other_id, json!({"storage": tmp.path().join("moved")})).await.unwrap();
+        assert_eq!(backup_other().await.unwrap_err().code().as_deref(), Some("server_running"));
+        assert_eq!(code(reset().await).await, "server_running");
+        assert_eq!(restore_world().await.unwrap_err().code().as_deref(), Some("server_running"));
+        assert_eq!(std::fs::read(&world).unwrap(), b"live");
+
+        // 새 서버가 처음부터 다른 월드로 떴으면 예전 서버의 파일은 막지 않는다.
+        state.supervisor.read().await.tracker.untrack(&other_id);
+        update(&state, &other_id, json!({"storage": outside})).await.unwrap();
+        state.supervisor.read().await.tracker.track(&other_id, 4_000_001);
+        restore_world().await.unwrap();
+        assert_eq!(std::fs::read(&world).unwrap(), b"old");
+        assert_eq!(std::fs::read(outside.join("two.dat")).unwrap(), b"unrelated");
+
+        // 다음 실행의 경로도 설정을 저장하는 순간부터 보호한다.
+        update(&state, &other_id, json!({"slot": "one"})).await.unwrap();
+        assert_eq!(restore_world().await.unwrap_err().code().as_deref(), Some("server_running"));
+        assert_eq!(backup_other().await.unwrap_err().code().as_deref(), Some("server_running"));
+        update(&state, &other_id, json!({"slot": "two"})).await.unwrap();
+        assert!(backup_other().await.unwrap().is_some());
+        restore_world().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn restore_and_reset_guard_legacy_overlapping_server_folders() {
+        let (state, id, tmp) = server_with(NO_BACKUP, None).await;
+        let mut other = crate::instance::ServerInstance::new("other", "plain");
+        other.working_dir = Some(tmp.path().join("server").join("world").to_string_lossy().into_owned());
+        let other_id = other.id.clone();
+        state.supervisor.write().await.instance_store.add(other).unwrap();
+
+        let reset = || {
+            let (state, id) = (state.clone(), id.clone());
+            async move {
+                code(
+                    crate::ipc::handlers::managed::reset_server_handler(
+                        Path(id),
+                        State(state),
+                        crate::ipc::handlers::LooseJson(None),
+                    )
+                    .await
+                    .into_response(),
+                )
+                .await
+            }
+        };
+        let restore_error = || async {
+            restore(&state, &id, "missing.zip".into())
+                .await
+                .unwrap_err()
+                .code()
+                .unwrap()
+        };
+        let busy = InstanceLock::take(&other_id).unwrap();
+        assert_eq!(restore_error().await, "instance_busy");
+        assert_eq!(reset().await, "instance_busy");
+        drop(busy);
+        // 같은 서버 폴더를 다른 경로로 등록한 경우에도, 아직 없는 하위 폴더까지 보호한다.
+        let server = tmp.path().join("server");
+        std::fs::create_dir_all(&server).unwrap();
+        let alias = tmp.path().join("alias");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&server, &alias).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd")
+            .args(["/D", "/C", "mklink", "/J"])
+            .arg(&alias)
+            .arg(&server)
+            .output()
+            .unwrap()
+            .status
+            .success());
+        {
+            let mut sup = state.supervisor.write().await;
+            let mut other = sup.instance_store.get(&other_id).unwrap().clone();
+            other.working_dir = Some(alias.join("world").to_string_lossy().into_owned());
+            sup.instance_store.update(&other_id, other).unwrap();
+        }
+        state
+            .supervisor
+            .read()
+            .await
+            .tracker
+            .track(&other_id, std::process::id());
+        assert_eq!(restore_error().await, "server_running");
+        assert_eq!(reset().await, "server_running");
+        state.supervisor.read().await.tracker.untrack(&other_id);
+        assert_eq!(
+            restore_error().await,
+            "restore_failed",
+            "꺼진 뒤에는 백업 파일을 검사한다"
+        );
+        assert!(InstanceLock::take(&other_id).is_some());
+    }
+
+    #[tokio::test]
     async fn version_install_and_reset_wait_for_other_work_and_refuse_a_running_server() {
         let (state, id, _tmp) = server_with(NO_BACKUP, None).await;
         let dir = state.supervisor.read().await.instance_store.get(&id).unwrap().working_dir.clone().unwrap();
@@ -2161,17 +2467,13 @@ print(json.dumps({'success': True, 'snapshots': [{'id': 'startup/backup_1', 'cre
         assert_eq!((backup["action"].as_str(), backup["code"].as_str()), (Some("backup"), Some("backup_unsupported")), "{entries:?}");
     }
 
-    /// 콘솔이 없는(관리형 시작을 끈) 서버는 저장 명령이 RCON으로 간다. 서버는 저장을 마친 뒤에야 답하므로,
-    /// 저장이 보통 명령의 RCON 대기(5초)보다 길어도 답을 받아 백업을 만든다
-    #[tokio::test]
-    async fn a_live_backup_over_rcon_outlasts_a_save_slower_than_a_plain_command() {
+    async fn rcon_backup_server(module: &str) -> (IPCServer, String, tempfile::TempDir, crate::protocol::rcon::Access) {
         let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = probe.local_addr().unwrap().port();
         drop(probe);
-        let toml = format!(
-            "{NO_BACKUP}\n[protocols]\nsupported = [\"stdin\", \"rcon\"]\nrcon_port = {port}\n\n\
-             [[commands.fields]]\nname = \"save-all\"\nmethod = \"console\"\nconsole_template = \"save-all\"\n\n\
-             [backup]\npaths = [\"world\"]\nsave_command = \"save-all\"\nsave_done_pattern = '^ran: save-all$'\n"
+        let toml = module.replace(
+            "supported = [\"stdin\"]",
+            &format!("supported = [\"stdin\", \"rcon\"]\nrcon_port = {port}"),
         );
         let (state, id, tmp) = server_with(&toml, None).await;
         let world = tmp.path().join("server/world");
@@ -2186,10 +2488,99 @@ print(json.dumps({'success': True, 'snapshots': [{'id': 'startup/backup_1', 'cre
             sup.ensure_rcon_access(&inst).unwrap();
             crate::protocol::rcon::load(&sup.instance_store.instance_dir(&id)).unwrap()
         };
-        let seen = crate::protocol::rcon::slow_server_on(port, &access.password, std::time::Duration::from_millis(5500)).await;
+        (state, id, tmp, access)
+    }
+
+    /// 콘솔이 없는(관리형 시작을 끈) 서버는 저장 명령이 RCON으로 간다. 서버는 저장을 마친 뒤에야 답하므로,
+    /// 저장이 보통 명령의 RCON 대기(5초)보다 길어도 답을 받아 백업을 만든다
+    #[tokio::test]
+    async fn a_live_backup_over_rcon_outlasts_a_save_slower_than_a_plain_command() {
+        let toml = format!(
+            "{NO_BACKUP}\n[protocols]\nsupported = [\"stdin\"]\n\n\
+             [[commands.fields]]\nname = \"save-all\"\nmethod = \"console\"\nconsole_template = \"save-all\"\n\n\
+             [backup]\npaths = [\"world\"]\nsave_command = \"save-all\"\nsave_done_pattern = '^ran: save-all$'\n"
+        );
+        let (state, id, _tmp, access) = rcon_backup_server(&toml).await;
+        let seen = crate::protocol::rcon::slow_server_on(
+            access.port,
+            &access.password,
+            std::time::Duration::from_millis(5500),
+        )
+        .await;
         let made = take_backup(&state, &id, BackupKind::Manual).await;
         assert_eq!(seen.lock().unwrap().as_slice(), ["save-all"]);
         assert!(matches!(made, Ok(Some(_))), "{:?}", made.err());
+    }
+
+    #[tokio::test]
+    async fn autosave_recovery_checks_the_same_run_and_module_command() {
+        let (state, id, tmp, access) = rcon_backup_server(&live_module(None)).await;
+        let seen =
+            crate::protocol::rcon::slow_server_on(access.port, &access.password, std::time::Duration::ZERO).await;
+        let mut proc = ManagedProcess::create_reattached_stub(std::process::id(), tmp.path()).await;
+        proc.runner_pid = Some(proc.pid);
+        let pending = autosave::record(&state, &id, &proc, "plain", "save-on")
+            .await
+            .unwrap()
+            .unwrap();
+        proc.started_at += 1; // 두 PID가 모두 재사용된 경우도 새 실행이다
+        let proc = Arc::new(proc);
+        state
+            .supervisor
+            .read()
+            .await
+            .managed_store
+            .insert(&id, proc.clone())
+            .await;
+        resume_interrupted(&state).await;
+        assert!(lock_freed(&id).await);
+        assert!(!pending.exists());
+        assert!(seen.lock().unwrap().is_empty());
+
+        // 런처가 끝나 추적 PID가 바뀌었으면 백업 당시의 게임 PID로 비교한다.
+        state.supervisor.read().await.tracker.replace_pid(&id, proc.pid + 1);
+        autosave::record(&state, &id, &proc, "plain", "save-on").await.unwrap();
+        state.supervisor.read().await.tracker.replace_pid(&id, proc.pid);
+        resume_interrupted(&state).await;
+        assert!(lock_freed(&id).await);
+        assert!(seen.lock().unwrap().is_empty());
+
+        // 기록만 바꿔서는 다른 명령을 실행할 수 없다.
+        autosave::record(&state, &id, &proc, "plain", "save-off").await.unwrap();
+        resume_interrupted(&state).await;
+        assert!(lock_freed(&id).await);
+        assert!(seen.lock().unwrap().is_empty());
+
+        autosave::record(&state, &id, &proc, "plain", "save-on").await.unwrap();
+        resume_interrupted(&state).await;
+        assert!(lock_freed(&id).await);
+        assert_eq!(seen.lock().unwrap().as_slice(), ["save-on"]);
+        assert!(!pending.exists());
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_a_detached_scheduled_backup_to_resume_autosave() {
+        use std::time::Duration;
+        let (state, id, _tmp, access) = rcon_backup_server(&live_module(Some("^ran: save-all$"))).await;
+        let seen =
+            crate::protocol::rcon::slow_server_on(access.port, &access.password, Duration::from_millis(300)).await;
+        let request = {
+            let state = state.clone();
+            tokio::spawn(async move { take_backup(&state, &id, BackupKind::Scheduled).await })
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while seen.lock().unwrap().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        request.abort(); // 요청을 보낸 쪽이 끊겨도 자동 저장 재개까지 기다린다
+        let reply = crate::ipc::handlers::client::daemon_shutdown(State(state.clone())).await;
+        let response = crate::ipc::internal::into_internal(reply).await;
+        assert_eq!(response.body["backup_in_progress"], true);
+        state.wait_for_backups().await;
+        assert_eq!(seen.lock().unwrap().as_slice(), ["save-off", "save-all", "save-on"]);
     }
 
     /// 저장 완료 줄(`save_done_pattern`)이 있으면 고정 대기 대신 그 줄이 나올 때까지 기다린 뒤 묶는다.

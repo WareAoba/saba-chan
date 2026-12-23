@@ -299,23 +299,61 @@ impl Session {
     }
 
     /// 하트비트 응답의 `linkedGuilds`를 적용한다 (`close_linked_guild`). 적용한 길드는 다음 하트비트의 확인 응답에 싣는다.
-    /// 한 길드라도 적용했으면 true
-    pub(super) async fn apply_linked_guilds(&self, data: &Value) -> bool {
-        let Some(list) = data.get("linkedGuilds").and_then(Value::as_array) else { return false };
+    /// 다음 동기화에 포함할 길드만 돌려준다.
+    pub(super) async fn apply_linked_guilds(&self, data: &Value) -> BTreeSet<String> {
+        let mut ready = BTreeSet::new();
+        let mut links: BTreeMap<_, _> = data["linkedGuilds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|g| {
+                Some((
+                    g.get("guildId")?.as_str()?,
+                    (g.get("via")?.as_str()?, g.get("linkId").and_then(Value::as_str)),
+                ))
+            })
+            .collect();
+        {
+            let mut inner = self.agent.lock();
+            if self.cancel.is_cancelled() {
+                return ready;
+            }
+            // 응답에는 아직 확인하지 않은 연결이 모두 들어 있다. 확인한 연결만 쓰기를 재개한다.
+            inner.pending_guilds.retain(|guild, ack| {
+                if links.contains_key(guild.as_str()) {
+                    return true;
+                }
+                if ack.is_some() {
+                    ready.insert(guild.clone());
+                }
+                false
+            });
+            // 이미 받은 연결은 같은 id로 확인만 다시 한다. 새 연결은 읽기 전에 모두 보류한다.
+            links.retain(|guild, (_, id)| {
+                let ack = inner.pending_guilds.entry((*guild).to_owned()).or_default();
+                if ack.is_some() && ack.as_deref() == *id {
+                    return false;
+                }
+                *ack = None;
+                true
+            });
+        }
+        if links.is_empty() {
+            return ready;
+        }
         let store = &self.server.config_store;
         let policy = store.get_bot_config().await.new_guild_instances;
-        let mut applied = false;
-        for g in list {
-            let (Some(guild), Some(via)) = (g.get("guildId").and_then(Value::as_str), g.get("via").and_then(Value::as_str)) else { continue };
-            // 릴레이가 연결마다 준 id로 답해야, 풀고 다시 묶은 사이 늦게 간 답이 새 연결의 확인이 되지 않는다
-            let link_id = g.get("linkId").and_then(Value::as_str).map(str::to_string);
-            // 이미 적용하고 확인 응답을 기다리는 연결은 길드 설정을 다시 받지 않는다 (그 사이 앱에서 바꾼 값을 덮지 않게)
-            let waiting = link_id.as_ref().is_some_and(|id| self.linked_acks.lock().unwrap_or_else(|e| e.into_inner()).contains(id));
+        for (guild, (via, link_id)) in links {
             // 풀었다가 다시 묶은 길드는 PC 없는 동안 디스코드에서 바꾼 길드·챗봇 설정을 받는다. 못 받았으면 확인 응답을 미뤄 다음 하트비트에 다시 한다
-            if !waiting
-                && !(crate::service::discord::adopt_linked_guild(&self.server, guild).await
-                    && crate::service::chatbot::adopt_linked_guild(&self.server, guild).await)
-            {
+            let adopted = tokio::select! {
+                biased;
+                _ = self.cancel.cancelled() => return BTreeSet::new(),
+                ok = async {
+                    crate::service::discord::adopt_linked_guild(&self.server, guild).await
+                        && crate::service::chatbot::adopt_linked_guild(&self.server, guild).await
+                } => ok,
+            };
+            if !adopted {
                 tracing::warn!("[RelayAgent] could not read the settings of relinked guild {}; trying again at the next heartbeat", guild);
                 continue;
             }
@@ -324,18 +362,22 @@ impl Session {
                 (c, c)
             }).await {
                 Ok(_) => {
-                    if let Some(ack) = link_id {
-                        let mut acks = self.linked_acks.lock().unwrap_or_else(|e| e.into_inner());
-                        if !acks.contains(&ack) {
-                            acks.push(ack);
-                        }
+                    let mut inner = self.agent.lock();
+                    if self.cancel.is_cancelled() {
+                        return BTreeSet::new();
                     }
-                    applied = true;
+                    if let Some(id) = link_id {
+                        inner.pending_guilds.insert(guild.to_owned(), Some(id.to_owned()));
+                    } else {
+                        // 연결 id를 보내지 않는 옛 릴레이는 별도 확인이 없다.
+                        inner.pending_guilds.remove(guild);
+                        ready.insert(guild.to_owned());
+                    }
                 }
                 Err(e) => tracing::warn!("[RelayAgent] could not set servers for new guild {}: {}", guild, e),
             }
         }
-        applied
+        ready
     }
 
     /// 릴레이 명령의 요청자. 노드 주인은 처음 받은 값으로 고정하고(`nodeSettings[guild].ownerDiscordId`),

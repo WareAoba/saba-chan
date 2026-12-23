@@ -27,6 +27,12 @@ pub const PUBLISHER: &str = "WareAoba";
 /// 기본 IPC 서버 포트
 pub const DEFAULT_IPC_PORT: u16 = 57474;
 
+/// CLI와 GUI는 종료 훅(30초)보다 길게 기다린다. 백업 중이면 저장 확인(120초)·압축·재개 시간도 준다.
+pub fn daemon_stop_timeout(reply: Option<&serde_json::Value>) -> std::time::Duration {
+    let backup = reply.is_some_and(|v| v["backup_in_progress"] == true);
+    std::time::Duration::from_secs(if backup { 280 } else { 40 })
+}
+
 /// 원격 데몬 TLS 포트 기본값 (설정 `remote.port`로 바꾼다)
 pub const DEFAULT_REMOTE_PORT: u16 = 57480;
 
@@ -350,9 +356,14 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_data_dir_returns_path() {
-        let dir = resolve_data_dir();
-        assert!(dir.to_string_lossy().contains(APP_NAME));
+    fn resolve_data_dir_uses_the_override_or_the_isolated_test_root() {
+        let expected = std::env::var("SABA_DATA_DIR")
+            .ok()
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .or_else(test_isolated_root)
+            .unwrap();
+        assert_eq!(resolve_data_dir(), expected);
     }
 
     #[test]

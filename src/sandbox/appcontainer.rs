@@ -358,7 +358,7 @@ mod imp {
         TRUSTEE_IS_WELL_KNOWN_GROUP,
     };
     use windows_sys::Win32::Security::{
-        AclSizeInformation, AddAce, AddMandatoryAce, AllocateAndInitializeSid, EqualSid, GetAce, GetAclInformation, GetLengthSid, GetSecurityDescriptorControl, GetTokenInformation,
+        AclSizeInformation, AddAce, AddMandatoryAce, AllocateAndInitializeSid, EqualSid, FreeSid, GetAce, GetAclInformation, GetLengthSid, GetSecurityDescriptorControl, GetTokenInformation,
         InitializeAcl, InitializeSecurityDescriptor, SetKernelObjectSecurity, SetSecurityDescriptorSacl, TokenUser, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION, ACL_SIZE_INFORMATION, CONTAINER_INHERIT_ACE,
         DACL_SECURITY_INFORMATION, INHERITED_ACE, LABEL_SECURITY_INFORMATION, NO_INHERITANCE, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION,
         PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, SECURITY_DESCRIPTOR, SECURITY_CREATOR_SID_AUTHORITY, SECURITY_MANDATORY_LABEL_AUTHORITY,
@@ -403,48 +403,83 @@ mod imp {
         format!("{}: {}", what, std::io::Error::last_os_error())
     }
 
-    /// 데몬이 끝날 때까지 쓰는 SID (해제하지 않는다)
+    /// Windows가 할당한 SID. 실행용은 데몬에서 공유하고 정리할 때만 쓴 것은 바로 돌려준다.
     struct Sid(PSID);
     unsafe impl Send for Sid {}
     unsafe impl Sync for Sid {}
 
+    impl Drop for Sid {
+        fn drop(&mut self) {
+            unsafe { FreeSid(self.0) };
+        }
+    }
+
     type CreateProfile = unsafe extern "system" fn(*const u16, *const u16, *const u16, *mut c_void, DWORD, *mut PSID) -> i32;
     type DeriveSid = unsafe extern "system" fn(*const u16, *mut PSID) -> i32;
+    type DeleteProfile = unsafe extern "system" fn(*const u16) -> i32;
 
-    /// 프로필 SID. userenv의 함수는 실행 중에 찾는다 (없는 Windows에서는 `sandbox_unavailable`)
-    fn container_sid(profile: &str) -> Result<PSID, String> {
-        static SIDS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Sid>>> = std::sync::OnceLock::new();
-        let mut sids = SIDS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(sid) = sids.get(profile) {
-            return Ok(sid.0);
-        }
-        let sid = unsafe {
+    struct ProfileApi {
+        create: CreateProfile,
+        derive: DeriveSid,
+        delete: DeleteProfile,
+    }
+
+    /// 지원하지 않는 Windows에서도 데몬은 시작할 수 있도록 첫 사용 때 한 번만 찾는다.
+    fn profile_api() -> Result<&'static ProfileApi, String> {
+        static API: std::sync::OnceLock<Result<ProfileApi, String>> = std::sync::OnceLock::new();
+        API.get_or_init(|| unsafe {
             let lib = LoadLibraryW(wide(OsStr::new("userenv.dll")).as_ptr());
             if lib.is_null() {
                 return Err(last_error("userenv.dll"));
             }
             let create = GetProcAddress(lib, c"CreateAppContainerProfile".as_ptr().cast());
             let derive = GetProcAddress(lib, c"DeriveAppContainerSidFromAppContainerName".as_ptr().cast());
-            let (Some(create), Some(derive)) = (create, derive) else {
+            let delete = GetProcAddress(lib, c"DeleteAppContainerProfile".as_ptr().cast());
+            let (Some(create), Some(derive), Some(delete)) = (create, derive, delete) else {
                 return Err("AppContainer is not supported on this Windows".into());
             };
             let create: CreateProfile = std::mem::transmute(create);
             let derive: DeriveSid = std::mem::transmute(derive);
-            let name = wide(OsStr::new(profile));
-            let desc = wide(OsStr::new("saba-chan unverified module or extension"));
-            let mut sid: PSID = null_mut();
-            let hr = create(name.as_ptr(), name.as_ptr(), desc.as_ptr(), null_mut(), 0, &mut sid);
-            if hr < 0 || sid.is_null() {
-                // 이미 있으면 (HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) 이름에서 SID를 얻는다
-                sid = null_mut();
-                let hr2 = derive(name.as_ptr(), &mut sid);
-                if hr2 < 0 || sid.is_null() {
-                    return Err(format!("AppContainer profile: 0x{:08x} / 0x{:08x}", hr as u32, hr2 as u32));
-                }
-            }
-            sid
+            let delete: DeleteProfile = std::mem::transmute(delete);
+            Ok(ProfileApi { create, derive, delete })
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+    }
+
+    /// 정리할 때는 이름에서 SID만 구한다. 이미 있는 프로필마다 생성을 시도하면 연결 해제가 오래 걸린다.
+    fn profile_sid(profile: &str) -> Result<Sid, String> {
+        let name = wide(OsStr::new(profile));
+        let mut sid = null_mut();
+        let hr = unsafe { (profile_api()?.derive)(name.as_ptr(), &mut sid) };
+        if hr < 0 || sid.is_null() {
+            return Err(format!("AppContainer profile SID: 0x{:08x}", hr as u32));
+        }
+        Ok(Sid(sid))
+    }
+
+    fn container_sid(profile: &str) -> Result<PSID, String> {
+        static SIDS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Sid>>> =
+            std::sync::OnceLock::new();
+        let mut sids = SIDS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(sid) = sids.get(profile) {
+            return Ok(sid.0);
+        }
+        let name = wide(OsStr::new(profile));
+        let desc = wide(OsStr::new("saba-chan unverified module or extension"));
+        let mut sid = null_mut();
+        let hr =
+            unsafe { (profile_api()?.create)(name.as_ptr(), name.as_ptr(), desc.as_ptr(), null_mut(), 0, &mut sid) };
+        let owned = if hr < 0 || sid.is_null() {
+            profile_sid(profile).map_err(|e| format!("AppContainer profile: 0x{:08x} / {e}", hr as u32))?
+        } else {
+            Sid(sid)
         };
-        sids.insert(profile.to_string(), Sid(sid));
+        let sid = owned.0;
+        sids.insert(profile.to_string(), owned);
         Ok(sid)
     }
 
@@ -1266,6 +1301,14 @@ mod imp {
 
     #[cfg(test)]
     mod label_tests {
+        fn icacls(path: &std::path::Path, args: &[&str]) -> std::process::Output {
+            std::process::Command::new(saba_chan_updater_lib::process::system_tool("icacls"))
+                .arg(path)
+                .args(args)
+                .output()
+                .unwrap()
+        }
+
         /// `exe`로 띄운 프로세스의 무결성 수준 RID (0x1000 낮음, 0x2000 중간). 멈춘 채 띄워 보고 바로 끝낸다
         fn launch_integrity(exe: &std::path::Path) -> u32 {
             use super::*;
@@ -1397,6 +1440,32 @@ mod imp {
             assert!(launch_integrity(&exe) >= 0x2000);
         }
 
+        #[test]
+        fn releasing_a_server_keeps_unrelated_and_inherited_permissions() {
+            use super::*;
+            let tmp = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(tmp.path()).unwrap();
+            let dir = root.join("server");
+            let inherited = profile_sid("saba-chan.untrusted.test-parent").unwrap();
+            let server = profile_sid("saba-chan.untrusted.test-server").unwrap();
+            let unrelated = profile_sid("test-other-component").unwrap();
+            allow(&root, inherited.0, FILE_GENERIC_READ, true).unwrap();
+            std::fs::create_dir(&dir).unwrap();
+            allow(&dir, server.0, FILE_GENERIC_READ, true).unwrap();
+            allow(&dir, unrelated.0, FILE_GENERIC_READ, false).unwrap();
+            let inherited_before = ace_flags(&dir, inherited.0).unwrap();
+            assert!(!inherited_before.is_empty());
+            assert!(has_own_ace(&dir, server.0).unwrap());
+
+            let profiles = [inherited, server];
+            let mut failed = Vec::new();
+            release_permissions(&dir, &profiles, &mut failed);
+            assert!(failed.is_empty(), "{failed:?}");
+            assert_eq!(ace_flags(&dir, profiles[0].0).unwrap(), inherited_before);
+            assert!(!has_own_ace(&dir, profiles[1].0).unwrap());
+            assert!(has_own_ace(&dir, unrelated.0).unwrap());
+        }
+
         /// 가져온 서버를 빼면(`release`) 서버를 띄우려고 실행 파일에 붙인 중간 수준 표시도 남지 않는다
         #[test]
         fn releasing_a_folder_leaves_no_label_on_its_executables() {
@@ -1469,8 +1538,8 @@ mod imp {
             assert_eq!(super::low_label(&ini).unwrap(), Some(true), "the module still writes its settings");
             assert_eq!(super::low_label(&dir).unwrap(), Some(false), "the folder keeps its label");
             // 폴더 표시가 다시 하위로 퍼져도(다른 데몬·도구가 다시 붙임) 실행 파일은 중간 수준 그대로다
-            let out = std::process::Command::new(saba_chan_updater_lib::process::system_tool("icacls")).arg(&dir).args(["/setintegritylevel", "(OI)(CI)L"]).output().unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+            let out = icacls(&dir, &["/setintegritylevel", "(OI)(CI)L"]);
+            assert!(out.status.success(), "{out:?}");
             assert_eq!(super::low_label(&ini).unwrap(), Some(true));
             assert_eq!(super::low_label(&exe).unwrap(), None);
             assert_eq!(super::clear_low_labels(&dir).unwrap(), 0, "nothing left to clear");
@@ -1579,14 +1648,13 @@ mod imp {
             let tmp = tempfile::tempdir().unwrap();
             let dir = std::fs::canonicalize(tmp.path()).unwrap().join("instance");
             std::fs::create_dir_all(&dir).unwrap();
-            let icacls = |path: &std::path::Path, args: &[&str]| {
-                let out = std::process::Command::new(saba_chan_updater_lib::process::system_tool("icacls")).arg(path).args(args).output().unwrap();
-                (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
-            };
             // 준비하는 동안은 Administrators 모든 권한도 둔다: 관리자 토큰(CI)이 만든 항목은 소유자가 Administrators라
             // 그 권한 없이는 폴더에 표시를 붙이지 못한다
-            let (ok, out) = icacls(&dir, &["/inheritance:r", "/grant:r", "*S-1-5-11:(OI)(CI)M", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"]);
-            assert!(ok, "{out}");
+            let out = icacls(
+                &dir,
+                &["/inheritance:r", "/grant:r", "*S-1-5-11:(OI)(CI)M", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"],
+            );
+            assert!(out.status.success(), "{out:?}");
             let server = dir.join("server");
             std::fs::create_dir_all(&server).unwrap();
             super::label_low(&server).unwrap();
@@ -1601,8 +1669,8 @@ mod imp {
             // 제한된 토큰(실제 PC)에서는 소유자가 이미 데몬 사용자라 소유자 바꾸기가 거부돼도 그대로다
             let user = format!("{}\\{}", std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").unwrap_or_default());
             let _ = icacls(&dir, &["/setowner", &user, "/T", "/C", "/Q"]);
-            let (ok, out) = icacls(&dir, &["/remove:g", "*S-1-5-32-544"]);
-            assert!(ok, "{out}");
+            let out = icacls(&dir, &["/remove:g", "*S-1-5-32-544"]);
+            assert!(out.status.success(), "{out:?}");
             assert_eq!(super::low_label(&exe).unwrap(), Some(true));
             assert!(super::open_checked(&exe, windows_sys::Win32::Storage::FileSystem::WRITE_OWNER).is_err(), "the file must not grant WRITE_OWNER, as on a real PC");
             assert_eq!(launch_integrity(&exe), 0x1000);
@@ -1735,7 +1803,14 @@ mod imp {
             if profile == super::SHARED_FIXED {
                 continue;
             }
-            let sid = match if profile == super::SHARED_RUNTIMES { all_app_packages() } else { container_sid(profile) } {
+            let owned;
+            let result = if profile == super::SHARED_RUNTIMES {
+                all_app_packages()
+            } else {
+                owned = profile_sid(profile);
+                owned.as_ref().map(|sid| sid.0).map_err(Clone::clone)
+            };
+            let sid = match result {
                 Ok(sid) => sid,
                 Err(e) => {
                     tracing::warn!("[Sandbox] could not revoke runtimes of {}: {}", profile, e);
@@ -1776,7 +1851,7 @@ mod imp {
         let record = super::read_runtime_record(&file);
         let profiles = saba_profiles();
         for profile in &profiles {
-            let sid = match container_sid(profile) {
+            let sid = match profile_sid(profile) {
                 Ok(sid) => sid,
                 Err(e) => {
                     failed.push(format!("{}: {}", profile, e));
@@ -1787,10 +1862,10 @@ mod imp {
             let failed_before = failed.len();
             for path in targets.iter().chain(recorded).filter(|p| p.exists()) {
                 // 이 SID의 명시 ACE가 있는 폴더만 고친다 (남의 폴더 DACL을 괜히 다시 쓰지 않게)
-                match has_own_ace(path, sid) {
+                match has_own_ace(path, sid.0) {
                     Ok(false) => {}
                     Ok(true) => {
-                        if let Err(e) = remove_ace(path, sid) {
+                        if let Err(e) = remove_ace(path, sid.0) {
                             failed.push(e);
                         }
                     }
@@ -1858,28 +1933,41 @@ mod imp {
                 failed.extend(errs.into_iter().map(|(p, e)| format!("{}: {}", p.display(), e)));
             }
         }
-        let _guard = acl_lock();
-        for profile in saba_profiles() {
-            let sid = match container_sid(&profile) {
-                Ok(sid) => sid,
-                Err(e) => {
-                    failed.push(format!("{}: {}", profile, e));
-                    continue;
+        if !targets.is_empty() {
+            let _guard = acl_lock();
+            let mut profiles = Vec::new();
+            for profile in saba_profiles() {
+                match profile_sid(&profile) {
+                    Ok(sid) => profiles.push(sid),
+                    Err(e) => failed.push(format!("{}: {}", profile, e)),
                 }
-            };
+            }
             for path in targets.iter().filter(|p| p.exists()) {
-                match has_own_ace(path, sid) {
-                    Ok(false) => {}
-                    Ok(true) => {
-                        if let Err(e) = remove_ace(path, sid) {
-                            failed.push(e);
-                        }
-                    }
-                    Err(e) => failed.push(e),
-                }
+                release_permissions(path, &profiles, &mut failed);
             }
         }
         if failed.is_empty() { Ok(()) } else { Err(failed) }
+    }
+
+    /// 폴더의 권한 목록은 한 번만 읽고, 직접 권한을 받은 프로필만 한 번씩 거둔다.
+    fn release_permissions(path: &Path, profiles: &[Sid], failed: &mut Vec<String>) {
+        let mut granted = BTreeSet::new();
+        let read = visit_allowed_aces(path, |who, flags| {
+            if flags & super::ACE_INHERITED == 0
+                && let Some(i) = profiles.iter().position(|sid| unsafe { EqualSid(who, sid.0) != 0 })
+            {
+                granted.insert(i);
+            }
+        });
+        if let Err(e) = read {
+            failed.push(e);
+            return;
+        }
+        for i in granted {
+            if let Err(e) = remove_ace(path, profiles[i].0) {
+                failed.push(e);
+            }
+        }
     }
 
     /// 이 사용자의 AppContainer 매핑 중 사바쨩 프로필 이름 (`HKCU\...\AppContainer\Mappings\<SID>`의 `Moniker`)
@@ -1906,6 +1994,16 @@ mod imp {
 
     /// 경로 DACL에서 `sid` 허용 ACE들의 플래그 (상속받은 것 포함)
     fn ace_flags(path: &Path, sid: PSID) -> Result<Vec<u8>, String> {
+        let mut found = Vec::new();
+        visit_allowed_aces(path, |who, flags| {
+            if unsafe { EqualSid(who, sid) } != 0 {
+                found.push(flags);
+            }
+        })?;
+        Ok(found)
+    }
+
+    fn visit_allowed_aces(path: &Path, mut visit: impl FnMut(PSID, u8)) -> Result<(), String> {
         use std::os::windows::io::AsRawHandle;
         unsafe {
             let dir = open_checked(path, 0)?;
@@ -1915,7 +2013,6 @@ mod imp {
             if rc != 0 {
                 return Err(format!("read ACL of {}: {}", path.display(), std::io::Error::from_raw_os_error(rc as i32)));
             }
-            let mut found = Vec::new();
             let mut info: ACL_SIZE_INFORMATION = std::mem::zeroed();
             if !dacl.is_null()
                 && GetAclInformation(dacl, &mut info as *mut _ as *mut c_void, std::mem::size_of::<ACL_SIZE_INFORMATION>() as DWORD, AclSizeInformation) != 0
@@ -1930,13 +2027,11 @@ mod imp {
                         continue;
                     }
                     let allowed = &*(ace as *const ACCESS_ALLOWED_ACE);
-                    if EqualSid(&allowed.SidStart as *const DWORD as PSID, sid) != 0 {
-                        found.push(header.AceFlags);
-                    }
+                    visit(&allowed.SidStart as *const DWORD as PSID, header.AceFlags);
                 }
             }
             LocalFree(sd);
-            Ok(found)
+            Ok(())
         }
     }
 
@@ -2008,21 +2103,10 @@ mod imp {
 
     /// AppContainer 프로필을 지운다 (userenv `DeleteAppContainerProfile`. 없으면 이미 지워진 것)
     fn delete_profile(profile: &str) -> Result<(), String> {
-        type DeleteProfile = unsafe extern "system" fn(*const u16) -> i32;
-        unsafe {
-            let lib = LoadLibraryW(wide(OsStr::new("userenv.dll")).as_ptr());
-            if lib.is_null() {
-                return Err(last_error("userenv.dll"));
-            }
-            let Some(delete) = GetProcAddress(lib, c"DeleteAppContainerProfile".as_ptr().cast()) else {
-                return Err("AppContainer is not supported on this Windows".into());
-            };
-            let delete: DeleteProfile = std::mem::transmute(delete);
-            let name = wide(OsStr::new(profile));
-            let hr = delete(name.as_ptr());
-            if hr < 0 {
-                return Err(format!("delete AppContainer profile {}: 0x{:08x}", profile, hr as u32));
-            }
+        let name = wide(OsStr::new(profile));
+        let hr = unsafe { (profile_api()?.delete)(name.as_ptr()) };
+        if hr < 0 {
+            return Err(format!("delete AppContainer profile {}: 0x{:08x}", profile, hr as u32));
         }
         Ok(())
     }

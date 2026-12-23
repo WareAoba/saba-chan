@@ -2,44 +2,21 @@
 
 mod common;
 
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use common::daemon::{command, Daemon};
+use std::process::Stdio;
+use tokio::time::{timeout, Duration};
 
-fn spawn_daemon(data_dir: &std::path::Path, port: u16, stderr: Stdio) -> std::process::Child {
-    Command::new(env!("CARGO_BIN_EXE_saba-core"))
-        .arg("--spawned")
-        .env("SABA_NO_TRAY", "1")
-        .env("SABA_DATA_DIR", data_dir)
-        .env("SABA_IPC_PORT", port.to_string())
-        .env("SABA_MODULES_PATH", data_dir.join("modules"))
-        .env("SABA_INSTANCES_PATH", data_dir.join("instances"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(stderr)
-        .spawn()
-        .expect("spawn saba-core")
-}
-
-#[test]
-fn second_daemon_exits_without_touching_running_one() {
-    let data_dir = tempfile::tempdir().unwrap();
-    let lock_path = data_dir.path().join("daemon.lock");
-
+#[tokio::test]
+async fn second_daemon_exits_without_touching_running_one() {
     // 읽지 않는 파이프는 로그가 쌓이면 데몬을 멈추게 하므로 첫 데몬의 stderr는 버린다
-    let mut first = spawn_daemon(data_dir.path(), common::free_port(), Stdio::null());
+    let mut first = Daemon::start(Stdio::null(), Stdio::null()).await;
+    let dir = first.data.path();
+    let owner = saba_core::instance_lock::read_owner(&dir.join("daemon.lock")).expect("first daemon took the lock");
+    assert_eq!(Some(owner.pid), first.child.id());
 
-    // 첫 데몬이 잠금과 토큰을 모두 기록할 때까지 대기
-    let token_path = data_dir.path().join(".ipc_token");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while saba_core::instance_lock::read_owner(&lock_path).is_none() || !token_path.exists() {
-        assert!(Instant::now() < deadline, "first daemon never took the lock");
-        assert!(first.try_wait().unwrap().is_none(), "first daemon exited early");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let token_before = std::fs::read_to_string(&token_path).unwrap();
-
-    let second = spawn_daemon(data_dir.path(), common::free_port(), Stdio::piped())
-        .wait_with_output()
+    let second = timeout(Duration::from_secs(15), command(dir, common::free_port()).output())
+        .await
+        .expect("second daemon did not stop")
         .expect("wait second daemon");
     assert_eq!(second.status.code(), Some(2), "second daemon must exit with code 2");
     assert!(
@@ -49,10 +26,11 @@ fn second_daemon_exits_without_touching_running_one() {
     );
 
     // 두 번째 데몬이 토큰을 덮어쓰지 않았어야 한다
-    let token_after = std::fs::read_to_string(&token_path).unwrap();
-    assert_eq!(token_before, token_after);
-    assert!(first.try_wait().unwrap().is_none(), "first daemon must keep running");
-
-    let _ = first.kill();
-    let _ = first.wait();
+    let token_after = std::fs::read_to_string(dir.join(".ipc_token")).unwrap();
+    assert_eq!(first.token, token_after);
+    assert!(
+        first.child.try_wait().unwrap().is_none(),
+        "first daemon must keep running"
+    );
+    first.shutdown().await;
 }

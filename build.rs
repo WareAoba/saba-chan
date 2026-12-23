@@ -1,12 +1,11 @@
 fn main() {
     embed_guides();
     #[cfg(windows)]
-    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
-    #[cfg(windows)]
-    {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         use std::env;
         use std::path::PathBuf;
 
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
         let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
         let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
         // 저장소에 들어 있는 아이콘이다 (원본 icons/saba-core.png, scripts/make-icons.py로 만든다)
@@ -85,8 +84,6 @@ VALUE "Translation", 0x0, 0x04b0
             match rc_exe {
                 Some(rc) => {
                     let res_path = out_dir.join("saba-core.res");
-                    println!("cargo:warning=Using RC compiler: {}", rc.display());
-
                     let output = std::process::Command::new(&rc)
                         .args(["/fo", res_path.to_str().unwrap(), rc_path.to_str().unwrap()])
                         .output();
@@ -96,16 +93,15 @@ VALUE "Translation", 0x0, 0x04b0
                             // [lib]+[[bin]] 패키지에서는 rustc-link-arg-bins로
                             // 바이너리 타겟에만 .res를 전달해야 정상 임베딩됨
                             println!("cargo:rustc-link-arg-bins={}", res_path.display());
-                            println!("cargo:warning=Windows resources compiled successfully (version info embedded)");
                         }
                         Ok(o) => {
                             let stderr = String::from_utf8_lossy(&o.stderr);
                             let stdout = String::from_utf8_lossy(&o.stdout);
-                            println!("cargo:warning=rc.exe failed (exit {}): {}{}", o.status, stdout, stderr);
+                            println!("cargo:warning={} failed (exit {}): {}{}", rc.display(), o.status, stdout, stderr);
                             compile_with_winres(icon, &heap_manifest);
                         }
                         Err(e) => {
-                            println!("cargo:warning=Failed to run rc.exe: {}", e);
+                            println!("cargo:warning=Failed to run {}: {}", rc.display(), e);
                             compile_with_winres(icon, &heap_manifest);
                         }
                     }
@@ -174,7 +170,7 @@ fn compile_with_winres(icon: Option<&std::path::Path>, manifest: &std::path::Pat
     res.set("FileDescription", "Saba-chan Game Server Management Core");
     res.set("LegalCopyright", "Copyright (c) 2025 Saba-chan Contributors");
     match res.compile() {
-        Ok(_) => println!("cargo:warning=winres fallback: resources embedded"),
+        Ok(_) => {}
         // 아이콘·버전 정보 없는 데몬이 릴리스로 나가지 않게 멈춘다
         Err(e) if std::env::var("PROFILE").as_deref() == Ok("release") => panic!("winres fallback failed: {e}"),
         Err(e) => println!("cargo:warning=winres fallback failed: {}", e),

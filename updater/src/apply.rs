@@ -590,7 +590,7 @@ fn merge_into(from: &Path, to: &Path) -> Result<()> {
 /// 읽는 쪽은 옛 묶음이나 새 묶음 하나만 본다 (두 이름 바꾸기 사이 아주 잠깐 폴더가 없을 수 있다: 데몬·GUI·CLI는 내장본으로 읽는다).
 /// 풀다 실패하면 `dir`은 건드리지 않는다. 쓴 파일(`dir` 안 경로)을 돌려준다
 pub(crate) fn replace_locales(dir: &Path, staged: &Path, version: Option<&str>) -> Result<Vec<PathBuf>> {
-    if !staged.extension().is_some_and(|e| e == "zip") {
+    if staged.extension().is_none_or(|e| e != "zip") {
         anyhow::bail!("Unsupported archive format: {}", staged.display());
     }
     settle_locales(dir);
