@@ -97,20 +97,14 @@ impl Supervisor {
             let module_path = module.entry_path();
 
             let mut cfg = serde_json::Map::new();
-            // working_dir 결정: 명시적 설정 > executable_path의 부모 디렉토리
-            let effective_working_dir = instance.working_dir.clone()
-                .or_else(|| {
-                    instance.executable_path.as_ref()
-                        .and_then(|p| std::path::Path::new(p).parent())
-                        .map(|p| p.to_string_lossy().to_string())
-                });
-            if let Some(work_dir) = &effective_working_dir {
-                cfg.insert("working_dir".to_string(), json!(work_dir));
-            }
+            // 설정과 초기화는 백업·미리 보기와 같은 서버 폴더를 기준으로 한다.
+            let instance_dir = s.instance_store.instance_dir(instance_id);
+            let work_dir = crate::module_paths::server_dir(instance, &instance_dir, Some(&module.metadata));
+            cfg.insert("working_dir".to_string(), json!(work_dir));
             // Extension 데이터 전달 — Python lifecycle 스크립트가 플랫폼 경로를 올바르게 판단하도록
             cfg.insert("extension_data".to_string(), json!(&instance.extension_data));
             // 시작 때와 같은 인스턴스 값 (예: zomboid cache_dir — 다른 서버의 파일을 건드리지 않게)
-            Self::insert_instance_fields(&mut cfg, instance, &s.instance_store.instance_dir(instance_id));
+            Self::insert_instance_fields(&mut cfg, instance, &instance_dir);
             if let Some(port) = instance.port {
                 cfg.entry("port".to_string()).or_insert(json!(port));
             }

@@ -1,6 +1,7 @@
 {
   "ko": {
     "errors": {
+      "unknown_reset_scope": "초기화 범위 \"{{scope}}\"을(를) 알 수 없어 아무것도 지우지 않음",
       "failed_to_kill": "서버 프로세스를 끝내지 못했습니다: {{error}}",
       "graceful_stop_unavailable": "서버에 저장 후 종료를 요청할 방법이 없습니다(콘솔·REST 없음). 서버를 끄지 않았습니다. 저장하지 않은 진행이 사라져도 괜찮을 때만 강제 종료하세요.",
       "no_install_dir": "설치 폴더가 지정되지 않았습니다",
@@ -25,6 +26,7 @@
   },
   "en": {
     "errors": {
+      "unknown_reset_scope": "Unknown reset scope \"{{scope}}\"; nothing deleted",
       "failed_to_kill": "Could not end the server process: {{error}}",
       "graceful_stop_unavailable": "There is no way to ask the server to save and exit (no console or REST). It was not stopped. Force stop it only if you accept losing unsaved progress.",
       "no_install_dir": "No install directory specified",
@@ -49,6 +51,7 @@
   },
   "ja": {
     "errors": {
+      "unknown_reset_scope": "初期化の範囲「{{scope}}」が不明なため、何も削除していません",
       "failed_to_kill": "サーバープロセスを終了できませんでした: {{error}}",
       "graceful_stop_unavailable": "サーバーに保存して終了するよう頼む方法がありません(コンソール・REST なし)。サーバーは止めていません。保存していない進行が失われてもよい場合だけ強制終了してください。",
       "no_install_dir": "インストール先フォルダーが指定されていません",
@@ -73,6 +76,7 @@
   },
   "zh-CN": {
     "errors": {
+      "unknown_reset_scope": "未知的重置范围“{{scope}}”,未删除任何内容",
       "failed_to_kill": "无法结束服务器进程：{{error}}",
       "graceful_stop_unavailable": "无法请求服务器保存并退出(没有控制台或 REST)。服务器未停止。只有在可以接受丢失未保存进度时才强制停止。",
       "no_install_dir": "未指定安装目录",
@@ -97,6 +101,7 @@
   },
   "zh-TW": {
     "errors": {
+      "unknown_reset_scope": "未知的重設範圍「{{scope}}」，未刪除任何內容",
       "failed_to_kill": "無法結束伺服器處理程序：{{error}}",
       "graceful_stop_unavailable": "無法請求伺服器儲存並結束(沒有主控台或 REST)。伺服器未停止。只有在可以接受遺失未儲存進度時才強制停止。",
       "no_install_dir": "未指定安裝目錄",
@@ -121,6 +126,7 @@
   },
   "es": {
     "errors": {
+      "unknown_reset_scope": "Ámbito de restablecimiento \"{{scope}}\" desconocido; no se borró nada",
       "failed_to_kill": "No se pudo terminar el proceso: {{error}}",
       "graceful_stop_unavailable": "No hay forma de pedir al servidor que guarde y se cierre (sin consola ni REST). No se detuvo. Fuérzalo solo si aceptas perder el progreso no guardado.",
       "no_install_dir": "No se especificó el directorio de instalación",
@@ -145,6 +151,7 @@
   },
   "pt-BR": {
     "errors": {
+      "unknown_reset_scope": "Escopo de redefinição \"{{scope}}\" desconhecido; nada foi apagado",
       "failed_to_kill": "Não foi possível encerrar o processo: {{error}}",
       "graceful_stop_unavailable": "Não há como pedir ao servidor que salve e encerre (sem console nem REST). Ele não foi parado. Force a parada só se aceitar perder o progresso não salvo.",
       "no_install_dir": "Nenhum diretório de instalação especificado",
@@ -169,6 +176,7 @@
   },
   "ru": {
     "errors": {
+      "unknown_reset_scope": "Неизвестная область сброса «{{scope}}»; ничего не удалено",
       "failed_to_kill": "Не удалось завершить процесс: {{error}}",
       "graceful_stop_unavailable": "Нет способа попросить сервер сохраниться и завершиться (нет консоли или REST). Сервер не остановлен. Принудительно останавливайте, только если готовы потерять несохранённый прогресс.",
       "no_install_dir": "Не указана папка установки",
@@ -193,6 +201,7 @@
   },
   "de": {
     "errors": {
+      "unknown_reset_scope": "Unbekannter Zurücksetzungsbereich \"{{scope}}\", nichts gelöscht",
       "failed_to_kill": "Serverprozess konnte nicht beendet werden: {{error}}",
       "graceful_stop_unavailable": "Es gibt keinen Weg, den Server zum Speichern und Beenden aufzufordern (keine Konsole oder REST). Er wurde nicht gestoppt. Erzwinge das Stoppen nur, wenn du ungespeicherten Fortschritt verlieren darfst.",
       "no_install_dir": "Kein Installationsverzeichnis angegeben",
@@ -217,6 +226,7 @@
   },
   "fr": {
     "errors": {
+      "unknown_reset_scope": "Portée de réinitialisation \"{{scope}}\" inconnue, rien n'a été supprimé",
       "failed_to_kill": "Impossible d'arrêter le processus : {{error}}",
       "graceful_stop_unavailable": "Impossible de demander au serveur d'enregistrer et de quitter (ni console ni REST). Il n'a pas été arrêté. Forcez l'arrêt uniquement si vous acceptez de perdre la progression non enregistrée.",
       "no_install_dir": "Aucun dossier d'installation indiqué",

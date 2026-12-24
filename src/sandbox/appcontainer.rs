@@ -339,7 +339,7 @@ fn same_final_path(final_path: &str, requested: &str) -> bool {
 #[cfg(windows)]
 pub use imp::{adopt_parent, clear_low_label_of, clear_low_labels, grant, release, reset, revoke_stale_runtimes, spawn, Contained};
 #[cfg(windows)]
-pub(crate) use imp::check_existing_path;
+pub(crate) use imp::{check_existing_path, long_path};
 
 #[cfg(windows)]
 mod imp {
@@ -1213,7 +1213,7 @@ mod imp {
     }
 
     /// 경로의 짧은 이름(8.3)을 긴 이름으로 편다. 링크·정션은 따라가지 않는다. 실패하면 그대로
-    fn long_path(path: &Path) -> PathBuf {
+    pub(crate) fn long_path(path: &Path) -> PathBuf {
         use std::os::windows::ffi::OsStringExt;
         use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
         let name = wide(path.as_os_str());

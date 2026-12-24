@@ -54,6 +54,18 @@ where
 
 pub(crate) use crate::service::{audited, Failure, Outcome};
 
+/// 초기화 요청은 빈 본문만 기본값으로 처리한다. 깨진 JSON으로 전체 초기화를 실행하지 않는다.
+fn reset_body(bytes: &[u8]) -> Result<serde_json::Map<String, serde_json::Value>, &'static str> {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(serde_json::Map::new());
+    }
+    match serde_json::from_slice(bytes) {
+        Ok(serde_json::Value::Object(body)) => Ok(body),
+        Ok(_) => Err("body must be a JSON object"),
+        Err(_) => Err("body is not valid JSON"),
+    }
+}
+
 /// 실패 응답 `{success: false, error, error_code}` (`Failure::coded`). 핸들러가 오류 응답을 만드는 공용 모양
 pub(crate) fn error(status: axum::http::StatusCode, code: &str, message: impl Into<String>) -> axum::response::Response {
     use axum::response::IntoResponse;

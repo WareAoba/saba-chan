@@ -114,17 +114,17 @@ pub(crate) fn data_root_parts(pattern: &str) -> Option<(&str, PathBuf)> {
 
 pub(crate) fn server_dir(instance: &ServerInstance, instance_dir: &Path, metadata: Option<&ModuleMetadata>) -> PathBuf {
     instance
-        .working_dir
-        .as_deref()
-        .filter(|p| !p.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let subdir = metadata
-                .and_then(|m| m.install.as_ref())
-                .map(|i| i.install_subdir.as_deref().unwrap_or("server"))
-                .unwrap_or("");
-            instance_dir.join(subdir)
-        })
+        .configured_server_dir()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| default_server_dir(instance_dir, metadata))
+}
+
+pub(crate) fn default_server_dir(instance_dir: &Path, metadata: Option<&ModuleMetadata>) -> PathBuf {
+    let subdir = metadata
+        .and_then(|m| m.install.as_ref())
+        .map(|i| i.install_subdir.as_deref().unwrap_or("server"))
+        .unwrap_or("");
+    instance_dir.join(subdir)
 }
 
 #[derive(Clone, Debug)]
@@ -191,33 +191,25 @@ impl Boundary {
         boundary
     }
 
-    pub(crate) fn resolve(&self, path: &Path) -> Option<PathBuf> {
-        let path = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            self.base.join(path)
+    /// 한 응답에 든 여러 경로가 기준 폴더 검사를 공유한다. 파일을 실제로 다룰 때는 다시 검사한다.
+    pub(crate) fn checked(&self) -> Option<CheckedBoundary<'_>> {
+        let data_dir = checked_path(&saba_chan_updater_lib::constants::resolve_data_dir())?;
+        let instance = match &self.instance_dir {
+            Some(dir) => Some(checked_path(dir)?),
+            None => None,
         };
-        let path = std::path::absolute(path).ok()?;
-        let real = checked_path(&path)?;
-        let data_dir = saba_chan_updater_lib::constants::resolve_data_dir();
-        let data_dir = checked_path(&data_dir)?;
-        if is_daemon_data_path(&real, &data_dir) {
-            return None;
-        }
-        if let Some(instance_dir) = &self.instance_dir {
-            let instance = checked_path(instance_dir)?;
-            if let Some(relative) = relative_to(&real, &instance) {
-                let first = relative.components().next()?;
-                if crate::supervisor::is_daemon_entry(&first.as_os_str().to_string_lossy()) {
-                    return None;
-                }
+        let roots = self.roots.iter().filter_map(|root| {
+            if Some(root) == self.instance_dir.as_ref() {
+                instance.clone()
+            } else {
+                checked_path(root)
             }
-        }
-        self.roots
-            .iter()
-            .filter_map(|root| checked_path(root))
-            .any(|root| relative_to(&real, &root).is_some())
-            .then_some(path)
+        }).collect();
+        Some(CheckedBoundary { base: &self.base, data_dir, instance, roots })
+    }
+
+    pub(crate) fn resolve(&self, path: &Path) -> Option<PathBuf> {
+        self.checked()?.resolve(path)
     }
 
     /// 파일을 공유할 수 있는 서버만 골라 모듈에 실제 월드 경로를 묻는다.
@@ -229,12 +221,6 @@ impl Boundary {
 
     pub(crate) fn may_share_files(&self, other: &Self) -> bool {
         self.overlaps(&other.roots)
-    }
-
-    /// 경계의 뿌리 자체인가 (그 안의 한 자리가 아니라)
-    pub(crate) fn is_root(&self, path: &Path) -> bool {
-        let Some(path) = checked_path(path) else { return false };
-        self.roots.iter().filter_map(|root| checked_path(root)).any(|root| root == path)
     }
 
     pub(crate) fn returned_paths(&self, result: &mut Value, module: &str, function: &str) -> anyhow::Result<()> {
@@ -255,10 +241,57 @@ impl Boundary {
     }
 }
 
+/// 경계의 기준 폴더만 확인한 결과다. 대상 경로는 호출마다 링크와 실제 위치를 확인한다.
+pub(crate) struct CheckedBoundary<'a> {
+    base: &'a Path,
+    data_dir: PathBuf,
+    instance: Option<PathBuf>,
+    roots: Vec<PathBuf>,
+}
+
+impl CheckedBoundary<'_> {
+    pub(crate) fn resolve(&self, path: &Path) -> Option<PathBuf> {
+        let path = std::path::absolute(self.base.join(path)).ok()?;
+        let real = checked_path(&path)?;
+        if is_daemon_data_path(&real, &self.data_dir) {
+            return None;
+        }
+        if let Some(relative) = self.instance.as_ref().and_then(|dir| relative_to(&real, dir)) {
+            let first = relative.components().next()?;
+            if crate::supervisor::is_daemon_entry(&first.as_os_str().to_string_lossy()) {
+                return None;
+            }
+        }
+        self.roots
+            .iter()
+            .any(|root| relative_to(&real, root).is_some())
+            .then_some(path)
+    }
+
+    pub(crate) fn is_root(&self, path: &Path) -> bool {
+        checked_path(path).is_none_or(|real| self.roots.contains(&real))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn relative_module_paths_use_the_same_base_as_the_game() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("instance");
+        let game = tmp.path().join("game");
+        let mut inst = ServerInstance::new("g", "g");
+        inst.executable_path = Some("bin/game".into());
+        assert_eq!(server_dir(&inst, &dir, None), dir);
+        inst.executable_path = Some(game.join("run.exe").to_string_lossy().into_owned());
+        let paths = Boundary::for_instance(&inst, &dir, None);
+        assert_eq!(paths.resolve(Path::new("world")).unwrap(), game.join("world"));
+        inst.working_dir = Some(dir.to_string_lossy().into_owned());
+        assert_eq!(server_dir(&inst, &dir, None), dir);
+    }
 
     /// 맥의 /var·/tmp(→ /private/…)처럼 OS가 둔 링크는 따라간다. 사용자가 만든 링크는 지금처럼 막는다
     #[cfg(unix)]

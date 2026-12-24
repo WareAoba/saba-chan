@@ -224,13 +224,20 @@ fn module_calls_get_the_executable_the_start_uses() {
     legacy.module_settings.insert("executable_path".into(), json!(server_dir.join("custom.jar").to_string_lossy()));
     let mut plain = crate::instance::ServerInstance::new("new", "game");
     plain.working_dir = Some(server_dir.to_string_lossy().into_owned());
-    for (inst, jar) in [(legacy, "custom.jar"), (plain, "server.jar")] {
+    let mut explicit = crate::instance::ServerInstance::new("standalone", "game");
+    explicit.executable_path = Some(server_dir.join("standalone.jar").to_string_lossy().into_owned());
+    for (inst, jar) in [
+        (legacy, "custom.jar"),
+        (plain, "server.jar"),
+        (explicit, "standalone.jar"),
+    ] {
         let id = inst.id.clone();
         let expected = sup.resolve_executable(&inst, "game");
         sup.instance_store.add(inst).unwrap();
         assert_eq!(expected.as_deref(), Some(server_dir.join(jar).to_string_lossy().as_ref()));
         let call = sup.instance_call(&id, "get_installed_version").unwrap();
         assert_eq!(call.config()["server_executable"], json!(expected), "{jar}");
+        assert_eq!(call.config()["working_dir"], json!(server_dir), "{jar}");
     }
 }
 

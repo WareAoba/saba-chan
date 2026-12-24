@@ -1240,6 +1240,41 @@ async fn e2e_shared_external_world_reset_respects_the_chosen_scope() {
     sup.read().await.tracker.track(&other.id, 4_000_001);
     let separate = reset("world").send().await.unwrap().json::<Value>().await.unwrap();
     assert_eq!(separate["selected"], "world", "{separate}");
+    // 깨진 요청이나 잘못된 범위를 모듈의 기본 초기화로 바꾸지 않는다.
+    for body in [
+        r#"{"scope":"world""#,
+        r#"{"scope":null}"#,
+        r#"{"scope":false}"#,
+        r#"{"scope":" "}"#,
+        r#"{"scope":"other"}"#,
+        r#"{"scopes":["world"]}"#,
+        r#"{"backup":"true"}"#,
+        "[]",
+    ] {
+        let response = client
+            .post(&endpoint)
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400, "{body}");
+        assert_eq!(response.json::<Value>().await.unwrap()["error_code"], "invalid_request");
+    }
+
+    // 백업을 요청했지만 남아 있는 백업 대상이 없으면 초기화 자체를 실행하지 않는다.
+    fs::remove_file(storage.join("one.dat")).unwrap();
+    let empty_backup = client
+        .post(&endpoint)
+        .json(&json!({"scope":"settings", "backup":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(empty_backup.status(), 400);
+    assert_eq!(
+        empty_backup.json::<Value>().await.unwrap()["error_code"],
+        "nothing_to_back_up"
+    );
 
     // 다른 폴더만 쓰는 서버가 있으면 기본 초기화에 백업 함수가 필요하지 않다.
     own.module_settings.insert("slot".into(), json!("unavailable"));
@@ -1261,6 +1296,16 @@ async fn e2e_shared_external_world_reset_respects_the_chosen_scope() {
         .await
         .unwrap();
     assert_eq!(separate["selected"], "default", "{separate}");
+    assert_eq!(reset("other").send().await.unwrap().status(), 400);
+    let empty = client
+        .post(&endpoint)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(empty["selected"], "default", "{empty}");
     task.abort();
     cleanup_dirs(&modules, &instances, &data);
 }

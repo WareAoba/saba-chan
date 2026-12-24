@@ -573,10 +573,12 @@ mod tests {
             crate::instance::ServerInstance::new("stale", "m"),
             crate::instance::ServerInstance::new("never", "m"),
         );
-        let now = std::time::Instant::now();
+        // 부팅 뒤 3시간이 지나지 않은 PC에서도 확인 주기를 재현한다.
+        let first = std::time::Instant::now();
+        let now = first + CHECK_EVERY;
         let tried: HashMap<String, std::time::Instant> = [
             (fresh.id.clone(), now - std::time::Duration::from_secs(60)),
-            (stale.id.clone(), now - CHECK_EVERY),
+            (stale.id.clone(), first),
         ]
         .into();
         let due: Vec<String> = due_checks(&[auto, fresh, stale, never], &tried, now).into_iter().map(|(_, name)| name).collect();

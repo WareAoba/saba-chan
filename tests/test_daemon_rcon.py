@@ -38,6 +38,23 @@ class SdkPathTests(unittest.TestCase):
                 with self.subTest(part=part), self.assertRaises(daemon_rcon.PathOutside):
                     daemon_rcon.safe_join(root, part)
 
+    @unittest.skipUnless(os.name == "nt", "Windows 경로 접두사")
+    def test_safe_join_when_another_installer_creates_the_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve() / "extensions"
+            target = root / "steamcmd"
+            resolve = Path.resolve
+
+            def concurrent_install(path):
+                if path == target and not root.exists():
+                    root.mkdir()
+                    # 경로 확인 도중 부모가 생기면 Windows가 확장 경로를 돌려줄 수 있다.
+                    return Path("\\\\?\\" + str(path))
+                return resolve(path)
+
+            with patch.object(Path, "resolve", concurrent_install):
+                self.assertEqual(daemon_rcon.safe_join(root, "steamcmd"), target)
+
     def test_safe_join_rejects_link_to_outside_root(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "root"

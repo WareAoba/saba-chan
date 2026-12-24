@@ -737,25 +737,32 @@ impl LoadedModule {
 
     /// 이 폴더가 이 모듈의 게임 서버 폴더인가 (`[detection] dir_signatures`가 전부 있으면)
     pub fn matches_dir(&self, dir: &Path) -> bool {
-        let sigs = &self.metadata.dir_signatures;
-        !sigs.is_empty() && sigs.iter().all(|s| s.split('|').any(|alt| signature_present(dir, alt.trim())))
+        let signatures = &self.metadata.dir_signatures;
+        // 파일 이름 패턴이 여러 개여도 폴더는 한 번만 열고, 이름으로 찾았으면 열지 않는다.
+        let files = std::cell::LazyCell::new(|| {
+            std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect::<Vec<_>>()
+        });
+        let present = |signature: &str| {
+            let name = signature.trim();
+            if !crate::utils::is_single_path_component(name) {
+                return false;
+            }
+            if !name.contains('*') {
+                return dir.join(name).is_file();
+            }
+            let Ok(pattern) = glob::Pattern::new(name) else {
+                return false;
+            };
+            files
+                .iter()
+                .any(|e| pattern.matches(&e.file_name().to_string_lossy()) && e.path().is_file())
+        };
+        !signatures.is_empty() && signatures.iter().all(|s| s.split('|').any(present))
     }
-}
-
-/// `dir_signatures` 한 칸: 파일 이름이거나, `*`가 든 파일 이름 패턴 (그 폴더 바로 아래만 본다)
-fn signature_present(dir: &Path, sig: &str) -> bool {
-    if sig.is_empty() || sig.contains("..") {
-        return false;
-    }
-    if !sig.contains('*') {
-        return dir.join(sig).exists();
-    }
-    let Ok(pattern) = glob::Pattern::new(sig) else { return false };
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|e| pattern.matches(&e.file_name().to_string_lossy()))
 }
 
 /// 로드하지 못한 모듈과 그 이유 (`GET /api/modules`의 `failed`)

@@ -68,7 +68,12 @@ pub(crate) fn requested_agreements(payload: &Value, key: &str) -> Result<Vec<Str
 pub(crate) fn other_instance_folders(supervisor: &crate::supervisor::Supervisor, id: &str) -> Vec<std::path::PathBuf> {
     supervisor.instance_store.list().iter()
         .filter(|i| i.id != id)
-        .flat_map(|i| [Some(supervisor.instance_store.instance_dir(&i.id)), i.working_dir.as_deref().map(std::path::PathBuf::from)])
+        .flat_map(|i| {
+            [
+                Some(supervisor.instance_store.instance_dir(&i.id)),
+                i.configured_server_dir().map(std::path::Path::to_path_buf),
+            ]
+        })
         .flatten()
         .collect()
 }

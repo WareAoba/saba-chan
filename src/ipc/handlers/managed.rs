@@ -477,11 +477,28 @@ fn reset_scope(scope: &Value, base: &std::path::Path, boundary: &crate::module_p
 pub async fn reset_server_handler(
     Path(id): Path<String>,
     State(state): State<IPCServer>,
-    LooseJson(payload): LooseJson<Value>,
+    body: axum::body::Bytes,
 ) -> impl IntoResponse {
-    let payload = payload.map(|Json(v)| v).unwrap_or(Value::Null);
-    let scope = payload.get("scope").filter(|s| s.is_string()).cloned();
-    let backup_first = payload.get("backup").and_then(Value::as_bool) == Some(true);
+    let bad = |reason: &str| super::error(StatusCode::BAD_REQUEST, "invalid_request", reason);
+    let mut payload = match super::reset_body(&body) {
+        Ok(body) => body,
+        Err(reason) => return bad(reason),
+    };
+    let scope = payload.remove("scope");
+    if scope
+        .as_ref()
+        .is_some_and(|s| s.as_str().is_none_or(|s| s.trim().is_empty()))
+    {
+        return bad("scope must be a non-empty string");
+    }
+    let backup_first = match payload.remove("backup") {
+        Some(Value::Bool(backup)) => backup,
+        None => false,
+        _ => return bad("backup must be a boolean"),
+    };
+    if !payload.is_empty() {
+        return bad("only scope and backup are accepted");
+    }
     let Some(guard) = crate::instance::lock::InstanceLock::take_for_writes(&id).await else {
         return super::backup::instance_busy();
     };
@@ -496,7 +513,10 @@ pub async fn reset_server_handler(
             let _others = crate::service::shared_folder::hold_reset_users(&state, &id, scope.as_ref()).await?;
             // 백업을 남기지 못했으면 지우지 않는다
             if backup_first {
-                crate::service::backup::take_backup_held(&state, &id, crate::backup::BackupKind::Manual, &guard).await?;
+                let backup =
+                    crate::service::backup::take_backup_held(&state, &id, crate::backup::BackupKind::Manual, &guard)
+                        .await?;
+                crate::service::backup::require_manual_backup(backup)?;
             }
             Ok::<_, super::Failure>(Supervisor::manage_properties(&state.supervisor, &id, "reset_server", scope).await)
         })
@@ -824,6 +844,8 @@ mod tests {
             std::fs::write(
                 dir.join("lifecycle.py"),
                 "import json, sys\nconfig = json.load(sys.stdin)\n\
+                 code = config['instance_id']\n\
+                 if code in ('op_not_allowed', 'timeout'):\n    print(json.dumps({'success': False, 'error_code': code, 'message': 'unavailable'}))\n    sys.exit(0)\n\
                  names = [{'name': 'Steve', 'ip': '10.0.0.5'}, {'name': 'Al\\nex', 'uuid': 'x'}, {'name': 'x' * 70}] if config.get('players_detail') else []\n\
                  print(json.dumps({'success': True, 'online': 2, 'max': 20, 'players': names}))\n",
             )
@@ -832,7 +854,7 @@ mod tests {
         let mut sup = crate::supervisor::Supervisor::new_with_instances_dir(modules.to_str().unwrap(), tmp.path().join("instances").to_str().unwrap());
         for module in sup.module_loader.discover_modules().unwrap() { crate::sandbox::consent_test_component(std::path::Path::new(&module.entry_path())); }
         sup.initialize().await.unwrap();
-        for (id, module) in [("with", "game"), ("without", "plain")] {
+        for (id, module) in [("with", "game"), ("without", "plain"), ("op_not_allowed", "game"), ("timeout", "game")] {
             let mut inst = crate::instance::ServerInstance::new(id, module);
             inst.id = id.into();
             sup.instance_store.add(inst).unwrap();
@@ -849,6 +871,23 @@ mod tests {
         let on = players("with").await;
         assert_eq!(on.body, json!({ "success": true, "online": 2, "max": 20, "players": [{ "name": "Steve" }, { "name": "Alex" }, { "name": "x".repeat(64) }] }));
         let _ = state.supervisor.read().await.tracker.untrack("with");
+
+        // 콘솔 접근 거절만 실시간 집계로 보완한다. 접속 이벤트의 식별자는 이름이 아닐 수 있다.
+        let rt = state.supervisor.read().await.runtime.clone();
+        for id in ["op_not_allowed", "timeout"] {
+            state.supervisor.read().await.tracker.track(id, std::process::id());
+            let generation = crate::supervisor::players::roster_start(&rt, id);
+            crate::supervisor::players::roster_change(&rt, id, generation, "internal-id", true);
+            let result = players(id).await;
+            if id == "op_not_allowed" {
+                assert_eq!(result.body, json!({"success":true, "online":1, "players":[]}));
+            } else {
+                assert_eq!(result.body["error_code"], id);
+            }
+            crate::supervisor::players::roster_end(&rt, id, generation);
+            assert_eq!(players(id).await.body["error_code"], id, "집계가 없으면 0명으로 보이지 않는다");
+            let _ = state.supervisor.read().await.tracker.untrack(id);
+        }
 
         let unsupported = players("without").await;
         assert_eq!((unsupported.status, unsupported.body["error_code"].as_str()), (StatusCode::NOT_IMPLEMENTED, Some("not_supported")), "{}", unsupported.body);

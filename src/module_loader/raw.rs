@@ -1273,12 +1273,22 @@ fn v2_field_problems(field: &SettingFieldToml, fields: &[&SettingFieldToml]) -> 
 }
 
 /// 데몬이 모듈 호출 config에 직접 넣는 키. 같은 이름의 모듈 설정 값은 config에 싣지 않는다
-pub const RESERVED_CALL_KEYS: &[&str] = &["players_detail", "stop_call_limit"];
+pub const RESERVED_CALL_KEYS: &[&str] = &["players_detail", "stop_call_limit", "backup_source", "scope"];
+
+pub(crate) fn valid_module_id(name: &str) -> bool {
+    crate::utils::is_single_path_component(name) && !name.starts_with('.')
+}
 
 impl ModuleToml {
     /// 키는 맞지만 값이 계약을 벗어난 곳
     fn value_problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
+        if !valid_module_id(&self.module.name) {
+            problems.push(format!(
+                "module.name '{}' must be a single, non-hidden folder name",
+                self.module.name
+            ));
+        }
         if !crate::utils::is_inner_relative_path(&self.module.entry) {
             problems.push(format!("module.entry '{}' must be a path inside the module folder", self.module.entry));
         }

@@ -2,9 +2,9 @@
 
 use super::*;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, RwLock};
-use std::io::Read;
+use std::collections::BTreeMap;
 use anyhow::Result;
 use zip::ZipArchive;
 
@@ -36,26 +36,34 @@ pub fn module_json_schema() -> serde_json::Value {
     serde_json::to_value(schema).unwrap_or_default()
 }
 
+#[derive(Default)]
+struct Discovery {
+    modules: Arc<Vec<LoadedModule>>,
+    errors: Vec<ModuleLoadError>,
+}
+
 pub struct ModuleLoader {
     pub(crate) modules_dir: String,
-    /// 자주 부르는 곳(서버 목록 2초, 콘솔 0.5초, 감시 주기)이 목록을 복제하지 않고 함께 본다
-    cached_modules: RwLock<Option<Arc<Vec<LoadedModule>>>>,
-    /// 마지막 탐색에서 로드하지 못한 모듈
-    load_errors: RwLock<Vec<ModuleLoadError>>,
+    /// 자주 부르는 곳이 목록을 함께 본다. 목록과 오류는 항상 같은 탐색 결과다.
+    cache: RwLock<Option<Discovery>>,
 }
 
 impl ModuleLoader {
     pub fn new(modules_dir: &str) -> Self {
         Self {
             modules_dir: modules_dir.to_string(),
-            cached_modules: RwLock::new(None),
-            load_errors: RwLock::new(Vec::new()),
+            cache: RwLock::new(None),
         }
     }
 
     /// 마지막 탐색에서 로드하지 못한 모듈과 이유
     pub fn load_errors(&self) -> Vec<ModuleLoadError> {
-        self.load_errors.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.cache
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|d| d.errors.clone())
+            .unwrap_or_default()
     }
 
     /// 모듈 디렉토리 경로 반환
@@ -71,7 +79,7 @@ impl ModuleLoader {
 
     /// 캐시를 무효화합니다 (새로운 모듈이 추가되었을 때 호출)
     pub fn invalidate_cache(&self) {
-        *self.cached_modules.write().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.cache.write().unwrap_or_else(|e| e.into_inner()) = None;
         tracing::info!("Module cache invalidated");
     }
 
@@ -82,154 +90,117 @@ impl ModuleLoader {
 
     /// 캐시한 모듈 목록을 복제 없이 돌려준다. 캐시가 비었으면 모듈 폴더를 다시 읽는다
     pub fn modules(&self) -> Result<Arc<Vec<LoadedModule>>> {
-        // 캐시 확인
-        if let Some(modules) = self.cached_modules.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            return Ok(modules.clone());
+        if let Some(discovery) = self.cache.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            return Ok(discovery.modules.clone());
         }
-
-        let mut modules = Vec::new();
-        let mut errors = Vec::new();
-
-        if !Path::new(&self.modules_dir).exists() {
-            tracing::warn!("Modules directory does not exist: {}", self.modules_dir);
-            let modules = Arc::new(modules);
-            *self.cached_modules.write().unwrap_or_else(|e| e.into_inner()) = Some(modules.clone());
-            return Ok(modules);
+        // 동시에 들어온 요청이 같은 ZIP을 풀거나, 경로 변경 뒤 옛 목록을 게시하지 않게 한다.
+        let mut cache = self.cache.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(discovery) = cache.as_ref() {
+            return Ok(discovery.modules.clone());
         }
-
-        for entry in fs::read_dir(&self.modules_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            // 점으로 시작하는 것은 설치 중인 준비 폴더·옛 폴더·받는 중인 파일이다
-            if entry.file_name().to_string_lossy().starts_with('.') {
-                continue;
-            }
-
-            // ZIP 파일 체크
-            if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("zip") {
-                match self.load_module_from_zip(&path) {
-                    Ok(module) => {
-                        tracing::info!(
-                            "Discovered ZIP module: {} v{} from {}",
-                            module.metadata.name, module.metadata.version, path.display()
-                        );
-                        modules.push(module);
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            "Failed to load ZIP module from {}: {}",
-                            path.display(),
-                            e
-                        );
-                        errors.push(ModuleLoadError::new(&path, &e));
-                    }
-                }
-            }
-            // 폴더 체크 (기존 방식)
-            else if path.is_dir() {
-                let toml_path = path.join("module.toml");
-                if toml_path.exists() {
-                    match self.load_module_from_dir(&path) {
-                        Ok(module) => {
-                            tracing::info!(
-                                "Discovered folder module: {} v{} at {}",
-                                module.metadata.name, module.metadata.version, module.path
-                            );
-                            modules.push(module);
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                "Failed to load folder module from {}: {}",
-                                path.display(),
-                                e
-                            );
-                            errors.push(ModuleLoadError::new(&path, &e));
-                        }
-                    }
-                }
-            }
-        }
-
-        let modules = Arc::new(modules);
-        *self.cached_modules.write().unwrap_or_else(|e| e.into_inner()) = Some(modules.clone());
-        *self.load_errors.write().unwrap_or_else(|e| e.into_inner()) = errors;
+        let discovery = self.scan()?;
+        let modules = discovery.modules.clone();
+        *cache = Some(discovery);
         Ok(modules)
     }
 
-    /// 폴더에서 개별 모듈 로드 (module.toml 파싱)
-    fn load_module_from_dir(&self, module_path: &Path) -> Result<LoadedModule> {
-        load_module_dir(module_path)
+    fn scan(&self) -> Result<Discovery> {
+        let entries = match fs::read_dir(&self.modules_dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Discovery::default()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut folders = Vec::new();
+        let mut archives = Vec::new();
+        let mut errors = Vec::new();
+        let mut failed = |path: &Path, error: anyhow::Error| {
+            tracing::warn!("Failed to load module from {}: {}", path.display(), error);
+            errors.push(ModuleLoadError::new(path, &error));
+        };
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            if path.is_dir() && path.join("module.toml").is_file() {
+                match load_module_dir(&path) {
+                    Ok(module) => folders.push((entry.file_name() != module.metadata.name.as_str(), path, module)),
+                    Err(e) => failed(&path, e),
+                }
+            } else if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) && path.is_file() {
+                archives.push(path);
+            }
+        }
+
+        // 같은 ID는 정식 이름의 폴더, 다른 이름의 폴더, ZIP 순으로 고르고 동순위는 경로 순으로 고른다.
+        folders.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        archives.sort();
+        let mut modules = BTreeMap::new();
+        for (_, path, module) in folders {
+            match unique_id(&module, &modules) {
+                Ok(id) => {
+                    modules.insert(id, module);
+                }
+                Err(e) => failed(&path, e),
+            }
+        }
+        for path in archives {
+            match self.load_module_from_zip(&path, &modules) {
+                Ok(module) => {
+                    modules.insert(module.metadata.name.to_ascii_lowercase(), module);
+                }
+                Err(e) => failed(&path, e),
+            }
+        }
+        Ok(Discovery {
+            modules: Arc::new(modules.into_values().collect()),
+            errors,
+        })
     }
 
-    /// ZIP 파일에서 모듈 로드 (압축 해제 후 임시 디렉토리 사용)
-    fn load_module_from_zip(&self, zip_path: &Path) -> Result<LoadedModule> {
-        if fs::metadata(zip_path)?.len() > MODULE_ARCHIVE_DOWNLOAD_LIMIT {
+    fn load_module_from_zip(&self, zip_path: &Path, loaded: &BTreeMap<String, LoadedModule>) -> Result<LoadedModule> {
+        let file = fs::File::open(zip_path)?;
+        if file.metadata()?.len() > MODULE_ARCHIVE_DOWNLOAD_LIMIT {
             anyhow::bail!("Module archive exceeds the download size limit");
         }
-        let file = fs::File::open(zip_path)?;
         let mut archive = ZipArchive::new(file)?;
         crate::archive::check(&mut archive, &MODULE_ARCHIVE_LIMITS)?;
-
-        // ZIP 내부에서 가장 얕은 위치의 module.toml을 고른다
-        // (`ends_with`로 고르면 `foo_module.toml`이나 하위 폴더 것이 먼저 잡힌다)
-        let toml_entry = (0..archive.len())
-            .filter_map(|i| {
-                let name = archive.by_index(i).ok()?.name().ok()?.into_owned();
-                let depth = name.trim_end_matches('/').matches('/').count();
-                (name.rsplit('/').next() == Some("module.toml")).then_some((depth, i, name))
-            })
-            .min();
-        let mut toml_content = String::new();
-        // 고른 module.toml이 든 폴더가 모듈 폴더다 (`probe/module.toml`처럼 폴더로 감싼 ZIP)
-        let mut root = PathBuf::new();
-        if let Some((_, i, name)) = &toml_entry {
-            archive.by_index(*i)?.read_to_string(&mut toml_content)?;
-            let parent = Path::new(name).parent().unwrap_or(Path::new(""));
-            if !parent.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
-                anyhow::bail!("module.toml in {} is not inside a plain folder", zip_path.display());
+        // 가장 얕은 module.toml이 든 폴더가 모듈이다. 같은 깊이에서 두 개를 찾으면 구분할 수 없다.
+        let mut roots = Vec::new();
+        for i in 0..archive.len() {
+            let entry = archive.by_index(i)?;
+            let path = saba_chan_updater_lib::zip_entry_path(&entry, &MODULE_ARCHIVE_LIMITS)?;
+            if !entry.is_dir() && path.file_name().is_some_and(|name| name == "module.toml") {
+                roots.push((path.components().count(), path));
             }
-            root = parent.to_path_buf();
         }
-
-        if toml_content.is_empty() {
-            return Err(anyhow::anyhow!("No module.toml found in ZIP"));
-        }
-
-        // 강타입 TOML 파싱
-        let metadata = parse_module_toml(&toml_content)?;
-
-        // 임시 디렉토리에 압축 해제
-        let temp_dir = tempfile::tempdir()?;
-        let extract_path = temp_dir.path().to_path_buf();
-        
-        crate::archive::extract(archive, &extract_path, &MODULE_ARCHIVE_LIMITS)?;
-
-        // 임시 디렉토리 경로를 영구적으로 유지 (tempdir는 Drop시 삭제되므로)
-        // 대신 modules/.extracted/ 디렉토리 사용
-        if !crate::utils::is_single_path_component(&metadata.name) {
-            anyhow::bail!("module name {:?} in {} is not a plain folder name", metadata.name, zip_path.display());
-        }
-        let extracted_dir = PathBuf::from(&self.modules_dir)
-            .join(".extracted")
-            .join(&metadata.name);
-        
-        if extracted_dir.exists() {
-            fs::remove_dir_all(&extracted_dir)?;
-        }
-        fs::create_dir_all(&extracted_dir)?;
-        
-        // temp_dir에서 extracted_dir로 복사
-        copy_dir_all(&extract_path.join(&root), &extracted_dir)?;
-
-        let module = LoadedModule {
-            metadata: Arc::new(metadata),
-            path: extracted_dir.to_string_lossy().to_string(),
-            source: zip_path.to_string_lossy().to_string(),
+        roots.sort();
+        let Some((depth, manifest)) = roots.first() else {
+            anyhow::bail!("No module.toml found in ZIP")
         };
-        module.check_loadable()?;
+        if roots.get(1).is_some_and(|other| other.0 == *depth) {
+            anyhow::bail!("Multiple module roots in ZIP");
+        }
+        let base = Path::new(&self.modules_dir).join(".extracted");
+        fs::create_dir_all(&base)?;
+        if !fs::symlink_metadata(&base)?.is_dir() {
+            anyhow::bail!("Module extraction folder must be a directory");
+        }
+        // 같은 볼륨에서 준비해 폴더 모듈과 같은 검사를 통과한 뒤에만 교체한다.
+        let staging = tempfile::tempdir_in(&base)?;
+        crate::archive::extract(archive, staging.path(), &MODULE_ARCHIVE_LIMITS)?;
+        let root = staging.path().join(manifest.parent().unwrap_or(Path::new("")));
+        let mut module = load_module_dir(&root)?;
+        unique_id(&module, loaded)?;
+        let dest = base.join(&module.metadata.name);
+        if !same_files(&root, &dest).unwrap_or(false) {
+            crate::utils::swap_dir(&root, &dest)?;
+        }
+        module.path = dest.to_string_lossy().into_owned();
+        module.source = zip_path.to_string_lossy().into_owned();
         Ok(module)
     }
-
     /// 모듈 이름으로 모듈 조회
     pub fn get_module(&self, name: &str) -> Result<LoadedModule> {
         let modules = self.modules()?;
@@ -248,29 +219,59 @@ impl ModuleLoader {
     pub fn load_failure(&self, name: &str) -> Option<ModuleLoadError> {
         // module.toml을 끝까지 읽지 못한 실패(더 새 스키마 등)는 이름이 없어 모듈 폴더 이름으로 찾는다
         let folder = |e: &ModuleLoadError| Path::new(&e.path).file_name().is_some_and(|f| f == name);
-        self.load_errors
+        self.cache
             .read()
             .unwrap_or_else(|e| e.into_inner())
+            .as_ref()?
+            .errors
             .iter()
             .find(|e| e.module.as_deref().map_or_else(|| folder(e), |m| m == name))
             .cloned()
     }
 }
 
-/// \ub514\ub809\ud1a0\ub9ac \uc804\uccb4 \ubcf5\uc0ac \ud5ec\ud37c \ud568\uc218
-fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-        
-        if ty.is_dir() {
-            copy_dir_all(&src_path, &dst_path)?;
-        } else {
-            fs::copy(&src_path, &dst_path)?;
+fn unique_id(module: &LoadedModule, loaded: &BTreeMap<String, LoadedModule>) -> Result<String> {
+    let id = module.metadata.name.to_ascii_lowercase();
+    if let Some(other) = loaded.get(&id) {
+        anyhow::bail!("Duplicate module ID '{}' already loaded from {}", id, other.source);
+    }
+    Ok(id)
+}
+
+/// 내용이 같은 ZIP을 새로 읽을 때 실행 중인 모듈의 파일과 워커를 그대로 둔다.
+/// 파일 수와 내용까지 비교한다. 링크나 추가된 파일이 있으면 다시 설치한다.
+fn same_files(staged: &Path, current: &Path) -> std::io::Result<bool> {
+    use saba_chan_updater_lib::integrity::compute_sha256;
+    let mut dirs = vec![(staged.to_owned(), current.to_owned())];
+    while let Some((src, dst)) = dirs.pop() {
+        if !dst.symlink_metadata()?.is_dir() {
+            return Ok(false);
+        }
+        let mut existing = fs::read_dir(&dst)?
+            .map(|entry| entry.map(|e| e.file_name()))
+            .collect::<std::io::Result<std::collections::HashSet<_>>>()?;
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            if !existing.remove(&entry.file_name()) {
+                return Ok(false);
+            }
+            let other = dst.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                dirs.push((entry.path(), other));
+            } else {
+                let meta = other.symlink_metadata()?;
+                if !meta.is_file()
+                    || entry.metadata()?.len() != meta.len()
+                    || compute_sha256(&entry.path()).map_err(std::io::Error::other)?
+                        != compute_sha256(&other).map_err(std::io::Error::other)?
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        if !existing.is_empty() {
+            return Ok(false);
         }
     }
-    Ok(())
+    Ok(true)
 }

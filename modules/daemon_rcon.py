@@ -142,10 +142,13 @@ def safe_join(root, *parts):
         if name == ".." or "/" in name or "\\" in name or ntpath.splitdrive(name)[0]:
             raise PathOutside(path)
     root = Path(root).resolve()
-    path = path.resolve()
-    if not path.is_relative_to(root):
-        raise PathOutside(path)
-    return path
+    resolved = path.resolve()
+    if os.name == "nt" and resolved.drive != root.drive:
+        # 다른 설치가 상위 폴더를 만드는 도중에는 한쪽에만 확장 경로 접두사가 남을 수 있다.
+        resolved = path.resolve()
+    if not resolved.is_relative_to(root):
+        raise PathOutside(resolved)
+    return resolved
 
 
 def _host_or_fail(op, args, timeout):
@@ -750,11 +753,11 @@ _KV_ENCODINGS = ("utf-8", "cp949", None, "latin-1")
 
 
 def _kv_text(path, encodings):
-    """(줄 목록, 줄바꿈, 인코딩, BOM 여부). 파일이 없으면 빈 UTF-8 파일로 본다"""
+    """(본문, 인코딩, BOM 여부, 원본 바이트). 파일이 없으면 빈 UTF-8 파일로 본다"""
     try:
-        raw = Path(path).read_bytes()
+        original = raw = Path(path).read_bytes()
     except FileNotFoundError:
-        return [], "\n", "utf-8", False
+        return "", "utf-8", False, None
     bom = raw.startswith(b"\xef\xbb\xbf")
     if bom:
         raw = raw[3:]
@@ -769,8 +772,20 @@ def _kv_text(path, encodings):
     else:
         # 어느 인코딩으로도 못 읽었다: 빈 설정으로 보고 덮어쓰지 않는다
         raise error if isinstance(error, UnicodeDecodeError) else UnicodeDecodeError("utf-8", raw, 0, 1, "no encoding")
-    newline = "\r\n" if "\r\n" in text else "\n"
-    return text.splitlines(), newline, encoding, bom
+    return text, encoding, bom, original
+
+
+_KV_NEWLINE = re.compile(r"\r\n?|\n")
+
+
+def _kv_lines(text):
+    """게임이 쓰는 물리 줄과 줄 끝을 쌍으로 읽는다. 값 안의 폼 피드 등은 줄바꿈이 아니다."""
+    start = 0
+    for end in _KV_NEWLINE.finditer(text):
+        yield text[start:end.start()], end.group()
+        start = end.end()
+    if start < len(text):
+        yield text[start:], ""
 
 
 def _kv_parse(line, comments):
@@ -786,10 +801,11 @@ def read_key_values(path, *, encodings=_KV_ENCODINGS, case_insensitive=False, fi
                     strip_values=False, comments=("#",)):
     """`키=값` 줄 파일(server.properties, serverconfig.txt, 좀보이드 ini 등) → {키: 값}.
     없으면 {}. encodings 어느 것으로도 못 읽으면 UnicodeDecodeError(update_key_values도 쓰지 않는다). case_insensitive면 키를 소문자로 돌려준다. 같은 키가 여러 줄이면 마지막(first_wins면 첫) 줄"""
-    lines, _, _, _ = _kv_text(path, encodings)
+    text, _, _, _ = _kv_text(path, encodings)
     out = {}
-    for line in lines:
-        parsed = _kv_parse(line, tuple(comments))
+    comments = tuple(comments)
+    for line, _ in _kv_lines(text):
+        parsed = _kv_parse(line, comments)
         if not parsed:
             continue
         key, value = parsed
@@ -815,28 +831,36 @@ def update_key_values(path, updates, *, encodings=_KV_ENCODINGS, case_insensitiv
         elif isinstance(value, str) and ("\n" in value or "\r" in value):
             raise ValueError(f"line break in value of {key!r}")
         pending[fold(key)] = (key, None if value is None or (delete_empty and value == "") else value)
-    lines, newline, encoding, bom = _kv_text(path, encodings)
+    text, encoding, bom, original = _kv_text(path, encodings)
     out, seen = [], set()
-    for line in lines:
-        parsed = _kv_parse(line, tuple(comments))
+    newline = None
+    comments = tuple(comments)
+    for line, ending in _kv_lines(text):
+        newline = newline or ending
+        parsed = _kv_parse(line, comments)
         folded = fold(parsed[0]) if parsed else None
         if folded in pending:
             if folded not in seen and pending[folded][1] is not None:
-                out.append(f"{parsed[0]}={pending[folded][1]}")
+                out.append(f"{line.partition('=')[0]}={pending[folded][1]}{ending}")
             seen.add(folded)
             continue
-        out.append(line)
+        out.append(line + ending)
+    newline = newline or "\n"
     for folded, (key, value) in pending.items():
         if folded not in seen and value is not None:
-            out.append(f"{key}={value}")
-    text = (newline.join(out) + newline) if out else ""
+            if out and not out[-1].endswith(("\r", "\n")):
+                out.append(newline)
+            out.append(f"{key}={value}{newline}")
+    text = "".join(out)
     if write_encoding:
         encoding, bom = write_encoding, False
     try:
         data = text.encode(encoding)
     except UnicodeEncodeError:
         data, bom = text.encode("utf-8"), False
-    atomic_write(path, (b"\xef\xbb\xbf" if bom else b"") + data)
+    data = (b"\xef\xbb\xbf" if bom else b"") + data
+    if data != original:
+        atomic_write(path, data)
 
 
 # ─── 원격 접속 ─────────────────────────────────────────────────
