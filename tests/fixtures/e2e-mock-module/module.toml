@@ -11,6 +11,9 @@ entry = "lifecycle.py"
 supported = ["stdin"]
 primary = "stdin"
 
+[status]
+players = "player_count"
+
 [config]
 default_port = 27015
 executable_name = "mock-server"

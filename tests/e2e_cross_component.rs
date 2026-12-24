@@ -760,126 +760,60 @@ fn e2e_python_shared_helpers() {
 
 #[tokio::test]
 async fn e2e_python_lifecycle_direct_call() {
-    let python = match find_python() {
-        Some(p) => p,
-        None => {
-            eprintln!("SKIP: Python not found");
-            return;
-        }
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+
+    let python = find_python().expect("Python 3 is required for lifecycle calls");
+    let entry = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/e2e-mock-module/lifecycle.py"
+    );
+    let call = async |function: &str, config: Value| -> Value {
+        let mut child = tokio::process::Command::new(&python)
+            .args([entry, function])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap_or_else(|e| panic!("could not start {function}: {e}"));
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(&serde_json::to_vec(&config).unwrap()).await.unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().await.unwrap();
+        assert!(
+            output.status.success(),
+            "{function}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|e| panic!("{function}: {e}: {}", String::from_utf8_lossy(&output.stdout)))
     };
 
-    let mock_lifecycle = std::path::Path::new("./tests/fixtures/e2e-mock-module/lifecycle.py")
-        .canonicalize()
-        .expect("lifecycle.py must exist");
+    let work = tempfile::tempdir().unwrap();
+    let validated = call(
+        "validate",
+        json!({"server_executable": "", "working_dir": work.path(), "port": 27015}),
+    )
+    .await;
+    assert_eq!(validated["success"], true);
+    assert!(validated["issues"].is_array());
 
-    // ── validate
-    let mut child = tokio::process::Command::new(&python)
-        .arg(mock_lifecycle.to_str().unwrap())
-        .arg("validate")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn validate");
+    let launch = call(
+        "get_launch_command",
+        json!({"server_executable": "mock.exe", "working_dir": work.path(), "port": 27015}),
+    )
+    .await;
+    assert_eq!(launch["success"], true);
+    assert!(launch["program"].is_string());
+    assert!(launch["args"].is_array());
 
-    {
-        use tokio::io::AsyncWriteExt;
-        let config = json!({"server_executable": "", "working_dir": "/tmp", "port": 27015});
-        let stdin = child.stdin.as_mut().unwrap();
-        stdin.write_all(&serde_json::to_vec(&config).unwrap()).await.ok();
-        stdin.shutdown().await.ok();
-    }
-    let output = child.wait_with_output().await.expect("wait validate");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let parsed: Value = serde_json::from_str(&stdout)
-        .expect(&format!("validate should return valid JSON, got: {}", stdout));
-    assert!(parsed.get("success").is_some(), "validate must return 'success' field");
-    assert!(parsed.get("issues").is_some(), "validate must return 'issues' field");
+    let stopped = call("stop", json!({"pid": 12345, "force": false})).await;
+    assert_eq!(stopped["success"], true);
 
-    // ── get_launch_command
-    let output2 = tokio::process::Command::new(&python)
-        .arg(mock_lifecycle.to_str().unwrap())
-        .arg("get_launch_command")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn();
-
-    if let Ok(mut child) = output2 {
-        use tokio::io::AsyncWriteExt;
-        let config = json!({"server_executable": "mock.exe", "working_dir": "/tmp", "port": 27015});
-        if let Some(stdin) = child.stdin.as_mut() {
-            let _ = stdin.write_all(&serde_json::to_vec(&config).unwrap()).await;
-            let _ = stdin.shutdown().await;
-        }
-        if let Ok(output) = child.wait_with_output().await {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let parsed: Value = serde_json::from_str(&stdout)
-                .expect(&format!("get_launch_command should return JSON, got: {}", stdout));
-            // 데몬이 읽는 계약 그대로 (02-modules): 없으면 시작이 실패한다
-            assert_eq!(parsed.get("success"), Some(&json!(true)), "get_launch_command must report success");
-            assert!(
-                parsed.get("program").is_some(),
-                "get_launch_command must return 'program' field"
-            );
-            assert!(
-                parsed.get("args").is_some(),
-                "get_launch_command must return 'args' field"
-            );
-        }
-    }
-
-    // ── stop
-    let output3 = tokio::process::Command::new(&python)
-        .arg(mock_lifecycle.to_str().unwrap())
-        .arg("stop")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn();
-
-    if let Ok(mut child) = output3 {
-        use tokio::io::AsyncWriteExt;
-        let config = json!({"pid": 12345, "force": false});
-        if let Some(stdin) = child.stdin.as_mut() {
-            let _ = stdin.write_all(&serde_json::to_vec(&config).unwrap()).await;
-            let _ = stdin.shutdown().await;
-        }
-        if let Ok(output) = child.wait_with_output().await {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let parsed: Value = serde_json::from_str(&stdout)
-                .expect(&format!("stop should return JSON, got: {}", stdout));
-            assert_eq!(parsed["success"].as_bool(), Some(true));
-        }
-    }
-
-    // ── command
-    let output4 = tokio::process::Command::new(&python)
-        .arg(mock_lifecycle.to_str().unwrap())
-        .arg("command")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn();
-
-    if let Ok(mut child) = output4 {
-        use tokio::io::AsyncWriteExt;
-        let config = json!({"command": "backup", "args": {"target": "world"}});
-        if let Some(stdin) = child.stdin.as_mut() {
-            let _ = stdin.write_all(&serde_json::to_vec(&config).unwrap()).await;
-            let _ = stdin.shutdown().await;
-        }
-        if let Ok(output) = child.wait_with_output().await {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let parsed: Value = serde_json::from_str(&stdout)
-                .expect(&format!("command should return JSON, got: {}", stdout));
-            assert_eq!(parsed["success"].as_bool(), Some(true));
-            assert!(
-                parsed["result"].as_str().unwrap_or("").contains("backup"),
-                "command result should echo the command name"
-            );
-        }
-    }
+    let command = call("command", json!({"command": "backup", "args": {"target": "world"}})).await;
+    assert_eq!(command["success"], true);
+    assert!(command["result"].as_str().is_some_and(|s| s.contains("backup")));
 }
 
 // ── API 스키마 계약: 에러 응답 일관성 ──
@@ -1144,7 +1078,7 @@ async fn e2e_version_auto_detect_and_persist() {
 
     let work_dir = inst_data.get("working_dir")
         .and_then(|v| v.as_str())
-        .map(|s| std::path::PathBuf::from(s));
+        .map(std::path::PathBuf::from);
 
     // working_dir가 없으면 직접 생성
     let work_dir = if let Some(wd) = work_dir {
@@ -1404,6 +1338,75 @@ async fn e2e_version_backfill_on_startup() {
     let _ = fs::remove_dir_all(&work_dir);
     task.abort();
     cleanup_dirs(&m_dir, &i_dir, &d_dir);
+}
+
+/// 접속 줄을 놓쳤을 때 Python 모듈이 보고한 인원이 자동 정지와 업데이트를 모두 보류시킨다.
+#[tokio::test]
+async fn module_players_defer_idle_stop_and_update_until_the_server_is_empty() {
+    use saba_core::service::{
+        lifecycle,
+        server_update::{auto_step, AutoStep},
+    };
+    use saba_core::supervisor::{idle, players};
+
+    let (_, modules) = setup_e2e_dirs();
+    let instances = tempfile::tempdir().unwrap();
+    let server = tempfile::tempdir().unwrap();
+    let mut sup = Supervisor::new_with_instances_dir(modules.to_str().unwrap(), instances.path().to_str().unwrap());
+    sup.initialize().await.unwrap();
+    let mut instance = saba_core::instance::ServerInstance::new("missed-join", "e2e-mock");
+    instance.working_dir = Some(server.path().to_string_lossy().into_owned());
+    instance.module_settings.insert("idle_stop".into(), json!(true));
+    instance.module_settings.insert("idle_stop_minutes".into(), json!(1));
+    instance
+        .module_settings
+        .insert("idle_stop_grace_minutes".into(), json!(0));
+    let id = instance.id.clone();
+    let rule = idle::rule_of(&instance);
+    sup.instance_store.add(instance).unwrap();
+    let python = saba_core::python_env::get_python_path().await.unwrap();
+    let mut process = tokio::process::Command::new(python)
+        .args(["-c", "import time; time.sleep(120)"])
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let started = saba_core::utils::now_secs() - 120;
+    sup.tracker.track_since(&id, process.id().unwrap(), started);
+    let rt = sup.runtime.clone();
+    players::roster_start(&rt, &id);
+    let state = saba_core::ipc::IPCServer::new(
+        Arc::new(RwLock::new(sup)),
+        "127.0.0.1:0",
+        saba_core::daemon_log::DaemonLogBuffer::new(),
+    );
+
+    for (online, max, update, stopped) in [(2, 8, AutoStep::Wait, None), (0, 16, AutoStep::Restart, Some(1))] {
+        fs::write(
+            server.path().join("players.json"),
+            json!({ "online": online, "max": max }).to_string(),
+        )
+        .unwrap();
+        // 다른 시험이 모듈 실행 자리를 쓰면 refresh가 건너뛴다. 새 정원이 보일 때까지 기다린다.
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                players::refresh(&state.supervisor).await;
+                if players::get(&rt, &id).and_then(|c| c.max) == Some(max) {
+                    break;
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("module did not report the new capacity");
+        assert_eq!(players::counted(&rt, &id), Some(0));
+        let step = auto_step(true, players::fresh(&state.supervisor, &id).await);
+        // 1분 이상 비어 있었다고 가정하고 실제 정지 경로를 실행한다.
+        idle::observe(&id, rule, started, Some(0), started);
+        lifecycle::stop_idle_servers(&state).await;
+        assert_eq!((step, idle::stopped(&id).map(|s| s.minutes)), (update, stopped));
+    }
+    idle::clear_stopped(&id);
+    process.kill().await.unwrap();
 }
 
 // ── 게임 명령 단일 경로 ──
