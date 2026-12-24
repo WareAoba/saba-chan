@@ -1165,6 +1165,8 @@ async fn addon_versions_relay(name: &str, newest_requires: Value) -> String {
     let body = json!({ "key": key, "versions": versions, "yanked": [sign(json!({ "key": key, "version": "0.1.11", "yanked": true }))], "excluded": [] });
     // 메서드 꼴로 부르지 않는다: 라우트 분류 시험(gate, CLI route_coverage)이 이 파일의 메서드 꼴 라우트를 데몬 라우트로 읽는다
     app = axum::Router::route(app, "/v1/addons/versions", get(move || async move { Json(body) }));
+    // 이 릴레이에는 단독 배포만 있다. 앱과 함께 배포한 버전은 없다.
+    app = axum::Router::route(app, "/v1/updates/latest", get(|| async { Json(json!({ "releases": [] })) }));
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     base
 }
