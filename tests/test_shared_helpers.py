@@ -149,6 +149,26 @@ class KeyValueFileTests(unittest.TestCase):
         daemon_rcon.update_key_values(self.path, {"b": ""}, delete_empty=True)
         self.assertEqual(self.path.read_text(encoding="utf-8"), "")
 
+    def test_unchanged_configuration_does_not_replace_the_file_on_every_launch(self):
+        original = b"\xef\xbb\xbf# keep\r\n  Port =7777\nworld=x.wld"
+        self.path.write_bytes(original)
+        with patch.object(daemon_rcon, "atomic_write", side_effect=AssertionError("unchanged configuration")):
+            daemon_rcon.update_key_values(self.path, {"port": 7777, "world": "x.wld"}, case_insensitive=True)
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_partial_updates_keep_physical_lines_and_a_missing_final_newline(self):
+        self.path.write_bytes(b"# keep\r\nname=a\x0cb\nport=1\rworld=old")
+        self.assertEqual(daemon_rcon.read_key_values(self.path)["name"], "a\fb")
+        daemon_rcon.update_key_values(self.path, {"world": "new"})
+        self.assertEqual(self.path.read_bytes(), b"# keep\r\nname=a\x0cb\nport=1\rworld=new")
+        daemon_rcon.update_key_values(self.path, {"count": 3})
+        self.assertEqual(self.path.read_bytes(), b"# keep\r\nname=a\x0cb\nport=1\rworld=new\r\ncount=3\r\n")
+
+    def test_encoding_conversion_still_runs_when_the_value_is_equal(self):
+        self.path.write_bytes(b"\xef\xbb\xbfport=1\n")
+        daemon_rcon.update_key_values(self.path, {"port": 1}, write_encoding="utf-8")
+        self.assertEqual(self.path.read_bytes(), b"port=1\n")
+
     def test_case_insensitive_keys_keep_the_file_spelling(self):
         self.path.write_text("WorldName=Old\nworldname=dup\n", encoding="utf-8")
         self.assertEqual(daemon_rcon.read_key_values(self.path, case_insensitive=True, first_wins=True), {"worldname": "Old"})

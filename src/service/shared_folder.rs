@@ -55,8 +55,8 @@ pub(crate) async fn hold_overlapping(state: &IPCServer, id: &str) -> Result<Vec<
         let instance = store.get(id).ok_or_else(|| Failure::instance_not_found(id))?;
         let home = store.instance_dir(id);
         let mut folders = vec![home.as_path()];
-        if let Some(work) = instance.working_dir.as_deref().filter(|s| !s.is_empty()) {
-            folders.push(Path::new(work));
+        if let Some(work) = instance.configured_server_dir() {
+            folders.push(work);
         }
         store.folder_users(&folders, Some(id)).map(|i| i.id.clone()).collect()
     };
@@ -123,8 +123,7 @@ pub(crate) async fn hold_data_users(
     hold_stopped(state, users).await
 }
 
-/// 초기화 범위를 골랐으면 모듈의 미리 보기에서 그 범위만 본다. 미리 보기가 없는 모듈은
-/// 백업 대상에 월드 경로를 선언한다. 다른 서버와 경계가 겹치지 않으면 추가 호출하지 않는다.
+/// 선택한 범위는 초기화 직전에 다시 확인한다. 범위를 생략한 경우에만 백업 경로를 대신 쓴다.
 pub(crate) async fn hold_reset_users(
     state: &IPCServer,
     id: &str,
@@ -144,29 +143,51 @@ pub(crate) async fn hold_reset_users(
         let shared = data_peers(&sup, Some(id), &guards).any(|(_, peer, _)| own.may_share_files(&peer));
         (own, shared)
     };
-    if !shared && !boundary.overlaps(&running::targets(state, Some(id)).await?) {
-        return Ok(guards);
-    }
-    let selected = if let Some(scope) = scope
-        && let Ok(preview) = Supervisor::manage_properties(&state.supervisor, id, "reset_preview", None).await
-        && let Some(scopes) = preview["scopes"].as_array()
-        && let Some(items) = scopes
-            .iter()
-            .find(|s| s["id"] == *scope)
-            .and_then(|s| s["items"].as_array())
-    {
-        items
-            .iter()
-            .flat_map(|item| item["paths"].as_array().into_iter().flatten())
-            .map(|p| p.as_str().and_then(|s| boundary.resolve(Path::new(s))))
-            .collect::<Option<Vec<_>>>()
+    let targets = if let Some(scope) = scope {
+        let preview = Supervisor::manage_properties(&state.supervisor, id, "reset_preview", None)
+            .await
+            .map_err(|e| {
+                Failure::new(
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::plugin::error_response(&e),
+                )
+            })?;
+        let preview = super::settled(preview)?;
+        reset_targets(&preview, scope, &boundary)?
     } else {
-        None
-    };
-    let targets = match selected {
-        Some(paths) => paths,
-        None => super::backup::checked_targets(state, id).await?,
+        if !shared && !boundary.overlaps(&running::targets(state, Some(id)).await?) {
+            return Ok(guards);
+        }
+        super::backup::checked_targets(state, id).await?
     };
     guards.extend(hold_data_users(state, Some(id), &targets, &guards).await?);
     Ok(guards)
+}
+
+fn reset_targets(preview: &Value, scope: &Value, boundary: &Boundary) -> Result<Vec<PathBuf>, Failure> {
+    use axum::http::StatusCode;
+    let invalid = || {
+        Failure::coded(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "module_bad_output",
+            "Invalid reset preview",
+        )
+    };
+    let scopes = preview["scopes"].as_array().ok_or_else(invalid)?;
+    let mut matches = scopes.iter().filter(|entry| entry["id"] == *scope);
+    let selected = matches
+        .next()
+        .ok_or_else(|| Failure::coded(StatusCode::BAD_REQUEST, "invalid_request", "Unknown reset scope"))?;
+    if matches.next().is_some() || preview["success"] != true {
+        return Err(invalid());
+    }
+    let checked = boundary.checked().ok_or_else(invalid)?;
+    let mut targets = Vec::new();
+    for item in selected["items"].as_array().ok_or_else(invalid)? {
+        for path in item["paths"].as_array().ok_or_else(invalid)? {
+            let path = path.as_str().filter(|s| !s.trim().is_empty()).ok_or_else(invalid)?;
+            targets.push(checked.resolve(Path::new(path)).ok_or_else(invalid)?);
+        }
+    }
+    Ok(targets)
 }

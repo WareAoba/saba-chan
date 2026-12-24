@@ -218,6 +218,19 @@ impl ServerInstance {
         }
     }
 
+    /// 사용자가 고른 서버 폴더. 작업 폴더가 없을 때는 직접 지정한 실행 파일의 절대 경로만 쓴다.
+    pub(crate) fn configured_server_dir(&self) -> Option<&Path> {
+        self.working_dir
+            .as_deref()
+            .filter(|dir| !dir.trim().is_empty())
+            .map(Path::new)
+            .or_else(|| {
+                Path::new(self.executable_path.as_deref()?)
+                    .parent()
+                    .filter(|dir| dir.is_absolute())
+            })
+    }
+
     /// 게임 채팅 전달 설정
     pub fn game_chat(&self) -> crate::supervisor::game_chat::GameChat {
         crate::supervisor::game_chat::GameChat { mode: self.game_chat, keyword: self.game_chat_keyword.clone() }
@@ -651,7 +664,7 @@ impl InstanceStore {
                 return false;
             }
             let home = self.instance_dir(&instance.id);
-            let work = instance.working_dir.as_deref().filter(|s| !s.is_empty()).map(Path::new);
+            let work = instance.configured_server_dir();
             let mut folders = work.into_iter().chain([home.as_path()]);
             if folders.clone().any(|p| dirs.iter().any(|dir| paths_overlap(p, dir))) {
                 return true;

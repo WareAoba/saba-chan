@@ -62,7 +62,7 @@ impl Supervisor {
         if let Some(exe_path) = self.resolve_executable(instance, module_name) {
             config.insert("server_executable".to_string(), json!(&exe_path));
         }
-        if let Some(work_dir) = &instance.working_dir {
+        if let Some(work_dir) = instance.configured_server_dir() {
             config.insert("working_dir".to_string(), json!(work_dir));
         }
     }

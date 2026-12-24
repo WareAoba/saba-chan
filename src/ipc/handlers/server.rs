@@ -238,24 +238,41 @@ pub async fn detect_module_dir(
     let Some(path) = body.get("path").and_then(|v| v.as_str()) else {
         return super::error(StatusCode::BAD_REQUEST, "invalid_request", "path is required");
     };
-    let dir = std::path::Path::new(path);
-    if !dir.is_dir() {
-        return super::error(StatusCode::NOT_FOUND, "not_found", format!("not a folder: {}", path));
-    }
-    let matches: Vec<_> = {
-        let supervisor = state.supervisor.read().await;
-        let modules = supervisor.list_modules().unwrap_or_default();
-        modules
-            .iter()
-            .filter(|m| m.matches_dir(dir))
-            .map(|m| json!({ "name": m.metadata.name, "display_name": m.metadata.display_name }))
-            .collect()
+    let dir = std::path::PathBuf::from(path);
+    let modules = match state.supervisor.read().await.module_loader.modules() {
+        Ok(modules) => modules,
+        Err(e) => {
+            return super::error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_server_error",
+                e.to_string(),
+            )
+        }
     };
-    // 가져오기 전에 알릴 것 (만들 때와 같은 `migration::notices`): 사바쨩 밖에서 켜 둔 서버, 쓸 수 없는 폴더.
-    // 프로세스 목록 읽기는 막는 호출이라 런타임 밖에서
-    let folder = dir.to_path_buf();
-    let notices = tokio::task::spawn_blocking(move || crate::instance::migration::notices(&folder)).await.unwrap_or_default();
-    (StatusCode::OK, Json(json!({ "matches": matches, "notices": notices }))).into_response()
+    // 파일 탐색과 프로세스 조회는 데몬 잠금을 놓고 블로킹 작업에서 함께 한다.
+    let detected = tokio::task::spawn_blocking(move || {
+        if !dir.is_dir() {
+            return None;
+        }
+        let matches: Vec<_> = modules
+            .iter()
+            .filter(|m| m.matches_dir(&dir))
+            .map(|m| json!({ "name": m.metadata.name, "display_name": m.metadata.display_name }))
+            .collect();
+        Some((matches, crate::instance::migration::notices(&dir)))
+    })
+    .await;
+    match detected {
+        Ok(Some((matches, notices))) => {
+            (StatusCode::OK, Json(json!({ "matches": matches, "notices": notices }))).into_response()
+        }
+        Ok(None) => super::error(StatusCode::NOT_FOUND, "not_found", format!("not a folder: {}", path)),
+        Err(e) => super::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_server_error",
+            e.to_string(),
+        ),
+    }
 }
 
 /// GET /api/module/:name - 모듈 메타데이터 조회 (별명 포함)
@@ -343,7 +360,7 @@ pub async fn install_module_from_manifest(
     Path(module_id): Path<String>,
     State(state): State<IPCServer>,
 ) -> impl IntoResponse {
-    if !crate::utils::is_single_path_component(&module_id) {
+    if !crate::module_loader::valid_module_id(&module_id) {
         return super::error(StatusCode::BAD_REQUEST, "invalid_request", "Invalid module ID");
     }
     let Some(installing) = module_install_guard(&module_id) else {
@@ -396,7 +413,14 @@ async fn refuse_in_use(supervisor: &crate::supervisor::Supervisor, module_id: &s
 async fn install_module_locked(state: IPCServer, module_id: String) -> axum::response::Response {
     let key = format!("{}{}", saba_chan_updater_lib::relay::MODULE_PREFIX, module_id);
     // 이미 설치된 모듈을 바꾸는 것은 판 고르기와 같은 규칙: 켜진 서버가 쓰거나 손으로 고친 모듈은 바꾸지 않는다
-    let replacing = state.supervisor.read().await.module_loader.get_module(&module_id).is_ok();
+    let replacing = {
+        let sup = state.supervisor.read().await;
+        let loader = &sup.module_loader;
+        std::path::Path::new(loader.modules_dir()).join(&module_id).exists()
+            || loader
+                .modules()
+                .is_ok_and(|loaded| loaded.iter().any(|m| m.metadata.name.eq_ignore_ascii_case(&module_id)))
+    };
     if replacing {
         if let Some(refused) = refuse_in_use(&*state.supervisor.read().await, &module_id).await {
             return refused;
@@ -451,6 +475,7 @@ async fn install_module_locked(state: IPCServer, module_id: String) -> axum::res
         saba_chan_updater_lib::extract_zip(&zip_path, &staging, |_| Ok(()))?;
         // 바꿀 때까지 서버 시작을 막고 다시 본다 (받는 사이 켜졌을 수 있다). 시작·설치 중이면 그 서버가 쓰는 중이다
         let gate = state.supervisor.read().await.addon_gate();
+        let replacing = replacing || target_dir.exists();
         let _starts = match replacing {
             true => Some(gate.try_hold_starts().ok_or(InUse)?),
             false => None,
@@ -479,9 +504,21 @@ async fn install_module_locked(state: IPCServer, module_id: String) -> axum::res
     }
     let required = {
         let mut supervisor = state.supervisor.write().await;
-        let _ = supervisor.refresh_modules();
+        let installed = supervisor
+            .refresh_modules()
+            .and_then(|_| supervisor.module_loader.get_module(&module_id));
+        let module = match installed {
+            Ok(m) => m,
+            Err(e) => {
+                return super::error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "module_install_failed",
+                    e.to_string(),
+                )
+            }
+        };
         supervisor.migrate_settings();
-        supervisor.module_loader.get_module(&module_id).ok().as_ref().map(crate::module_loader::LoadedModule::required_extensions).unwrap_or_default()
+        module.required_extensions()
     };
     // 이 모듈이 쓰는 익스텐션을 받고 켠다 (새로 필요해진 것만 켠다: 예전 판부터 쓰던 것은 사용자가 껐을 수 있다)
     let extensions = crate::service::extensions::prepare_for_module(&state, &required, &previously_required).await;
@@ -524,7 +561,18 @@ fn module_install_paths(modules_dir: &std::path::Path, module_id: &str) -> (std:
 /// 풀어 둔 모듈 패키지를 데몬과 같은 규칙으로 읽어 본 뒤 설치 폴더와 바꾼다.
 /// 기존 폴더는 새 폴더가 자리를 잡을 때까지 옆에 두고, 바꾸다 실패하면 되돌린다
 fn install_staged_module(staging: &std::path::Path, target_dir: &std::path::Path) -> anyhow::Result<()> {
-    crate::module_loader::load_module_dir(staging).map_err(|e| e.context("package is not a loadable module"))?;
+    let module =
+        crate::module_loader::load_module_dir(staging).map_err(|e| e.context("package is not a loadable module"))?;
+    let id = module.metadata.name.as_str();
+    if target_dir.file_name().and_then(|s| s.to_str()) != Some(id) {
+        anyhow::bail!("Module ID '{}' does not match the requested module", id);
+    }
+    if target_dir.try_exists()? {
+        let existing = crate::module_loader::load_module_dir(target_dir)?;
+        if existing.metadata.name != id {
+            anyhow::bail!("The destination belongs to another module");
+        }
+    }
     crate::utils::swap_dir(staging, target_dir)
 }
 
@@ -534,52 +582,72 @@ pub async fn remove_module(
     State(state): State<IPCServer>,
 ) -> impl IntoResponse {
     // 경로 탐색 방지
-    if !crate::utils::is_single_path_component(&module_id) {
+    if !crate::module_loader::valid_module_id(&module_id) {
         return super::error(StatusCode::BAD_REQUEST, "invalid_request", "Invalid module ID");
     }
     let Some(_removing) = module_install_guard(&module_id) else {
         return module_busy(&module_id);
     };
     let _dirs = crate::component_lock::in_use().await;
-    let modules_dir = {
-        let supervisor = state.supervisor.read().await;
-        if let Some(refused) = refuse_in_use(&supervisor, &module_id).await {
-            return refused;
-        }
-        let modules_dir = std::path::PathBuf::from(supervisor.module_loader.modules_dir());
-        // `<modules>/<id>` 폴더가 아니면 찾은 모듈의 원본(modules 폴더에 놓은 ZIP)을 지운다
-        let zip = supervisor.module_loader.discover_modules().ok().and_then(|modules| {
-            modules
-                .into_iter()
-                .find(|m| m.metadata.name.eq_ignore_ascii_case(&module_id))
-                .map(|m| (std::path::PathBuf::from(m.source), std::path::PathBuf::from(m.path)))
-                .filter(|(source, _)| source.is_file() && source.parent() == Some(modules_dir.as_path()))
-        });
-        (modules_dir, zip)
+    let mut supervisor = state.supervisor.write().await;
+    let Some(_starts) = supervisor.addon_gate().try_hold_starts() else {
+        return super::error(StatusCode::CONFLICT, "module_in_use", InUse.to_string());
     };
-    let (modules_dir, zip) = modules_dir;
-    let module_path = modules_dir.join(&module_id);
-    let removed = if module_path.is_dir() {
-        crate::plugin::stop_workers(Some(&module_path));
-        std::fs::remove_dir_all(&module_path)
-    } else if let Some((zip, extracted)) = zip {
-        crate::plugin::stop_workers(Some(&extracted));
-        std::fs::remove_file(&zip).map(|()| {
-            // 풀어 둔 사본은 다시 만들 수 있다: 지우지 못해도 제거는 끝났다
-            if extracted.starts_with(modules_dir.join(".extracted")) {
-                let _ = std::fs::remove_dir_all(&extracted);
+    if let Some(refused) = refuse_in_use(&supervisor, &module_id).await {
+        return refused;
+    }
+    let modules_dir = std::path::PathBuf::from(supervisor.module_loader.modules_dir());
+    // 요청한 ID와 같은 이름의 다른 폴더가 있을 수 있다. 지금 확인한 실제 원본만 제거한다.
+    let modules = match supervisor.refresh_modules() {
+        Ok(modules) => modules,
+        Err(e) => return super::error(StatusCode::INTERNAL_SERVER_ERROR, "remove_failed", e.to_string()),
+    };
+    let module = modules
+        .iter()
+        .find(|m| m.metadata.name.eq_ignore_ascii_case(&module_id));
+    let (source, module_path) = match module {
+        Some(m) => (std::path::PathBuf::from(&m.source), std::path::PathBuf::from(&m.path)),
+        None => {
+            // 읽지 못한 모듈은 종전처럼 폴더 이름으로 제거할 수 있다.
+            let path = modules_dir.join(&module_id);
+            if !path.join("module.toml").is_file()
+                || !supervisor
+                    .module_loader
+                    .load_errors()
+                    .iter()
+                    .any(|e| std::path::Path::new(&e.path) == path)
+            {
+                return super::error(StatusCode::NOT_FOUND, "not_found", "Module not found");
+            }
+            (path.clone(), path)
+        }
+    };
+    if source.parent() != Some(&modules_dir) {
+        return super::error(StatusCode::NOT_FOUND, "not_found", "Module not found");
+    }
+    crate::plugin::stop_workers(Some(&module_path));
+    let removed = if source == module_path {
+        std::fs::remove_dir_all(&source)
+    } else {
+        std::fs::remove_file(&source).map(|()| {
+            if module_path.parent() == Some(&modules_dir.join(".extracted")) {
+                if let Err(e) = std::fs::remove_dir_all(&module_path) {
+                    tracing::warn!("Failed to clear extracted module {}: {}", module_path.display(), e);
+                }
             }
         })
-    } else {
-        return super::error(StatusCode::NOT_FOUND, "not_found", "Module not found");
     };
     if let Err(e) = removed {
         return super::error(StatusCode::INTERNAL_SERVER_ERROR, "remove_failed", e.to_string());
     }
-    let _ = saba_chan_updater_lib::integrity::set_official(&format!("{}{}", saba_chan_updater_lib::relay::MODULE_PREFIX, module_id), false);
-    // 캐시 갱신 (write lock)
-    let mut supervisor = state.supervisor.write().await;
-    let _ = supervisor.refresh_modules();
+    let id = module.map_or(module_id.as_str(), |m| m.metadata.name.as_str());
+    let _ = saba_chan_updater_lib::integrity::set_official(
+        &format!("{}{}", saba_chan_updater_lib::relay::MODULE_PREFIX, id),
+        false,
+    );
+    if let Err(e) = supervisor.refresh_modules() {
+        return super::error(StatusCode::INTERNAL_SERVER_ERROR, "remove_failed", e.to_string());
+    }
     supervisor.migrate_settings();
     (StatusCode::OK, Json(json!({ "success": true, "id": module_id }))).into_response()
 }
@@ -751,7 +819,7 @@ mod tests {
         std::fs::create_dir_all(&modules).unwrap();
         let sup = crate::supervisor::Supervisor::new_with_instances_dir(modules.to_str().unwrap(), tmp.path().join("instances").to_str().unwrap());
         let state = IPCServer::new(Arc::new(RwLock::new(sup)), "127.0.0.1:0", crate::daemon_log::DaemonLogBuffer::new());
-        for id in ["game.", "game "] {
+        for id in ["game.", "game ", ".extracted"] {
             let removed = crate::ipc::internal::into_internal(remove_module(Path(id.into()), State(state.clone())).await).await.body;
             assert_eq!(removed["error"], "Invalid module ID", "{id:?}: {removed}");
             let installed = crate::ipc::internal::into_internal(install_module_from_manifest(Path(id.into()), State(state.clone())).await).await.body;
@@ -1133,6 +1201,51 @@ mod tests {
 
     /// modules 폴더에 놓은 ZIP 모듈도 제거 API로 지운다 (찾은 모듈의 실제 원본을 지운다)
     #[tokio::test]
+    async fn removing_a_renamed_module_only_removes_its_discovered_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let modules = tmp.path().join("modules");
+        let renamed = modules.join("custom-folder");
+        std::fs::create_dir_all(&renamed).unwrap();
+        std::fs::write(
+            renamed.join("module.toml"),
+            "[module]\nschema_version=1\nname='renamed'\nversion='1.0.0'\nentry='lifecycle.py'\n",
+        )
+        .unwrap();
+        std::fs::write(renamed.join("lifecycle.py"), "").unwrap();
+        let other = modules.join("renamed");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("keep"), "unrelated").unwrap();
+        let mut sup = crate::supervisor::Supervisor::new_with_instances_dir(
+            modules.to_str().unwrap(),
+            tmp.path().join("instances").to_str().unwrap(),
+        );
+        sup.initialize().await.unwrap();
+        let gate = sup.addon_gate();
+        let state = IPCServer::new(
+            Arc::new(RwLock::new(sup)),
+            "127.0.0.1:0",
+            crate::daemon_log::DaemonLogBuffer::new(),
+        );
+        let starting = gate.hold_addons().await;
+        let refused = remove_module(Path("renamed".into()), State(state.clone()))
+            .await
+            .into_response();
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        drop(starting);
+        let removed = remove_module(Path("renamed".into()), State(state.clone()))
+            .await
+            .into_response();
+        assert_eq!(removed.status(), StatusCode::OK);
+        assert!(!renamed.exists());
+        assert_eq!(std::fs::read_to_string(other.join("keep")).unwrap(), "unrelated");
+        let missing = remove_module(Path("renamed".into()), State(state))
+            .await
+            .into_response();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert!(other.exists());
+    }
+
+    #[tokio::test]
     async fn a_zip_module_is_removed_by_the_api() {
         use std::io::Write;
         let tmp = tempfile::tempdir().unwrap();
@@ -1227,6 +1340,14 @@ mod tests {
         assert_eq!(std::fs::read_to_string(target.join("lifecycle.py")).unwrap(), "old");
 
         std::fs::write(staging.join("lifecycle.py"), "new").unwrap();
+        std::fs::write(staging.join("module.toml"), toml.replace("plain", "other")).unwrap();
+        assert!(install_staged_module(&staging, &target).is_err());
+        assert_eq!(std::fs::read_to_string(target.join("lifecycle.py")).unwrap(), "old");
+        std::fs::write(staging.join("module.toml"), toml.replace("1.0.0", "2.0.0")).unwrap();
+        std::fs::write(target.join("module.toml"), toml.replace("plain", "other")).unwrap();
+        assert!(install_staged_module(&staging, &target).is_err());
+        assert_eq!(std::fs::read_to_string(target.join("lifecycle.py")).unwrap(), "old");
+        std::fs::write(target.join("module.toml"), toml).unwrap();
         install_staged_module(&staging, &target).unwrap();
         assert_eq!(std::fs::read_to_string(target.join("lifecycle.py")).unwrap(), "new");
         assert!(!staging.exists());

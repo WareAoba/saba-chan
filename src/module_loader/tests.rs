@@ -62,6 +62,45 @@ fn cached_modules_are_shared_until_the_cache_is_cleared() {
 }
 
 #[test]
+fn simultaneous_discovery_shares_one_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let module = dir.path().join("g");
+    std::fs::create_dir(&module).unwrap();
+    std::fs::write(module.join("module.toml"), V1).unwrap();
+    std::fs::write(module.join("lifecycle.py"), "").unwrap();
+    let loader = ModuleLoader::new(dir.path().to_str().unwrap());
+    let ready = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    ready.wait();
+                    loader.modules().unwrap()
+                })
+            })
+            .collect();
+        let snapshots: Vec<_> = readers.into_iter().map(|reader| reader.join().unwrap()).collect();
+        assert_eq!(snapshots[0].len(), 1);
+        assert!(snapshots.iter().all(|m| Arc::ptr_eq(m, &snapshots[0])));
+    });
+}
+
+#[test]
+fn discovery_drops_stale_errors_when_the_modules_folder_disappears() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("modules");
+    std::fs::create_dir_all(dir.join("broken")).unwrap();
+    std::fs::write(dir.join("broken/module.toml"), V1).unwrap();
+    let loader = ModuleLoader::new(dir.to_str().unwrap());
+    assert!(loader.modules().unwrap().is_empty());
+    assert!(loader.load_failure("broken").is_some());
+    std::fs::rename(&dir, tmp.path().join("gone")).unwrap();
+    loader.invalidate_cache();
+    assert!(loader.modules().unwrap().is_empty());
+    assert!(loader.load_errors().is_empty());
+}
+
+#[test]
 fn folders_and_files_starting_with_a_dot_are_not_modules() {
     let tmp = tempfile::tempdir().unwrap();
     let toml = "[module]\nschema_version = 1\nname = \"plain\"\nversion = \"1.0.0\"\nentry = \"lifecycle.py\"\n";
@@ -1247,20 +1286,103 @@ fn loader_reports_broken_modules_and_missing_entry() {
     assert!(!m.matches_dir(&good));
     std::sync::Arc::make_mut(&mut m.metadata).dir_signatures = vec!["../*".into()];
     assert!(!m.matches_dir(&good), "patterns stay inside the folder");
+    std::fs::create_dir(good.join("other.exe")).unwrap();
+    for sig in ["other.exe", "other.*", good.join("server.jar").to_str().unwrap()] {
+        std::sync::Arc::make_mut(&mut m.metadata).dir_signatures = vec![sig.into()];
+        assert!(
+            !m.matches_dir(&good),
+            "only file names directly in the selected folder count: {sig}"
+        );
+    }
 }
 
 /// 하위 폴더로 감싼 ZIP(`probe/module.toml`)은 고른 module.toml의 폴더를 모듈 폴더로 쓴다
-#[test]
-fn a_module_zip_wrapped_in_a_folder_loads() {
+fn module_zip(path: &Path, name: &str, entry: Option<&str>) {
     use std::io::Write;
-    let dir = tempfile::tempdir().unwrap();
-    let mut writer = zip::ZipWriter::new(std::fs::File::create(dir.path().join("probe.zip")).unwrap());
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
     let options = zip::write::SimpleFileOptions::default();
     writer.start_file("probe/module.toml", options).unwrap();
-    writer.write_all(V1.replace("\"g\"", "\"probe\"").as_bytes()).unwrap();
-    writer.start_file("probe/lifecycle.py", options).unwrap();
-    writer.write_all(b"").unwrap();
+    writer
+        .write_all(V1.replace("\"g\"", &format!("\"{name}\"")).as_bytes())
+        .unwrap();
+    if let Some(entry) = entry {
+        writer.start_file("probe/lifecycle.py", options).unwrap();
+        writer.write_all(entry.as_bytes()).unwrap();
+    }
     writer.finish().unwrap();
+}
+
+#[test]
+fn discovery_rejects_hidden_module_ids_from_both_folders_and_archives() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("visible");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("module.toml"), V1.replace("\"g\"", "\".probe\"")).unwrap();
+    std::fs::write(folder.join("lifecycle.py"), "").unwrap();
+    module_zip(&dir.path().join("other.zip"), ".other", Some(""));
+    let loader = ModuleLoader::new(dir.path().to_str().unwrap());
+    assert!(loader.modules().unwrap().is_empty());
+    assert_eq!(loader.load_errors().len(), 2);
+}
+
+#[test]
+fn discovery_rejects_duplicate_module_ids_before_they_can_replace_an_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a-renamed", "plain"] {
+        let folder = dir.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("module.toml"), V1.replace("\"g\"", "\"plain\"")).unwrap();
+        std::fs::write(folder.join("lifecycle.py"), name).unwrap();
+    }
+    module_zip(&dir.path().join("1.zip"), "plain", Some("zip"));
+    module_zip(&dir.path().join("2.zip"), "probe", Some("first"));
+    module_zip(&dir.path().join("3.zip"), "PROBE", Some("second"));
+    let loader = ModuleLoader::new(dir.path().to_str().unwrap());
+    assert_eq!(loader.modules().unwrap().len(), 2);
+    assert_eq!(loader.load_errors().len(), 3);
+    assert!(!dir.path().join(".extracted/plain").exists());
+    for (name, content) in [("plain", "plain"), ("probe", "first")] {
+        let module = loader.get_module(name).unwrap();
+        assert_eq!(std::fs::read_to_string(module.entry_path()).unwrap(), content);
+    }
+}
+
+#[test]
+fn discovery_validates_replacements_and_reuses_only_intact_zip_contents() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = dir.path().join("probe.zip");
+    module_zip(&zip, "probe", Some("original"));
+    let loader = ModuleLoader::new(dir.path().to_str().unwrap());
+    let path = loader.get_module("probe").unwrap().entry_path();
+    let original = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(original)
+        .unwrap();
+    loader.invalidate_cache();
+    loader.get_module("probe").unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), original);
+    std::fs::write(&path, "modified").unwrap();
+    loader.invalidate_cache();
+    loader.get_module("probe").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+    module_zip(&zip, "probe", None);
+    loader.invalidate_cache();
+    assert!(loader.modules().unwrap().is_empty());
+    assert_eq!(loader.load_errors().len(), 1);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+    module_zip(&zip, "probe", Some("updated"));
+    loader.invalidate_cache();
+    loader.get_module("probe").unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "updated");
+}
+
+#[test]
+fn a_module_zip_wrapped_in_a_folder_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    module_zip(&dir.path().join("probe.zip"), "probe", Some(""));
     let loader = ModuleLoader::new(dir.path().to_str().unwrap());
     let modules = loader.discover_modules().unwrap();
     assert_eq!(modules.len(), 1, "{:?}", loader.load_errors());

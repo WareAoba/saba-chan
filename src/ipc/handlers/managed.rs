@@ -477,11 +477,28 @@ fn reset_scope(scope: &Value, base: &std::path::Path, boundary: &crate::module_p
 pub async fn reset_server_handler(
     Path(id): Path<String>,
     State(state): State<IPCServer>,
-    LooseJson(payload): LooseJson<Value>,
+    body: axum::body::Bytes,
 ) -> impl IntoResponse {
-    let payload = payload.map(|Json(v)| v).unwrap_or(Value::Null);
-    let scope = payload.get("scope").filter(|s| s.is_string()).cloned();
-    let backup_first = payload.get("backup").and_then(Value::as_bool) == Some(true);
+    let bad = |reason: &str| super::error(StatusCode::BAD_REQUEST, "invalid_request", reason);
+    let mut payload = match super::reset_body(&body) {
+        Ok(body) => body,
+        Err(reason) => return bad(reason),
+    };
+    let scope = payload.remove("scope");
+    if scope
+        .as_ref()
+        .is_some_and(|s| s.as_str().is_none_or(|s| s.trim().is_empty()))
+    {
+        return bad("scope must be a non-empty string");
+    }
+    let backup_first = match payload.remove("backup") {
+        Some(Value::Bool(backup)) => backup,
+        None => false,
+        _ => return bad("backup must be a boolean"),
+    };
+    if !payload.is_empty() {
+        return bad("only scope and backup are accepted");
+    }
     let Some(guard) = crate::instance::lock::InstanceLock::take_for_writes(&id).await else {
         return super::backup::instance_busy();
     };
@@ -496,7 +513,10 @@ pub async fn reset_server_handler(
             let _others = crate::service::shared_folder::hold_reset_users(&state, &id, scope.as_ref()).await?;
             // 백업을 남기지 못했으면 지우지 않는다
             if backup_first {
-                crate::service::backup::take_backup_held(&state, &id, crate::backup::BackupKind::Manual, &guard).await?;
+                let backup =
+                    crate::service::backup::take_backup_held(&state, &id, crate::backup::BackupKind::Manual, &guard)
+                        .await?;
+                crate::service::backup::require_manual_backup(backup)?;
             }
             Ok::<_, super::Failure>(Supervisor::manage_properties(&state.supervisor, &id, "reset_server", scope).await)
         })

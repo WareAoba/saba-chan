@@ -168,11 +168,13 @@ pub fn backups_dir(instance_dir: &Path) -> PathBuf {
 /// `[backup] paths` 패턴을 실제 경로로. `{설정 이름}`은 `lookup`으로 바꾸고(값이 비면 그 경로는 뺀다),
 /// 상대 경로는 `base`(서버 작업 폴더) 기준이다. 지금 없는 경로도 남긴다(복원이 되살릴 수 있는 범위). 백업은 있는 것만 담는다
 pub fn fill_paths(patterns: &[String], base: &Path, lookup: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
-    let placeholder = regex::Regex::new(r"\{([A-Za-z0-9_]+)\}").expect("valid regex");
+    static PLACEHOLDER: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\{([A-Za-z0-9_]+)\}").expect("valid regex"));
+    let mut seen = std::collections::HashSet::new();
     let mut out: Vec<PathBuf> = Vec::new();
     for pattern in patterns {
         let mut missing = false;
-        let filled = placeholder.replace_all(pattern, |c: &regex::Captures| {
+        let filled = PLACEHOLDER.replace_all(pattern, |c: &regex::Captures| {
             match lookup(&c[1]).filter(|v| !v.is_empty()) {
                 Some(v) => v,
                 None => {
@@ -185,7 +187,7 @@ pub fn fill_paths(patterns: &[String], base: &Path, lookup: impl Fn(&str) -> Opt
             continue;
         }
         let path = base.join(filled.as_ref());
-        if !out.contains(&path) {
+        if seen.insert(path.clone()) {
             out.push(path);
         }
     }

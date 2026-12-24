@@ -344,7 +344,9 @@ slot 이름·창·종류는 `SLOT_TABLE` 한 곳에 있다. 종류: `inline`은 
 
 ### 5.4 ue4-ini (디렉토리명 `ue4_ini`)
 
-- `parse_option_settings(ini_path, section)`와 `write_option_settings(ini_path, props, section, quoted_keys, bare_keys)`를 제공하는 **순수 Python 라이브러리**다(`ue4_ini.py`). `section`(대괄호는 있어도 없어도 된다)을 넘기면 그 섹션의 `OptionSettings` 줄만 읽고 쓴다. 넘기지 않으면(0.1.11까지의 호출) 파일의 첫 `OptionSettings` 줄을 읽고 그 줄이 든 섹션에 쓰며, 그런 줄이 없으면 쓰지 않고 False를 돌려준다. 특정 게임의 섹션 기본값은 없다(ue4-ini 0.1.12, palworld는 `[module.dependencies] ext-ue4-ini = ">=0.1.12"`). hook도 권한(`permissions`)도 선언하지 않는다. 쓰기는 데몬 공용 `atomic_write`(02-modules §2.5)를 그대로 쓴다(`min_app_version` 0.1.12): 같은 폴더 임시 파일에 쓰고 바꾸되, 격리 실행처럼 권한을 옮기지 못하거나 임시 파일을 만들 수 없으면 원래 파일을 제자리에서 덮어쓴다. 값의 따옴표는 기본으로 값 모양(True/False·숫자·괄호 목록은 그대로, 나머지는 따옴표)으로 정하고, 모듈이 형식을 아는 키는 `quoted_keys`(숫자처럼 보여도 문자열)·`bare_keys`(열거형·빈 목록)로 덮어쓴다. 줄바꿈이 든 값은 OptionSettings 줄을 깨므로 쓰지 않고 False를 돌려준다.
+- `ue4_ini.py`는 hook과 추가 권한이 없는 Python 라이브러리다. `section`에 지정한 구역에서 `OptionSettings` 한 줄을 읽고 쓴다. 대괄호는 생략할 수 있다. 구역을 지정하지 않으면 첫 `OptionSettings` 줄의 구역을 쓴다. 이때 해당 줄이 없으면 쓰기를 거부한다.
+- `read_option_settings(ini_path, section)`는 파일이나 설정이 없으면 빈 사전을 돌려준다. 파일을 읽지 못하면 `OSError`, 값이 손상됐거나 같은 구역에 설정이 중복되면 `ValueError`를 낸다. 기존 `parse_option_settings`는 두 오류에도 빈 사전을 돌려준다.
+- `write_option_settings(ini_path, props, section, quoted_keys, bare_keys)`는 기존 값을 모두 해석할 수 있을 때만 설정 줄을 교체한다. 다른 구역과 줄바꿈을 보존한다. 바뀐 내용이 있으면 공용 `atomic_write`로 저장한다. 손상된 파일은 그대로 두고 `False`를 돌려준다.
 - palworld가 `requires_extensions = ["steamcmd", "ue4-ini"]`로 요구한다(`M:palworld/module.toml`). INI를 건드릴 때 공용 `load_extension`으로 import하고, 없으면 그 함수만 `extension_required`를 돌려준다. disable하면 import 가드가 import를 막는다(2.1).
 
 ### 5.5 module → extension 참조 방식

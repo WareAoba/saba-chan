@@ -8,6 +8,7 @@ use std::path::{Path as FsPath, PathBuf};
 
 use crate::ipc::{CommandRequest, IPCServer};
 use crate::backup::{self, BackupInfo, BackupKind};
+use crate::module_paths::server_dir as server_base;
 use crate::supervisor::managed_process::ManagedProcess;
 
 mod autosave;
@@ -204,11 +205,6 @@ struct Plan {
     module_name: String,
 }
 
-/// 백업 경로의 기준 폴더: 작업 폴더, 없으면 모듈 설치 폴더
-fn server_base(instance: &crate::instance::ServerInstance, instance_dir: &FsPath, metadata: Option<&crate::module_loader::ModuleMetadata>) -> PathBuf {
-    crate::module_paths::server_dir(instance, instance_dir, metadata)
-}
-
 /// 모듈이 `[backup]`을 선언하지 않았으면 Ok(None)
 async fn plan(state: &IPCServer, id: &str) -> Result<Option<Plan>, Failure> {
     plan_for(state, id, None).await
@@ -227,11 +223,20 @@ async fn plan_for(state: &IPCServer, id: &str, proposed: Option<&crate::instance
         let instance_dir = supervisor.instance_store.instance_dir(id);
         let base = server_base(&instance, &instance_dir, module.as_ref().map(|m| &*m.metadata));
         let boundary = crate::module_paths::Boundary::for_instance(&instance, &instance_dir, module.as_ref().map(|m| &*m.metadata));
+        // 설정 변경 전후를 비교할 때와 실행 중인 월드를 확인할 때를 구분한다.
+        let source = if proposed.is_some() {
+            "settings"
+        } else if spec.hook && supervisor.is_running(id).await {
+            "running"
+        } else {
+            "files"
+        };
         let hook_call = module.as_ref().filter(|_| spec.hook).map(|m| {
             let mut cfg = serde_json::Map::new();
             cfg.insert("working_dir".into(), json!(base.to_string_lossy()));
             cfg.insert("extension_data".into(), json!(&instance.extension_data));
-            crate::supervisor::Supervisor::insert_instance_fields(&mut cfg, &instance, &supervisor.instance_store.instance_dir(id));
+            cfg.insert("backup_source".into(), json!(source));
+            crate::supervisor::Supervisor::insert_instance_fields(&mut cfg, &instance, &instance_dir);
             crate::plugin::PluginCall::new(m.entry_path(), "backup_paths", Value::Object(cfg))
                 .in_instance(Some(state.host_context(id)))
         });
@@ -257,29 +262,50 @@ async fn plan_for(state: &IPCServer, id: &str, proposed: Option<&crate::instance
         let keep = instance.backup_keep.map(|k| k as usize).unwrap_or(DEFAULT_KEEP);
         (spec, base, backup::backups_dir(&instance_dir), keep, hook_call, lookup, boundary, instance.module_name)
     };
-    let mut patterns = spec.paths.clone();
-    let mut root_patterns = Vec::new();
+    let mut targets = backup::fill_paths(&spec.paths, &base, lookup);
+    let mut restore_roots = Vec::new();
     if let Some(call) = hook_call {
-        match call.run().await {
-            Ok(v) if v.get("success").and_then(Value::as_bool) == Some(true) => {
-                let strings = |key: &str| v[key].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_string)).collect::<Vec<_>>();
-                patterns.extend(strings("paths"));
-                root_patterns = strings("restore_roots");
-            }
-            // 경로를 모르면 안전 백업 없이 업데이트·복원이 진행되니 여기서 멈춘다
-            Ok(v) => {
-                return Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, v));
-            }
-            Err(e) => return Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, crate::plugin::error_response(&e))),
+        #[derive(serde::Deserialize)]
+        struct BackupPaths {
+            paths: Vec<String>,
+            #[serde(default)]
+            restore_roots: Vec<String>,
         }
+        let value = match call.run().await {
+            Ok(v) if v["success"] == true => v,
+            Ok(v) if v["error_code"] == "server_running" => return Err(super::shared_folder::server_running()),
+            Ok(v) => return Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, v)),
+            Err(e) => return Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, crate::plugin::error_response(&e))),
+        };
+        let hook: BackupPaths = serde_json::from_value(value).map_err(|_| invalid_paths("backup_paths"))?;
+        if hook
+            .paths
+            .iter()
+            .chain(&hook.restore_roots)
+            .any(|p| p.trim().is_empty())
+        {
+            return Err(invalid_paths("backup_paths"));
+        }
+        // 훅은 실제 경로를 돌려준다. 폴더 이름의 중괄호는 설정 자리표시자가 아니다.
+        targets.extend(hook.paths.into_iter().map(|p| base.join(p)));
+        restore_roots.extend(hook.restore_roots.into_iter().map(|p| base.join(p)));
     }
+    let checked = boundary.checked();
     let resolve = |paths: Vec<PathBuf>| -> Result<Vec<PathBuf>, Failure> {
-        paths.into_iter().map(|path| boundary.resolve(&path).ok_or_else(|| {
-            Failure::new(StatusCode::INTERNAL_SERVER_ERROR, crate::plugin::error_response(&crate::module_paths::outside(&module_name, "backup_paths", path.display())))
-        })).collect()
+        let mut seen = std::collections::HashSet::new();
+        paths
+            .into_iter()
+            .filter(|p| seen.insert(p.clone()))
+            .map(|path| {
+                checked.as_ref().and_then(|b| b.resolve(&path)).ok_or_else(|| {
+                    let e = crate::module_paths::outside(&module_name, "backup_paths", path.display());
+                    Failure::new(StatusCode::INTERNAL_SERVER_ERROR, crate::plugin::error_response(&e))
+                })
+            })
+            .collect()
     };
-    let restore_roots = resolve(backup::fill_paths(&root_patterns, &base, &lookup))?;
-    let targets = resolve(backup::fill_paths(&patterns, &base, lookup))?;
+    let restore_roots = resolve(restore_roots)?;
+    let targets = resolve(targets)?;
     let paths = targets.iter().filter(|p| p.exists()).cloned().collect();
     Ok(Some(Plan { dir, paths, targets, restore_roots, spec, keep, boundary, module_name }))
 }
@@ -294,7 +320,7 @@ pub(super) async fn checked_targets(state: &IPCServer, id: &str) -> Result<Vec<P
     Ok(plan(state, id).await?.map(|plan| plan.targets).unwrap_or_default())
 }
 
-pub(super) async fn proposed_targets(state: &IPCServer, instance: &crate::instance::ServerInstance) -> Result<Vec<PathBuf>, Failure> {
+pub(super) async fn settings_targets(state: &IPCServer, instance: &crate::instance::ServerInstance) -> Result<Vec<PathBuf>, Failure> {
     Ok(plan_for(state, &instance.id, Some(instance)).await?.map(|plan| plan.targets).unwrap_or_default())
 }
 
@@ -448,8 +474,9 @@ async fn make_backup(state: &IPCServer, id: &str, kind: BackupKind, protect: Opt
     } else {
         let dir = dir.clone();
         tokio::task::spawn_blocking(move || {
+            let checked = boundary.checked();
             for path in &paths {
-                if boundary.resolve(path).is_none() {
+                if checked.as_ref().and_then(|b| b.resolve(path)).is_none() {
                     return Err(crate::module_paths::outside(&module_name, "backup_paths", path.display()));
                 }
             }
@@ -626,7 +653,15 @@ pub enum Source {
     Snapshot(Option<String>),
 }
 
-/// 게임이 만든 스냅샷 하나. `paths`는 (스냅샷 안의 경로, 그것이 되돌아갈 월드 자리)
+fn invalid_paths(function: &str) -> Failure {
+    Failure::coded(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "backup_failed",
+        format!("Invalid paths returned by {function}"),
+    )
+}
+
+/// 게임이 만든 스냅샷 하나. paths는 (스냅샷 안의 경로, 그것이 되돌아갈 월드 자리)
 struct GameSnapshot {
     id: String,
     created: u64,
@@ -658,42 +693,100 @@ async fn game_snapshots(state: &IPCServer, id: &str) -> Result<Vec<GameSnapshot>
         let call = crate::plugin::PluginCall::new(module.entry_path(), "backup_snapshots", Value::Object(cfg)).in_instance(Some(state.host_context(id)));
         (call, boundary, instance.module_name)
     };
-    let v = match call.run().await {
+    let mut v = match call.run().await {
         Ok(v) if v.get("success").and_then(Value::as_bool) == Some(true) => v,
         Ok(v) => return Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, v)),
         Err(e) => return Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, crate::plugin::error_response(&e))),
     };
-    let mut out = Vec::new();
-    for s in v["snapshots"].as_array().into_iter().flatten() {
-        let Some(sid) = s["id"].as_str().filter(|i| !i.is_empty()) else { continue };
-        let outside = |path: &str| Failure::new(StatusCode::INTERNAL_SERVER_ERROR, crate::plugin::error_response(&crate::module_paths::outside(&module_name, "backup_snapshots", path)));
-        let resolve = |path: &str| boundary.resolve(FsPath::new(path)).ok_or_else(|| outside(path));
-        // zip 하나로 된 스냅샷: 그 파일은 경계 안, zip 안의 경로는 위로 올라가지 않는 상대 경로
-        let archive = match s["archive"].as_str() {
-            Some(a) => Some(resolve(a)?),
-            None => None,
-        };
-        let inner = |path: &str| {
-            let p = FsPath::new(path);
-            let plain = !path.is_empty() && p.components().all(|c| matches!(c, std::path::Component::Normal(_)));
-            if plain { Ok(p.to_path_buf()) } else { Err(outside(path)) }
-        };
-        let mut paths = Vec::new();
-        for p in s["paths"].as_array().into_iter().flatten() {
-            let (Some(from), Some(to)) = (p["from"].as_str(), p["to"].as_str()) else { continue };
-            let from = if archive.is_some() { inner(from)? } else { resolve(from)? };
-            paths.push((from, resolve(to)?));
+    #[derive(serde::Deserialize)]
+    struct Snapshot {
+        id: String,
+        #[serde(default)]
+        created: u64,
+        archive: Option<String>,
+        folder: Option<String>,
+        paths: Vec<Mapping>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Mapping {
+        from: String,
+        to: String,
+    }
+    let invalid = || invalid_paths("backup_snapshots");
+    let snapshots: Vec<Snapshot> = serde_json::from_value(v["snapshots"].take()).map_err(|_| invalid())?;
+    if snapshots.is_empty() {
+        return Ok(Vec::new());
+    }
+    let checked = boundary.checked().ok_or_else(invalid)?;
+    let outside = |path: &str| {
+        Failure::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            crate::plugin::error_response(&crate::module_paths::outside(&module_name, "backup_snapshots", path)),
+        )
+    };
+    let resolve = |path: &str| {
+        if path.trim().is_empty() {
+            return Err(invalid());
         }
-        let own = match (&archive, s["folder"].as_str()) {
-            (Some(a), _) => vec![a.clone()],
-            (None, Some(f)) => vec![resolve(f)?],
-            (None, None) => paths.iter().map(|(from, _)| from.clone()).collect(),
+        checked.resolve(FsPath::new(path)).ok_or_else(|| outside(path))
+    };
+    let mut ids = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(snapshots.len());
+    for s in snapshots {
+        if s.id.trim().is_empty()
+            || !ids.insert(s.id.clone())
+            || (s.archive.is_some() && s.folder.is_some())
+        {
+            return Err(invalid());
+        }
+        if s.paths.is_empty() {
+            // 이전 모듈이 보고한 빈 자동 저장 폴더는 복원하거나 삭제할 대상이 아니다.
+            if s.folder.is_some() {
+                continue;
+            }
+            return Err(invalid());
+        }
+        let archive = s.archive.as_deref().map(resolve).transpose()?;
+        let folder = s.folder.as_deref().map(resolve).transpose()?;
+        let mut paths = Vec::with_capacity(s.paths.len());
+        for p in s.paths {
+            let from = if archive.is_some() {
+                let member = FsPath::new(&p.from);
+                if p.from.trim().is_empty()
+                    || !member
+                        .components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    return Err(outside(&p.from));
+                }
+                member.to_path_buf()
+            } else {
+                let path = resolve(&p.from)?;
+                if folder.as_ref().is_some_and(|root| !path.starts_with(root)) {
+                    return Err(outside(&p.from));
+                }
+                path
+            };
+            paths.push((from, resolve(&p.to)?));
+        }
+        let own = match archive.as_ref().or(folder.as_ref()) {
+            Some(source) => vec![source.clone()],
+            None => paths.iter().map(|(from, _)| from.clone()).collect(),
         };
-        // 지울 자리가 경계 자체이거나 되돌아갈 월드 자리를 품으면 받지 않는다 (지우다 월드를 잃지 않게)
-        if let Some(bad) = own.iter().find(|o| boundary.is_root(o) || paths.iter().any(|(_, to)| to.starts_with(o))) {
+        // 지울 자리가 경계 자체이거나 되돌아갈 월드 자리를 품으면 받지 않는다.
+        if let Some(bad) = own
+            .iter()
+            .find(|o| checked.is_root(o) || paths.iter().any(|(_, to)| to.starts_with(o)))
+        {
             return Err(outside(&bad.to_string_lossy()));
         }
-        out.push(GameSnapshot { id: sid.to_string(), created: s["created"].as_u64().unwrap_or(0), archive, paths, own });
+        out.push(GameSnapshot {
+            id: s.id,
+            created: s.created,
+            archive,
+            paths,
+            own,
+        });
     }
     Ok(out)
 }
@@ -763,15 +856,20 @@ async fn keep_snapshot_locked(state: &IPCServer, id: &str, snapshot: GameSnapsho
     }
 }
 
+pub(crate) fn require_manual_backup(backup: Option<BackupInfo>) -> Result<BackupInfo, Failure> {
+    backup.ok_or_else(|| {
+        Failure::coded(
+            StatusCode::BAD_REQUEST,
+            "nothing_to_back_up",
+            "None of the module's backup paths exist yet",
+        )
+    })
+}
+
 /// 백업 하나를 만든다: 지금 상태(`Current`, 수동 백업) 또는 게임 스냅샷 보관(`Snapshot`)
 pub(crate) async fn create_from(state: &IPCServer, id: &str, source: Source) -> Result<BackupInfo, Failure> {
     let which = match source {
-        Source::Current => {
-            return match take_backup(state, id, BackupKind::Manual).await? {
-                Some(made) => Ok(made),
-                None => Err(Failure::coded(StatusCode::BAD_REQUEST, "nothing_to_back_up", "None of the module's backup paths exist yet")),
-            };
-        }
+        Source::Current => return require_manual_backup(take_backup(state, id, BackupKind::Manual).await?),
         Source::Snapshot(which) => which,
     };
     let Some(guard) = InstanceLock::take(id).map(|g| g.purpose(Purpose::Backup)) else {
@@ -1004,7 +1102,7 @@ pub(crate) async fn restore_held(
         let module = supervisor.module_loader.get_module(&instance.module_name).ok();
         let metadata = module.as_ref().map(|m| &*m.metadata);
         let base = server_base(instance, &instance_dir, metadata);
-        let home = server_base(&crate::instance::ServerInstance { working_dir: None, ..instance.clone() }, &instance_dir, metadata);
+        let home = crate::module_paths::default_server_dir(&instance_dir, metadata);
         (vec![base.clone(), instance_dir.clone()], crate::module_paths::Boundary::for_instance(instance, &instance_dir, metadata), instance_dir, base, home)
     };
     // 모듈이 지금 백업하는 경로(훅·설정이 가리키는 서버 폴더 밖 데이터)도 이 인스턴스의 것이다. 지워진 폴더도 되살린다
@@ -1456,7 +1554,8 @@ else:
             let outside = tmp.path().join("unrelated");
             std::fs::create_dir_all(&outside).unwrap();
             std::fs::write(outside.join("private.txt"), "private").unwrap();
-            let result = json!({"success": true, field: [outside]});
+            let mut result = json!({"success": true, "paths": []});
+            result[field] = json!([outside]);
             let entry = module.path().join("lifecycle.py");
             std::fs::write(&entry, format!("import sys\nprint('{{\"success\":true,\"functions\":[\"backup_paths\"]}}' if sys.argv[1] == 'functions' else {:?})\n", result.to_string())).unwrap();
             crate::sandbox::consent_test_component(&entry);
@@ -1577,6 +1676,36 @@ else:
     }
 
     #[tokio::test]
+    async fn a_malformed_backup_paths_reply_must_not_silently_shrink_the_backup() {
+        let toml = format!("{NO_BACKUP}\n[backup]\npaths = ['server.ini']\nhook = true\n");
+        for result in [
+            json!({ "success": true }),
+            json!({ "success": true, "paths": "world" }),
+            json!({ "success": true, "paths": ["world", null] }),
+            json!({ "success": true, "paths": [" "] }),
+            json!({ "success": true, "paths": ["world"], "restore_roots": [false] }),
+        ] {
+            let hook = format!("print({:?})\n", result.to_string());
+            let (state, id, _tmp) = server_with(&toml, Some(&hook)).await;
+            let err = plan(&state, &id).await.err().expect("reject an incomplete plan");
+            assert_eq!(code(err).await, "backup_failed", "{result}");
+        }
+    }
+
+    #[tokio::test]
+    async fn backup_paths_treats_hook_results_as_literal_paths_and_deduplicates_in_order() {
+        let toml = format!("{NO_BACKUP}\n[backup]\npaths = ['server.ini']\nhook = true\n");
+        let hook = r#"print('{"success":true,"paths":["{save}/world","server.ini","{save}/world"],"restore_roots":["{save}"]}')"#;
+        let (state, id, tmp) = server_with(&toml, Some(hook)).await;
+        let base = tmp.path().join("server");
+        std::fs::create_dir_all(base.join("{save}/world")).unwrap();
+        std::fs::write(base.join("server.ini"), "test").unwrap();
+        let plan = plan(&state, &id).await.unwrap().unwrap();
+        assert_eq!(plan.paths, [base.join("server.ini"), base.join("{save}/world")]);
+        assert_eq!(plan.restore_roots, [base.join("{save}")]);
+    }
+
+    #[tokio::test]
     async fn a_failing_backup_paths_hook_stops_the_backup() {
         let toml = format!("{NO_BACKUP}\n[backup]\npaths = []\nhook = true\n");
         let hook = "import json\nprint(json.dumps({'success': False, 'error_code': 'backup_failed', 'message': 'no world'}))\n";
@@ -1641,7 +1770,7 @@ else:
     async fn a_dropped_reset_request_keeps_the_lock_until_the_module_is_done() {
         let hook = "import json, time\ntime.sleep(1.5)\nprint(json.dumps({'success': True}))\n";
         let (state, id, _tmp) = server_with(NO_BACKUP, Some(hook)).await;
-        let request = crate::ipc::handlers::managed::reset_server_handler(Path(id.clone()), State(state.clone()), crate::ipc::handlers::LooseJson(None));
+        let request = crate::ipc::handlers::managed::reset_server_handler(Path(id.clone()), State(state.clone()), Default::default());
         assert!(tokio::time::timeout(std::time::Duration::from_millis(300), request).await.is_err(), "the module is still running");
         assert!(InstanceLock::take(&id).is_none(), "a client that hangs up must not free the lock mid-reset");
         assert!(lock_freed(&id).await, "the lock is released when the reset ends");
@@ -1687,7 +1816,7 @@ else:
         assert_eq!(seen["scopes"][1]["items"][1], json!({ "label": "Settings", "paths": ["server.properties"], "size": 3 }));
         assert_eq!((seen["scopes"][1]["id"].as_str(), seen["scopes"][1]["note"].as_str()), (Some("all"), Some("Jars stay")));
 
-        let body = crate::ipc::handlers::LooseJson(Some(Json(json!({ "scope": "world", "backup": true }))));
+        let body = json!({ "scope": "world", "backup": true }).to_string().into();
         let done = crate::ipc::internal::into_internal(crate::ipc::handlers::managed::reset_server_handler(Path(id.clone()), State(state.clone()), body).await.into_response()).await.body;
         assert_eq!(done["success"], true, "{done}");
         assert!(!server.join("world").exists() && server.join("server.properties").exists(), "only the chosen scope is deleted");
@@ -1757,7 +1886,15 @@ else:
         };
         let instance_dir = state.supervisor.read().await.instance_store.instance_dir(&id);
         let (old, moved) = (instance_dir.join("server"), tmp.path().join("moved"));
-        update(|inst, _, _| inst.working_dir = None, old.clone(), moved.clone()).await;
+        update(
+            |inst, from, _| {
+                inst.working_dir = None;
+                inst.executable_path = Some(from.join("game.exe").to_string_lossy().into_owned());
+            },
+            old.clone(),
+            moved.clone(),
+        )
+        .await;
         std::fs::create_dir_all(old.join("world")).unwrap();
         std::fs::write(old.join("world/level.dat"), b"old").unwrap();
         let made = take_backup(&state, &id, BackupKind::Manual).await.unwrap().unwrap().name;
@@ -1781,7 +1918,9 @@ else:
 c = json.load(sys.stdin)
 w = os.path.join(c['working_dir'], 'world')
 snap = os.path.join(w, 'backup', 'S1')
-print(json.dumps({'success': True, 'snapshots': [{'id': 'S1', 'created': 1792800000, 'folder': snap, 'paths': [
+print(json.dumps({'success': True, 'snapshots': [
+    {'id': 'partial', 'folder': os.path.join(w, 'backup', 'partial'), 'paths': []},
+    {'id': 'S1', 'created': 1792800000, 'folder': snap, 'paths': [
     {'from': os.path.join(snap, 'Level.sav'), 'to': os.path.join(w, 'Level.sav')},
     {'from': os.path.join(snap, 'Players'), 'to': os.path.join(w, 'Players')}]}]}))
 "#;
@@ -1791,6 +1930,7 @@ print(json.dumps({'success': True, 'snapshots': [{'id': 'S1', 'created': 1792800
         let toml = format!("{NO_BACKUP}\n[backup]\npaths = [\"world\"]\nsnapshots = true\n");
         let (state, id, tmp) = server_with(&toml, Some(SNAPSHOT_HOOK)).await;
         let world = tmp.path().join("server").join("world");
+        std::fs::create_dir_all(world.join("backup/partial")).unwrap();
         std::fs::create_dir_all(world.join("backup/S1/Players")).unwrap();
         std::fs::create_dir_all(world.join("Players")).unwrap();
         std::fs::write(world.join("Level.sav"), b"live").unwrap();
@@ -1800,7 +1940,10 @@ print(json.dumps({'success': True, 'snapshots': [{'id': 'S1', 'created': 1792800
 
         // 목록: 사바쨩 백업과 함께 게임 자동 백업이 보인다
         let listed = crate::ipc::internal::into_internal(list_backups(Path(id.clone()), State(state.clone())).await).await.body;
-        let game = listed["backups"].as_array().unwrap().iter().find(|b| b["kind"] == "game-snapshot").cloned().expect("the game snapshot is listed");
+        // 이전 모듈이 저장 도중 남은 빈 폴더를 알려도 완성된 스냅샷은 복원할 수 있다.
+        let games: Vec<_> = listed["backups"].as_array().unwrap().iter().filter(|b| b["kind"] == "game-snapshot").collect();
+        assert_eq!(games.len(), 1, "{listed}");
+        let game = games[0];
         assert_eq!((game["name"].as_str(), game["created"].as_u64()), (Some("game-snapshot:S1"), Some(1792800000)));
 
         // 보관: 스냅샷 내용을 월드 자리 경로로 적은 사바쨩 백업
@@ -1851,6 +1994,27 @@ print(json.dumps({'success': True, 'snapshots': [{'id': 'S1', 'created': 1792800
     }
 
     /// 스냅샷 자리가 되돌아갈 월드 자리를 품으면(예: 월드 폴더 자체) 지우지 않는다
+    #[tokio::test]
+    async fn an_incomplete_or_ambiguous_snapshot_cannot_be_deleted() {
+        let toml = format!("{NO_BACKUP}\n[backup]\npaths = ['world']\nsnapshots = true\n");
+        let item = json!({"id": "S", "folder": "backups/S", "paths": [{"from": "backups/S/save", "to": "world/save"}]});
+        for snapshots in [
+            json!([{"id":"S", "folder":"backups/S", "paths":[]}]),
+            json!([{"id":"S", "folder":"backups/S", "paths":[{"from":"backups/S/save"}]}]),
+            json!([{"id":"S", "folder":"backups/S", "paths":[{"from":"elsewhere", "to":"world/save"}]}]),
+            json!([item, item]),
+        ] {
+            let result = json!({"success": true, "snapshots": snapshots});
+            let hook = format!("print({:?})\n", result.to_string());
+            let (state, id, tmp) = server_with(&toml, Some(&hook)).await;
+            let source = tmp.path().join("server/backups/S");
+            std::fs::create_dir_all(&source).unwrap();
+            std::fs::write(source.join("save"), b"saved").unwrap();
+            assert!(delete_snapshot(&state, &id, "S").await.is_err(), "{result}");
+            assert_eq!(std::fs::read(source.join("save")).unwrap(), b"saved");
+        }
+    }
+
     #[tokio::test]
     async fn a_game_snapshot_that_holds_the_world_is_not_deleted() {
         let hook = SNAPSHOT_HOOK.replace("'folder': snap", "'folder': w");
@@ -2210,7 +2374,7 @@ data_roots = ['{{storage}}']
         let reset = || crate::ipc::handlers::managed::reset_server_handler(
             Path(id.clone()),
             State(state.clone()),
-            LooseJson(None),
+            Default::default(),
         );
         assert_eq!(code(reset().await).await, "server_running");
         assert_eq!(std::fs::read(&world).unwrap(), b"live");
@@ -2263,7 +2427,7 @@ data_roots = ['{{storage}}']
                     crate::ipc::handlers::managed::reset_server_handler(
                         Path(id),
                         State(state),
-                        crate::ipc::handlers::LooseJson(None),
+                        Default::default(),
                     )
                     .await
                     .into_response(),
@@ -2279,6 +2443,18 @@ data_roots = ['{{storage}}']
                 .unwrap()
         };
         let busy = InstanceLock::take(&other_id).unwrap();
+        assert_eq!(restore_error().await, "instance_busy");
+        assert_eq!(reset().await, "instance_busy");
+        // 실행 파일만 지정한 두 서버도 그 파일의 부모 폴더를 함께 쓰는 동안 보호한다.
+        {
+            let mut sup = state.supervisor.write().await;
+            for which in [&id, &other_id] {
+                let mut instance = sup.instance_store.get(which).unwrap().clone();
+                let dir = PathBuf::from(instance.working_dir.take().unwrap());
+                instance.executable_path = Some(dir.join("launch.exe").to_string_lossy().into_owned());
+                sup.instance_store.update(which, instance).unwrap();
+            }
+        }
         assert_eq!(restore_error().await, "instance_busy");
         assert_eq!(reset().await, "instance_busy");
         drop(busy);
@@ -2334,7 +2510,14 @@ data_roots = ['{{storage}}']
         };
         let reset = || {
             let (state, id) = (state.clone(), id.clone());
-            async move { code(crate::ipc::handlers::managed::reset_server_handler(Path(id), State(state), crate::ipc::handlers::LooseJson(None)).await.into_response()).await }
+            async move {
+                code(
+                    crate::ipc::handlers::managed::reset_server_handler(Path(id), State(state), Default::default())
+                        .await
+                        .into_response(),
+                )
+                .await
+            }
         };
 
         let guard = InstanceLock::take(&id).expect("free");

@@ -83,16 +83,21 @@ pub(in crate::service) async fn remember_running_paths(
     updated: &crate::instance::ServerInstance,
 ) -> Result<(), Failure> {
     let id = &updated.id;
-    let (path, run) = {
+    let (path, run, current) = {
         let sup = state.supervisor.read().await;
         let Some(run) = Run::current(&sup, id).await else {
             return Ok(());
         };
-        (sup.instance_store.state_dir(id).join(RECORD), run)
+        let current = sup
+            .instance_store
+            .get(id)
+            .cloned()
+            .ok_or_else(|| Failure::instance_not_found(id))?;
+        (sup.instance_store.state_dir(id).join(RECORD), run, current)
     };
     // 같은 시점의 변경 전·후를 비교한다. 모듈이 그때그때 열거하는 플러그인 목록은 고정하지 않는다.
-    let before: BTreeSet<_> = backup::checked_targets(state, id).await?.into_iter().collect();
-    let after: BTreeSet<_> = backup::proposed_targets(state, updated).await?.into_iter().collect();
+    let before: BTreeSet<_> = backup::settings_targets(state, &current).await?.into_iter().collect();
+    let after: BTreeSet<_> = backup::settings_targets(state, updated).await?.into_iter().collect();
     if before == after {
         return Ok(());
     }
