@@ -460,7 +460,7 @@ data_roots = ["{cache_dir}", "{data_home}", "{home}/Zomboid"]
 **에러 관례 (코드에서 관찰한 것)**:
 - 공통 응답: `success: bool`, `message: str`.
 - 데몬 호출 실패의 `error_code`·`module`·`function`·`phase`·`stderr_tail`은 [01 §7.1](01-daemon-core.md#71-srcpluginmodrs-python-모듈익스텐션-실행기-단발-프로세스)을 따른다. supervisor·훅·HTTP·비동기 설치 상태까지 필드를 유지한다. 모듈이 정한 실패 코드와 메시지는 바꾸지 않는다.
-- `get_launch_command` 성공: `program`, `args[]`, `working_dir`, `env_vars{}`. 그 밖의 선택 키:
+- `get_launch_command` 성공: `program`, `args[]`, `working_dir`, `env_vars{}`. Windows에서는 데몬이 로컬 절대 경로인 `working_dir`의 8.3 이름을 긴 이름으로 바꾼 뒤 같은 경로로 실행 검사와 서버 시작을 한다. 변환할 수 없으면 원래 경로를 유지한다. 저장된 설정과 실행 인자는 바꾸지 않는다. 그 밖의 선택 키:
   - `rest_credentials{rest_password}`: 게임 설정 파일에 있는(또는 모듈이 만든) REST 비밀번호. 데몬이 `[protocols.rest] password_setting` 설정에 적는다(관리형 시작, `supervisor/start.rs` `sync_rest_credentials`. 선언이 없으면 쓰지 않는다). 0.1.14-beta.1까지의 게임 키(`AdminPassword`)를 최상위에 두는 방식은 읽지 않는다.
   - `extra_args_placed: true`: 받은 `extra_args`를 모듈이 알맞은 자리(예: JVM 인자는 `-jar` 앞)에 넣었다. 없으면 데몬이 `args` 끝에 붙인다(`supervisor::launch_args`).
 - `get_launch_command` 사용자 조치 필요: `action_required: "<code>"`를 넣으면 데몬이 결과를 그대로 GUI에 넘긴다 (`mod.rs`). minecraft는 `server_jar_not_found` + `options:["update_path","install_new"]`를 쓴다.

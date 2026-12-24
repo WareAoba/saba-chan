@@ -97,6 +97,15 @@ struct LaunchSpec {
     env_vars: Vec<(String, String)>,
 }
 
+/// 일부 게임은 실행 폴더와 파일의 전체 경로를 문자열로 비교한다. 격리된 모듈은 상위 폴더의 8.3 이름을 풀지 못한다.
+fn launch_working_dir(dir: &str) -> String {
+    #[cfg(windows)]
+    if dir.contains('~') && crate::sandbox::plain_local_path(std::path::Path::new(dir)) {
+        return crate::sandbox::appcontainer::long_path(std::path::Path::new(dir)).to_string_lossy().into_owned();
+    }
+    dir.to_owned()
+}
+
 /// 모듈·익스텐션이 준 `env_vars` 객체를 (이름, 값) 쌍으로. 문자열이 아닌 값은 버린다
 fn env_pairs(source: &Value) -> Vec<(String, String)> {
     source.get("env_vars")
@@ -713,14 +722,12 @@ impl Supervisor {
 
         let args = launch_args(launch_result, instance);
 
-        let working_dir = launch_result.get("working_dir")
-            .and_then(|w| w.as_str())
-            .unwrap_or(".");
+        let working_dir = launch_working_dir(launch_result.get("working_dir").and_then(Value::as_str).unwrap_or("."));
 
         let mut env_vars = env_pairs(launch_result);
 
-        Ok(match Self::guard_launch(sup, instance, module_name, program, &args, working_dir, &mut env_vars).await {
-            Ok((program, gate)) => Ok((LaunchSpec { program, args, working_dir: working_dir.to_string(), env_vars }, gate)),
+        Ok(match Self::guard_launch(sup, instance, module_name, program, &args, &working_dir, &mut env_vars).await {
+            Ok((program, gate)) => Ok((LaunchSpec { program, args, working_dir, env_vars }, gate)),
             Err(blocked) => Err(blocked),
         })
     }
@@ -1028,6 +1035,32 @@ pub(super) fn announce_started(runtime: &runtime::Runtimes, instance_id: &str, n
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn launch_expands_a_short_windows_working_directory() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let server = tmp.path().join("기존 서버 폴더");
+        std::fs::create_dir(&server).unwrap();
+        let path: Vec<u16> = server.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut buf = vec![0; 32768];
+        let n = unsafe { GetShortPathNameW(path.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        assert!(n > 0 && n < buf.len());
+        let short = String::from_utf16(&buf[..n]).unwrap();
+        let sup = tokio::sync::RwLock::new(Supervisor::new_with_instances_dir(
+            tmp.path().join("modules").to_str().unwrap(),
+            tmp.path().join("instances").to_str().unwrap(),
+        ));
+        let instance = crate::instance::ServerInstance::new("srv", "game");
+        let command = json!({"success": true, "program": std::env::current_exe().unwrap(), "working_dir": short});
+        let (spec, _gate) = Supervisor::prepare_launch(&sup, &instance, "game", &command).await.unwrap().unwrap();
+        let cwd = std::path::Path::new(&spec.working_dir);
+        assert_eq!(cwd.file_name(), server.file_name());
+        assert_eq!(cwd.canonicalize().unwrap(), server.canonicalize().unwrap());
+    }
 
     #[tokio::test]
     async fn a_failed_runner_start_is_not_adopted_from_an_in_flight_scan() {
