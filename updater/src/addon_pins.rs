@@ -238,29 +238,6 @@ impl UpdateManager {
     }
 }
 
-/// 단독 배포와 합치면 앱에만 든 판이 가려질 수 있다. 교체를 기다리는 판만 보관해 앱을 다시 조회하지 않는다.
-pub(super) struct PinChoice {
-    key: String,
-    pin: AddonPin,
-    pending: Option<String>,
-    app: Option<ManifestComponent>,
-}
-
-pub(super) fn pin_choices(release: Option<&relay::VerifiedRelease>) -> Vec<PinChoice> {
-    load()
-        .into_iter()
-        .filter_map(|(key, choice)| {
-            let pin = choice.pinned?;
-            let pending = choice.pending_version;
-            let app = pending
-                .as_ref()
-                .and_then(|v| release?.manifest.components.get(&key).filter(|c| c.version == *v))
-                .cloned();
-            Some(PinChoice { key, pin, pending, app })
-        })
-        .collect()
-}
-
 impl crate::CheckJob {
     /// 고정을 풀 것은 풀고, 미뤄 둔 바꾸기는 고른 판을 다시 찾아 `manifest`에 넣는다
     pub(super) async fn apply_pins(
@@ -268,10 +245,11 @@ impl crate::CheckJob {
         manifest: &mut ReleaseManifest,
         yanked: Option<&relay::AddonCatalog>,
         core: &str,
-        choices: Vec<PinChoice>,
     ) -> PinnedKeys {
         let mut keys = PinnedKeys::default();
-        for PinChoice { key, pin, pending, app } in choices {
+        for (key, choice) in load() {
+            let Some(pin) = choice.pinned else { continue };
+            let pending = choice.pending_version;
             let pinned_yanked = yanked.is_some_and(|c| c.is_yanked(&key, &pin.version));
             // 대체할 판이 없어도 서명된 내림 기록이 있으면 고정을 푼다. 단순 조회 실패 때는 유지한다.
             let offered = manifest.components.get(&key).map(|c| c.version.as_str());
@@ -291,13 +269,9 @@ impl crate::CheckJob {
                     continue;
                 }
                 PinRule::Drop => None,
-                PinRule::Switch => match self.client.published_addon_versions(&key, core, &self.channel).await {
-                    Ok(mut list) => {
-                        if let Some(app) = app {
-                            list.include_app(&key, core, app);
-                        }
-                        list.find(&pin.version).cloned()
-                    }
+                // 고른 판이 현재 앱에만 있을 수 있다. 교체 대기 중에만 처음 고를 때와 같은 목록을 다시 확인한다.
+                PinRule::Switch => match self.client.fetch_addon_versions(&key, core, &self.channel).await {
+                    Ok(list) => list.find(&pin.version).cloned(),
                     Err(e) => {
                         tracing::warn!("[Updater] Could not look up the chosen version {} of {}: {}", pin.version, key, e);
                         keys.keep.insert(key);

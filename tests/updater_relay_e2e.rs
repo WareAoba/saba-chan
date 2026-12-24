@@ -167,10 +167,42 @@ async fn a_signed_yank_cancels_a_pending_pin_even_without_a_replacement() {
     assert_eq!(addon_pins::get("module-recalled"), AddonChoice::default());
 }
 
+/// 출시 준비 중에는 이 빌드의 행이 아직 없다. 목록이 빈 것과 이전 판밖에 없는 것을 구분한다.
 #[tokio::test]
-async fn a_beta_client_can_reinstall_its_rc_addon_during_a_core_upgrade() {
+async fn a_catalog_before_publication_keeps_the_installer_downgrade_check() {
+    use axum::extract::Query;
+    use std::collections::HashMap;
+
     let Some(_) = isolated::data_dir() else { return };
-    let core = relay::core_version();
+    let previous = "0.0.1";
+    let manifest = signature::sign(
+        json!({"version": previous, "channel": "stable", "platform": relay::current_platform(), "components": {}}),
+        signature::TEST_KEY_ID,
+        test_key(),
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let latest = move |Query(query): Query<HashMap<String, String>>| async move {
+        let releases = if query["current"] == "0.0.0" {
+            json!([{"version": previous, "channel": "stable", "manifestUrl": "/previous"}])
+        } else {
+            json!([])
+        };
+        Json(json!({"releases": releases}))
+    };
+    let router = Router::new()
+        .route("/v1/updates/latest", get(latest))
+        .route("/previous", get(move || async move { Json(manifest) }));
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let result = relay::latest_catalog(Some(&base), "beta").await;
+    assert!(matches!(result, Err(relay::RelayError::Downgrade { offered, .. }) if offered == previous));
+}
+
+const NEXT_RC: &str = "9.0.0-rc.3";
+
+/// 설치한 앱에만 0.1.17이 있고 단독 배포는 0.1.15다. 새 앱의 0.1.18이 요구하는 코어만 달리한다.
+async fn start_rc_relay(core: &str, next_min: &str) -> (String, Arc<std::sync::atomic::AtomicBool>) {
     let platform = relay::current_platform();
     let key = "module-example";
     let sign = |body| signature::sign(body, signature::TEST_KEY_ID, test_key()).unwrap();
@@ -180,21 +212,20 @@ async fn a_beta_client_can_reinstall_its_rc_addon_during_a_core_upgrade() {
             "url": format!("https://cdn.example/{key}-{version}.zip"), "requires": { "saba-core": format!(">={min}") }
         })
     };
-    let app = |v: &str, addon: &str| {
+    let app = |v: &str, addon: &str, min: &str| {
         sign(json!({
-            "version": v, "channel": "rc", "platform": platform, "components": { (key): component(addon, v) }
+            "version": v, "channel": "rc", "platform": platform, "components": { (key): component(addon, min) }
         }))
     };
-    let next = "9.0.0-rc.3";
-    let installed = app(&core, "0.1.17");
-    let future = app(next, "0.1.18");
+    let installed = app(core, "0.1.17", core);
+    let future = app(NEXT_RC, "0.1.18", next_min);
     let missing = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let unavailable = missing.clone();
     let older = sign(component("0.1.15", "0.1.0"));
     let catalog = json!({ "addons": [older] });
     let versions = json!({ "versions": [older] });
     let latest = json!({
-        "releases": [{"version": next, "channel": "rc", "manifestUrl": "/next"}],
+        "releases": [{"version": NEXT_RC, "channel": "rc", "manifestUrl": "/next"}],
         "installed": {"version": core, "channel": "rc", "manifestUrl": "/current"}
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -215,6 +246,16 @@ async fn a_beta_client_can_reinstall_its_rc_addon_during_a_core_upgrade() {
         .route("/v1/addons/versions", get(move || async move { Json(versions) }))
         .route("/v1/addons/catalog", get(move || async move { Json(catalog) }));
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (base, missing)
+}
+
+#[tokio::test]
+async fn a_beta_client_can_reinstall_its_rc_addon_during_a_core_upgrade() {
+    let Some(_) = isolated::data_dir() else { return };
+    let core = relay::core_version();
+    let platform = relay::current_platform();
+    let key = "module-example";
+    let (base, missing) = start_rc_relay(&core, NEXT_RC).await;
 
     let client = relay::RelayClient::new(&base);
     let list = client.fetch_addon_versions(key, &core, "beta").await.unwrap();
@@ -233,10 +274,63 @@ async fn a_beta_client_can_reinstall_its_rc_addon_during_a_core_upgrade() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(offered.manifest.version, next);
+    assert_eq!(offered.manifest.version, NEXT_RC);
     assert!(
         client.fetch_addon_versions(key, &core, "beta").await.is_err(),
         "do not unpin to a stale fallback"
+    );
+}
+
+#[tokio::test]
+async fn a_deferred_switch_can_still_find_the_version_only_in_the_installed_app() {
+    let Some(_) = isolated::data_dir() else { return };
+    use saba_chan_updater_lib::addon_pins::{self, AddonChoice, AddonPin};
+    let core = relay::core_version();
+    let (base, missing) = start_rc_relay(&core, &core).await;
+    let modules = tempfile::tempdir().unwrap();
+    let dir = modules.path().join("example");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(
+        dir.join("module.toml"),
+        "[module]\nname = \"example\"\nversion = \"0.1.18\"\n",
+    )
+    .unwrap();
+    let config = UpdateConfig {
+        relay_url: Some(base),
+        channel: "beta".into(),
+        ..Default::default()
+    };
+    let mut mgr = UpdateManager::new(config, &modules.path().to_string_lossy());
+    let key = "module-example";
+    let list = mgr.addon_versions(key).await.unwrap();
+    assert_eq!(
+        list.versions.iter().map(|c| c.version.as_str()).collect::<Vec<_>>(),
+        ["0.1.18", "0.1.17", "0.1.15"]
+    );
+    let pending = AddonChoice {
+        pinned: Some(AddonPin {
+            version: "0.1.17".into(),
+            until_newer_than: "0.1.18".into(),
+        }),
+        pending_version: Some("0.1.17".into()),
+    };
+    addon_pins::update(key, |choice| *choice = pending.clone()).unwrap();
+    let status = mgr.check_for_updates().await.unwrap();
+    assert_eq!(addon_pins::get(key), pending);
+    let offered = status
+        .components
+        .iter()
+        .find(|c| c.component.manifest_key() == key)
+        .unwrap();
+    assert!(offered.update_available);
+    assert_eq!(offered.latest_version.as_deref(), Some("0.1.17"));
+
+    missing.store(true, std::sync::atomic::Ordering::Relaxed);
+    mgr.check_for_updates().await.unwrap();
+    assert_eq!(
+        addon_pins::get(key),
+        pending,
+        "a temporary lookup failure must not cancel the choice"
     );
 }
 

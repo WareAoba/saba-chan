@@ -549,11 +549,10 @@ impl CheckJob {
         let catalog = self.client.fetch_addon_catalog(&core, &self.channel).await;
         // 깐 판이 내린 판인지는 목록의 서명된 내림 기록으로 안다
         let addons = catalog.as_ref().ok().and_then(Option::as_ref).map(|c| relay::AddonCatalog { components: HashMap::new(), yanked: c.yanked.clone() });
-        let choices = addon_pins::pin_choices(release.as_ref());
         let mut release = relay::merge_addon_catalog(release, catalog, &core, &self.channel, &self.platform);
         // 사용자가 고른 판: 고정한 것은 두고, 미뤄 둔 바꾸기는 고른 판으로 (`addon_pins::rule`)
         let pins = match release.as_mut() {
-            Some(r) => self.apply_pins(&mut r.manifest, addons.as_ref(), &core, choices).await,
+            Some(r) => self.apply_pins(&mut r.manifest, addons.as_ref(), &core).await,
             None => addon_pins::PinnedKeys::default(),
         };
         Ok(CheckedRelease { release, addons, pins })

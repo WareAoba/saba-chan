@@ -263,14 +263,13 @@ pub async fn latest_catalog(relay_url: Option<&str>, channel: &str) -> Result<Op
     let client = RelayClient::new(relay_url.unwrap_or(DEFAULT_RELAY_URL))
         .with_manifest_cache(crate::constants::resolve_staging_dir().join("manifests"));
     let (core, platform) = (core_version(), current_platform());
-    let release = client
-        .fetch_verified_release(
-            channel,
-            &platform,
-            &crate::versions::bundled().release,
-            &anon_client_id(),
-        )
-        .await?;
+    let floor = &crate::versions::bundled().release;
+    let id = anon_client_id();
+    let release = match client.fetch_verified_release(channel, &platform, floor, &id).await? {
+        Some(release) => Some(release),
+        // 출시 전 빌드에는 현재 판의 행이 없다. 설치기처럼 공개판을 확인해 내림 거절과 빈 목록을 구분한다.
+        None => client.fetch_verified_catalog(channel, &platform, floor, &id).await?,
+    };
     // 모듈·익스텐션은 이 코어로 돌아가는 판 목록에서 (가장 새 릴리즈의 판은 더 새 코어를 요구할 수 있다).
     // 목록 API가 없는 릴레이면 릴리즈 manifest의 판을 그대로 두고, 목록을 읽지 못하면 내린 판일 수 있어 모듈·익스텐션을 내지 않는다
     let Some(release) = release else { return Ok(None) };
@@ -718,7 +717,7 @@ impl RelayClient {
     }
 
     /// 단독 배포 목록. 판마다 번들 공개키로 서명을 확인하고 서명·경로가 틀린 판은 뺀다.
-    pub(crate) async fn published_addon_versions(
+    async fn published_addon_versions(
         &self,
         key: &str,
         core: &str,
@@ -883,7 +882,7 @@ pub struct AddonVersions {
 
 impl AddonVersions {
     /// 검증을 마친 앱에서 가져온 판. 같은 판의 단독 배포가 이미 있으면 그 항목을 유지한다.
-    pub(crate) fn include_app(&mut self, key: &str, core: &str, app: ManifestComponent) {
+    fn include_app(&mut self, key: &str, core: &str, app: ManifestComponent) {
         if !is_addon_key(key) || self.yanked.contains(&app.version) || self.find(&app.version).is_some() {
             return;
         }
