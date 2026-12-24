@@ -12,21 +12,33 @@ use serde_json::{json, Value};
 
 // ── 테스트 인프라 ──
 
-/// E2E 테스트 전용 fixture 모듈 디렉토리를 임시 위치에 세팅합니다.
-/// 기존 test-module 외에 e2e-mock-module도 복사합니다.
-/// 데몬은 `SABA_MODULES_PATH` 아래 폴더만 모듈로 본다(그 밖은 격리 실행에서 인스턴스 폴더 쓰기를 받지 못한다).
-/// 환경 변수가 프로세스 전역이라 데이터 폴더처럼 프로세스당 하나만 만들고 지우지 않는다.
-fn setup_e2e_modules_dir() -> std::path::PathBuf {
-    static MODULES_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    MODULES_DIR.get_or_init(create_e2e_modules_dir).clone()
+/// 작업자만 시험할 때도 동의·설치 기록과 익스텐션을 실제 사용자 폴더에 쓰지 않는다.
+/// 환경 변수는 프로세스 전체가 공유하므로 모듈을 만들기 전에 한 번만 바꾼다.
+fn setup_e2e_dirs() -> (std::path::PathBuf, std::path::PathBuf) {
+    static DIRS: std::sync::OnceLock<(std::path::PathBuf, std::path::PathBuf)> = std::sync::OnceLock::new();
+    DIRS.get_or_init(|| {
+        let root = tempfile::Builder::new().prefix("saba-e2e-").tempdir().unwrap().keep();
+        let data = root.join("data");
+        let modules = root.join("modules");
+        let extensions = data.join("extensions");
+        fs::create_dir_all(&extensions).unwrap();
+        // edition 2024: 환경 변수 쓰기는 unsafe다. 시험 준비에서만 쓴다.
+        unsafe {
+            std::env::set_var("SABA_DATA_DIR", &data);
+            std::env::set_var("SABA_MODULES_PATH", &modules);
+            std::env::set_var("SABA_EXTENSIONS_DIR", extensions);
+        }
+        create_e2e_modules_dir(&modules);
+        (data, modules)
+    })
+    .clone()
 }
 
 /// `needs-ext-module`이 요구하는 익스텐션 id
 const REQUIRED_EXTENSION: &str = "e2e_required_ext";
 
-fn create_e2e_modules_dir() -> std::path::PathBuf {
-    let tmp = std::env::temp_dir().join(format!("saba-e2e-modules-{}", std::process::id()));
-    fs::create_dir_all(&tmp).expect("create e2e modules dir");
+fn create_e2e_modules_dir(tmp: &std::path::Path) {
+    fs::create_dir_all(tmp).expect("create e2e modules dir");
 
     // e2e-mock-module fixture 복사
     let fixture_src = std::path::Path::new("./tests/fixtures/e2e-mock-module");
@@ -186,8 +198,6 @@ print(json.dumps(result))
     )
     .unwrap();
 
-    // edition 2024: 환경 변수 쓰기는 unsafe다. 테스트 준비에서만 쓴다
-    unsafe { std::env::set_var("SABA_MODULES_PATH", tmp.to_str().unwrap()) };
     for name in [
         "e2e-mock",
         "test-module",
@@ -198,7 +208,6 @@ print(json.dumps(result))
         saba_core::sandbox::set_consent(saba_core::sandbox::Consent::Unisolated, &format!("module-{name}"), true)
             .expect("consent to the copied test module");
     }
-    tmp
 }
 
 /// IPC 서버를 부팅합니다. 모듈 디렉토리는 E2E fixture를 사용합니다.
@@ -210,25 +219,12 @@ async fn boot_e2e_ipc() -> (
     std::path::PathBuf, // instances_dir (cleanup용)
     std::path::PathBuf, // data_dir (cleanup용 — SABA_DATA_DIR 격리)
 ) {
-    // 테스트용 데이터 디렉토리 격리 — 실제 AppData 오염 방지.
-    // SABA_DATA_DIR은 프로세스 전역이라 테스트마다 바꾸면 병렬 테스트끼리 서로의
-    // 폴더를 가리키고 지운다. 프로세스당 하나만 만들고 지우지 않는다.
-    static DATA_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    let data_dir = DATA_DIR
-        .get_or_init(|| {
-            let dir = std::env::temp_dir()
-                .join(format!("saba-e2e-data-{}", std::process::id()));
-            fs::create_dir_all(&dir).expect("create data dir");
-            // edition 2024: 환경 변수 쓰기는 unsafe다. 테스트 준비에서만 쓴다
-            unsafe { std::env::set_var("SABA_DATA_DIR", dir.to_str().unwrap()) };
-            dir
-        })
-        .clone();
-
-    let modules_dir = setup_e2e_modules_dir();
-    let instances_dir = std::env::temp_dir()
-        .join(format!("saba-e2e-instances-{}", common::free_port()));
-    fs::create_dir_all(&instances_dir).expect("create instances dir");
+    let (data_dir, modules_dir) = setup_e2e_dirs();
+    let instances_dir = tempfile::Builder::new()
+        .prefix("saba-e2e-instances-")
+        .tempdir()
+        .unwrap()
+        .keep();
 
     let supervisor = Arc::new(RwLock::new(
         Supervisor::new_with_instances_dir(
@@ -960,6 +956,13 @@ async fn event_stream_reports_who_ran_what_and_replays_after_reconnect() {
 /// 목록을 바꾸는 테스트와 작업자 재사용을 보는 테스트는 겹치지 않게 돈다
 static EXTENSION_LIST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// 시험 파일을 쓰거나 지우기 전에 외부 설정이 시험 폴더를 벗어나지 않았는지 확인한다.
+fn fixture_extensions(data_dir: &std::path::Path) -> std::path::PathBuf {
+    let root = saba_chan_updater_lib::constants::resolve_extensions_dir();
+    assert_eq!(root, data_dir.join("extensions"));
+    root
+}
+
 /// manifest `hooks`의 `event:<종류>`: 이벤트 버스에 난 일을 익스텐션 Python이 데이터와 함께 받는다
 #[tokio::test]
 async fn extension_event_hook_receives_bus_event_with_its_data() {
@@ -972,7 +975,7 @@ async fn extension_event_hook_receives_bus_event_with_its_data() {
     let client = saba_chan_updater_lib::tls::http_client_builder().build().unwrap();
 
     let id = "e2e_event_probe";
-    let ext_dir = saba_chan_updater_lib::constants::resolve_extensions_dir().join(id);
+    let ext_dir = fixture_extensions(&d_dir).join(id);
     fs::create_dir_all(&ext_dir).unwrap();
     fs::write(
         ext_dir.join("manifest.json"),
@@ -1037,7 +1040,7 @@ async fn extension_install_api_refuses_to_replace_an_extension_a_running_server_
     let (base_url, sup, task, m_dir, i_dir, d_dir) = boot_e2e_ipc().await;
     let client = saba_chan_updater_lib::tls::http_client_builder().build().unwrap();
 
-    let ext_dir = saba_chan_updater_lib::constants::resolve_extensions_dir().join(REQUIRED_EXTENSION);
+    let ext_dir = fixture_extensions(&d_dir).join(REQUIRED_EXTENSION);
     fs::create_dir_all(&ext_dir).unwrap();
     let manifest = ext_dir.join("manifest.json");
     fs::write(&manifest, json!({ "schema_version": 1, "id": REQUIRED_EXTENSION, "name": "Required", "version": "0.0.1" }).to_string()).unwrap();
@@ -1076,7 +1079,7 @@ async fn extension_gui_assets_are_served_from_the_manifest_folder() {
     let (base_url, _sup, task, m_dir, i_dir, d_dir) = boot_e2e_ipc().await;
     let client = saba_chan_updater_lib::tls::http_client_builder().build().unwrap();
 
-    let root = saba_chan_updater_lib::constants::resolve_extensions_dir();
+    let root = fixture_extensions(&d_dir);
     fs::create_dir_all(&root).unwrap();
     let ext = tempfile::Builder::new().prefix("e2e-assets-").tempdir_in(&root).unwrap();
     let id = ext.path().file_name().unwrap().to_string_lossy().into_owned();
@@ -1489,7 +1492,7 @@ async fn persistent_module_reuses_one_worker_and_falls_back_to_one_shot_when_it_
         return;
     }
     let _extension_list = EXTENSION_LIST.lock().await;
-    setup_e2e_modules_dir();
+    setup_e2e_dirs();
     // 점으로 시작하는 폴더는 모듈 탐색이 건너뛴다: 함께 도는 다른 시험의 데몬이 이 모듈을 찾아 부르면(`functions` 등)
     // 죽은 작업자를 그 호출이 먼저 만나 아래 단발 판정이 흔들린다
     let dir = tempfile::Builder::new().prefix(".e2e-worker-").tempdir_in(saba_core::plugin::resolve_modules_dir()).unwrap();

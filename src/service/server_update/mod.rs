@@ -52,7 +52,15 @@ fn begin_check(id: &str) -> Arc<Check> {
 /// 확인 결과를 기억한다. 화면에 보이는 값(새 빌드 여부·빌드·실패 이유)이 바뀌면 `instance.update_checked`를 낸다
 /// (지금 붙은 클라이언트에게만: 목록을 다시 읽으라는 신호다)
 fn remember_check(id: &str, check: &Arc<Check>, status: &Value) -> bool {
-    let shown = |v: &Value| (v.get("update_available").cloned(), v.get("reason").cloned(), v.get("remote_buildid").cloned(), v.get("error").cloned());
+    const SHOWN: [&str; 7] = [
+        "update_available",
+        "reason",
+        "local_buildid",
+        "local_build_time",
+        "remote_buildid",
+        "remote_build_time",
+        "error",
+    ];
     let mut kept = status.clone();
     if let Some(map) = kept.as_object_mut() {
         map.insert("checked_at".into(), json!(crate::utils::now_secs()));
@@ -64,7 +72,10 @@ fn remember_check(id: &str, check: &Arc<Check>, status: &Value) -> bool {
         };
         slot.last.replace(kept)
     };
-    if before.as_ref().map(shown) != Some(shown(status)) {
+    if before
+        .as_ref()
+        .is_none_or(|old| SHOWN.iter().any(|&key| old.get(key) != status.get(key)))
+    {
         crate::events::emit_live("instance.update_checked", json!({ "instanceId": id }));
     }
     true
@@ -659,6 +670,18 @@ mod tests {
         );
         assert_eq!(announced(), 1);
         assert_eq!(last_check(id).unwrap()["remote_buildid"], json!("2"));
+        // 대상 빌드가 같아도 설치한 빌드나 날짜를 뒤늦게 읽으면 안내 문구가 달라진다.
+        let mut status = json!({ "update_available": true, "remote_buildid": "2" });
+        for (field, value) in [
+            ("local_buildid", json!("1")),
+            ("local_build_time", json!(1_766_000_000)),
+            ("remote_build_time", json!(1_766_100_000)),
+        ] {
+            status[field] = value;
+            remember_check(id, &begin_check(id), &status);
+            remember_check(id, &begin_check(id), &status);
+            assert_eq!(announced(), 1, "{field}");
+        }
         forget_check(id);
         assert_eq!(announced(), 1);
         assert!(last_check(id).is_none());
