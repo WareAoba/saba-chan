@@ -844,6 +844,8 @@ mod tests {
             std::fs::write(
                 dir.join("lifecycle.py"),
                 "import json, sys\nconfig = json.load(sys.stdin)\n\
+                 code = config['instance_id']\n\
+                 if code in ('op_not_allowed', 'timeout'):\n    print(json.dumps({'success': False, 'error_code': code, 'message': 'unavailable'}))\n    sys.exit(0)\n\
                  names = [{'name': 'Steve', 'ip': '10.0.0.5'}, {'name': 'Al\\nex', 'uuid': 'x'}, {'name': 'x' * 70}] if config.get('players_detail') else []\n\
                  print(json.dumps({'success': True, 'online': 2, 'max': 20, 'players': names}))\n",
             )
@@ -852,7 +854,7 @@ mod tests {
         let mut sup = crate::supervisor::Supervisor::new_with_instances_dir(modules.to_str().unwrap(), tmp.path().join("instances").to_str().unwrap());
         for module in sup.module_loader.discover_modules().unwrap() { crate::sandbox::consent_test_component(std::path::Path::new(&module.entry_path())); }
         sup.initialize().await.unwrap();
-        for (id, module) in [("with", "game"), ("without", "plain")] {
+        for (id, module) in [("with", "game"), ("without", "plain"), ("op_not_allowed", "game"), ("timeout", "game")] {
             let mut inst = crate::instance::ServerInstance::new(id, module);
             inst.id = id.into();
             sup.instance_store.add(inst).unwrap();
@@ -869,6 +871,23 @@ mod tests {
         let on = players("with").await;
         assert_eq!(on.body, json!({ "success": true, "online": 2, "max": 20, "players": [{ "name": "Steve" }, { "name": "Alex" }, { "name": "x".repeat(64) }] }));
         let _ = state.supervisor.read().await.tracker.untrack("with");
+
+        // 콘솔 접근 거절만 실시간 집계로 보완한다. 접속 이벤트의 식별자는 이름이 아닐 수 있다.
+        let rt = state.supervisor.read().await.runtime.clone();
+        for id in ["op_not_allowed", "timeout"] {
+            state.supervisor.read().await.tracker.track(id, std::process::id());
+            let generation = crate::supervisor::players::roster_start(&rt, id);
+            crate::supervisor::players::roster_change(&rt, id, generation, "internal-id", true);
+            let result = players(id).await;
+            if id == "op_not_allowed" {
+                assert_eq!(result.body, json!({"success":true, "online":1, "players":[]}));
+            } else {
+                assert_eq!(result.body["error_code"], id);
+            }
+            crate::supervisor::players::roster_end(&rt, id, generation);
+            assert_eq!(players(id).await.body["error_code"], id, "집계가 없으면 0명으로 보이지 않는다");
+            let _ = state.supervisor.read().await.tracker.untrack(id);
+        }
 
         let unsupported = players("without").await;
         assert_eq!((unsupported.status, unsupported.body["error_code"].as_str()), (StatusCode::NOT_IMPLEMENTED, Some("not_supported")), "{}", unsupported.body);

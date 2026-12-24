@@ -221,7 +221,7 @@ ue4-ini는 hook을 선언하지 않는다. steamcmd의 condition은 `instance.ex
 - `GET /api/extensions/updates`: 업데이트 목록만 돌려준다(`handlers/extension.rs`).
 - `POST /api/extensions/:id/install` (body `{download_url?, sha256?}`): body가 없거나 `{}`이면 원격 목록(서명된 카탈로그)에서 URL과 sha256을 찾는다. `download_url`만 주면 그 id의 카탈로그 URL과 같을 때만 카탈로그 sha256으로 받고, 다르면 해시 확인 없이 받지 않고 `sha256_required`로 거부한다. 둘 다 주면 그대로 받되, 카탈로그의 URL·해시와 같을 때만 공식 설치로 기록한다(`install_source`, `handlers/extension.rs`). 받기·검사·압축 해제는 락 없이 `stage_package`로 하고(sha256(있으면), manifest 스키마, id, `min_app_version` 확인, `ext/remote.rs`), 폴더 교체만 write 락 안에서 `install_staged`로 한다. 이미 설치된 익스텐션을 바꿀 때는 버전 고르기·모듈 카탈로그 설치와 같은 판정을 쓴다(`service/extensions.rs` `install_from`): 켜진 서버가 쓰면(모듈 `requires_extensions`와 인스턴스가 더한 필수 익스텐션, 또는 값이 있는 instance_fields, `updates::servers_using`) 409 `in_use`(`related`: 서버 이름), 카탈로그 그대로가 아닌 폴더(손으로 고쳤거나 직접 넣은 것)면 409 `extension_modified`·`extension_unverified`(`updates::hand_modified`)로 받기 전에 거부한다. 받은 뒤에는 서버 시작을 막은 채(`AddonSwapGate::try_hold_starts`) 사용 여부를 다시 보고 바꾸며, 시작·설치가 진행 중이면 `in_use`다. 새로 설치하는 익스텐션에는 이 검사를 하지 않는다. 바꿀 폴더의 `manifest.json` id가 설치할 id와 다르면(`a-b`와 `a_b`처럼 같은 폴더 이름이 되는 다른 익스텐션) `folder_in_use`(`related`: 설치할 id, 폴더 주인 id)로 거부한다(extensions/에 둔 zip도 같다, `ensure_folder_is_free_for`). 옛 폴더는 새 폴더가 자리 잡은 뒤에 지우며 실패하면 되돌린다(`ext/discovery.rs`·`ext/remote.rs`). 빠진 익스텐션 의존성도 차례로 함께 설치한다(`handlers/extension.rs`). 원격 목록에서 받을 때 그 버전이 설치된 버전보다 낮으면 `older_than_installed`로 거부한다(예전 서명 manifest 재전송 방지).
 - 업데이터의 일괄 업데이트(`/api/updates/*`)는 설치된 `ext-*`만 비교하고, 적용 뒤 `rescan()`으로 다시 읽는다(`src/ipc/updates/`).
-- 배포: 익스텐션 저장소에는 릴리즈 워크플로도 생성된 `manifest.json`도 없다(CI는 pytest·ruff만, `E:.github/workflows/ci.yml`). 코어 릴리즈 워크플로가 `saba-chan-extensions`의 `main`을 checkout하고 `versions.py manifest --extensions-repo`가 `ext-<id>.zip`을 만들어 같은 릴리즈 manifest에 싣는다(`D:.github/workflows/publish.yml` `publish` 작업, `D:scripts/versions.py`). 지금 저장소에는 `steamcmd`, `ue4_ini`, `xna` 세 개가 있다.
+- `D:.github/workflows/publish.yml`의 `prepare` 작업은 `.github/release-addons.env`에서 익스텐션 저장소의 `EXTENSIONS_REF`를 읽는다. 값이 없으면 `main`을 쓴다. `gate` 작업은 `scripts/versions.py manifest --extensions-repo`로 `desktop_pet`, `steamcmd`, `ue4_ini`, `xna`를 각각 `ext-<id>.zip`으로 묶고 앱의 배포 목록에 넣는다.
 
 ### 3.5 의존성 처리
 
@@ -342,6 +342,12 @@ slot 이름·창·종류는 `SLOT_TABLE` 한 곳에 있다. 종류: `inline`은 
 - 설치 진행률은 SteamCMD 출력의 `progress:` 줄 → 설치 폴더 appmanifest의 `BytesDownloaded`/`BytesToDownload`(`_manifest_progress`) → 늘어난 디스크 크기와 모듈이 적은 어림 총량(module.toml `[install] download_size`, `_disk_progress`) 순으로 읽는다. 앱 ID별 크기 같은 게임 지식은 그 게임의 module.toml에만 둔다. `download_size`가 없는 모듈은 디스크 크기로 어림하지 않는다. 출력은 파이프에서 버퍼에 묶이기 쉽다. 디스크 크기가 어림 총량을 넘으면(미리 잡은 파일 크기·받기 임시 파일) 진행률을 올리지 않고 직전 값을 유지한다.
 - instance_fields는 `install_method_steamcmd`(설치 방식 표시, hook 조건)와 `steamcmd_beta`(사용자가 고른 브랜치) 둘뿐이다. daemon이 module의 `[install] method`를 보고 **범용 규칙**(`install_method_<방식>`, `<방식>_beta`)으로 채운다(`ServerInstance::apply_install_extension_data`, `record_installed_version`). 앱 ID·익명 로그인·플랫폼 같은 모듈 값은 인스턴스에 복사하지 않아 `steamcmd_app_id`·`steamcmd_anonymous`·`steamcmd_platform` 필드는 지웠다(0.1.14-beta.2, `min_app_version` 0.1.14-beta.2). core에 steamcmd 이름은 없다.
 
+### 5.3 xna
+
+- 테라리아 모듈 0.1.10은 `ext-xna >=0.1.6`을 요구한다. Windows에서 `present`는 기존 XNA 파일 7개를 확인한다. `install`은 서버 설치와 실제 시작 때 DirectX 파일까지 확인한다. 미리보기에서는 파일을 쓰지 않는다.
+- 서버 폴더에서 없거나 내용이 다른 파일만 교체한다. 캐시에 필요한 파일이 있으면 SHA-256을 확인해 쓴다. 그렇지 않으면 Microsoft XNA Framework 4.0 Refresh 설치 파일을 내려받아 SHA-256을 확인한다. 안쪽 DirectX 압축 파일은 Windows의 `SetupIterateCabinetW`로 서버 폴더의 임시 파일에 푼다. 각 파일의 SHA-256을 확인한 다음 서버 폴더에 저장한다. 시스템에는 설치하지 않는다.
+- `permissions`는 내려받기(`network`)와 Windows 압축 해제 함수 호출(`native_code`)을 명시한다. 별도 프로그램을 실행하지 않는다. 이 선언은 정적 검사에 쓰며 격리 방식은 바꾸지 않는다.
+
 ### 5.4 ue4-ini (디렉토리명 `ue4_ini`)
 
 - `ue4_ini.py`는 hook과 추가 권한이 없는 Python 라이브러리다. `section`에 지정한 구역에서 `OptionSettings` 한 줄을 읽고 쓴다. 대괄호는 생략할 수 있다. 구역을 지정하지 않으면 첫 `OptionSettings` 줄의 구역을 쓴다. 이때 해당 줄이 없으면 쓰기를 거부한다.
@@ -353,7 +359,7 @@ slot 이름·창·종류는 `SLOT_TABLE` 한 곳에 있다. 종류: `inline`은 
 
 1. `module.toml [install] requires_extensions = [...]`. 모듈을 설치하면(데몬 `POST /api/modules/manifest/:id/install`, 설치기) 요구하는 익스텐션을 받고 켠다(02-modules §5.2). 앱 업데이트로 모듈이 바뀌어도 새로 필요해진 것 중 없는 것을 받고 켠다(02-modules §5.3). 인스턴스에 복사하지 않는다: 인스턴스가 쓰는 익스텐션은 지금 모듈의 이 목록과 인스턴스 `required_extensions`(인스턴스가 더한 것, 예전 판이 만들 때 복사해 둔 모듈 목록도 그대로 읽는다)의 합이다(`Supervisor::effective_required_extensions`). 생성 시점에 검증하고(`service/instance/create.rs` `create`), 시작 시점에 관리형·비관리형 모두 다시 검증한다(`supervisor/start.rs` `plan_start` → `extension_required`, `installed_and_enabled_set`). module 기능 엔드포인트에서도 검사한다(`handlers/managed.rs`). `[module.dependencies]`의 `ext-<id>` 버전 요구도 시작 시 검사한다(`supervisor/start.rs` `unmet_module_dependencies`).
 2. `module.toml [extensions.<id>]` 섹션은 `metadata.extensions["<id>"]`로 그대로 파싱된다(`module_loader/raw.rs`). settings_changed context의 `module_extensions`로 전달된다.
-3. Python 레벨: 공용 `load_extension(i18n, "<id>")`(02 §2.5, `extensions.<pkg>`를 import한다). PYTHONPATH 주입과 import 가드에 의존한다. 모듈은 `SABA_ENABLED_EXTENSIONS`를 따로 읽지 않고, 그 익스텐션 import가 실패하면(없음·꺼짐, 가드의 `ModuleNotFoundError`) 받은 `extension_required` 답(`missing_extensions`)을 돌려준다(palworld·zomboid `install_server`, terraria `validate`·`install_server`). 익스텐션 안의 다른 import 실패는 '없음'으로 보지 않고 예외로 올린다.
+3. Python 레벨: 공용 `load_extension(i18n, "<id>")`(02 §2.5, `extensions.<pkg>`를 import한다). PYTHONPATH 주입과 import 가드에 의존한다. 모듈은 `SABA_ENABLED_EXTENSIONS`를 따로 읽지 않고, 그 익스텐션 import가 실패하면(없음·꺼짐, 가드의 `ModuleNotFoundError`) 받은 `extension_required` 답(`missing_extensions`)을 돌려준다(palworld·zomboid `install_server`, terraria `validate`·`install_server`·`get_launch_command`). 익스텐션 안의 다른 import 실패는 '없음'으로 보지 않고 예외로 올린다.
 
 ---
 

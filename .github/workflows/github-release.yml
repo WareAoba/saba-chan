@@ -10,7 +10,7 @@ name: GitHub release
 # (environment `release`의 변수 RELAY_URL만 읽는다).
 # 덮어쓰기 금지: 그 태그나 Release가 이미 있으면 멈춘다.
 # 채널이 stable이 아니면 사전 릴리스(pre-release)로 올린다. 채널은 릴레이에 등록한 채널(`channel`)이고,
-# 주지 않으면 서명된 manifest의 채널이다 (지난 릴리스). publish.yml은 늘 beta로 등록하므로 beta를 넘기고,
+# 주지 않으면 서명된 manifest의 채널이다 (지난 릴리스). publish.yml은 RC에 rc를, 베타와 정식 번호에 beta를 넘긴다.
 # 정식 승격 때 promote-release.yml이 사전 릴리스 표시를 걷는다.
 # ─────────────────────────────────────────────────────────
 

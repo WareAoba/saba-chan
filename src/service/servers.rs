@@ -353,8 +353,13 @@ pub(crate) async fn players(state: &IPCServer, id: &str) -> Outcome {
                 Ok(body)
             }
             None => {
-                // 모듈이 거절한 답은 그대로다 (200 `success: false`)
                 if result.get("success").and_then(serde_json::Value::as_bool) == Some(false) {
+                    // 격리된 모듈은 콘솔을 읽지 못한다. 처음부터 센 인원만 쓰고 이벤트 식별자는 노출하지 않는다.
+                    if result["error_code"] == "op_not_allowed"
+                        && let Some(online) = crate::supervisor::players::counted(&state.supervisor.read().await.runtime, id)
+                    {
+                        return Ok(json!({ "success": true, "online": online, "players": [] }));
+                    }
                     return super::settled(result);
                 }
                 let message = result.get("message").and_then(serde_json::Value::as_str).unwrap_or("The module did not report players");
