@@ -41,6 +41,8 @@ pub mod uninstall_entry;
 pub mod version;
 pub mod versions;
 pub mod window_backdrop;
+#[cfg(windows)]
+pub mod window_frame;
 pub mod window_icon;
 mod apply;
 pub mod apply_session;

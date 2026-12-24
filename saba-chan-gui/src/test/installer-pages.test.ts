@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { JSDOM, VirtualConsole } from 'jsdom';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 const SRC = path.resolve(__dirname, '../../../installer/gui/src');
 
@@ -261,5 +261,31 @@ describe('창 공통', () => {
         expect(doc.documentElement.dataset.overlayScroll).toBe('on');
         expect(doc.querySelectorAll('.ovs-thumb.ovs-y').length).toBe(1);
         expect(doc.querySelectorAll('.ovs-thumb.ovs-x').length).toBe(1);
+        const win = doc.defaultView;
+        if (!win) throw new Error('창이 열리지 않음');
+        const installer = page === 'index.html';
+        if (installer) byId(doc, 'btn-next').click();
+        const area = installer ? doc.querySelector<HTMLElement>('#bottom-sheet .sbody') : doc.createElement('div');
+        if (!area) throw new Error('설정 화면이 열리지 않음');
+        area.style.overflowY = 'auto';
+        Object.defineProperties(area, { scrollHeight: { value: 400 }, clientHeight: { value: 100 }, clientWidth: { value: 240 } });
+        area.getBoundingClientRect = () => new win.DOMRect(0, 0, 240, 100);
+        if (!installer) doc.body.appendChild(area);
+        doc.elementFromPoint = () => area;
+        area.dispatchEvent(new win.Event('scroll'));
+        const thumb = doc.querySelector('.ovs-y');
+        expect(thumb?.classList.contains('show')).toBe(true);
+        if (installer) {
+            // 내려가는 동안에는 아직 화면 안에 원래 크기로 남는다.
+            byId(doc, 'sheet-overlay').click();
+            expect(byId(doc, 'flow').dataset.step).toBe('start');
+        } else {
+            area.hidden = true;
+            doc.elementFromPoint = () => doc.body;
+        }
+        await vi.waitFor(() => expect(thumb?.classList.contains('show')).toBe(false), { timeout: 400 });
+        win.dispatchEvent(new win.Event('resize'));
+        expect(thumb?.classList.contains('show')).toBe(false);
+        win.close();
     });
 });

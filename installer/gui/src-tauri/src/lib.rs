@@ -92,13 +92,12 @@ fn main_window(app: &tauri::AppHandle, page: Page, title: &str) -> tauri::Result
     // 배율이 바뀌면 다시 건다
     #[cfg(windows)]
     {
-        if let Ok(hwnd) = win.hwnd() {
-            saba_chan_updater_lib::window_icon::apply_exe_icon(hwnd.0 as isize);
-        }
-        let w = win.clone();
+        let hwnd = win.hwnd()?.0 as isize;
+        saba_chan_updater_lib::window_frame::use_custom_caption(hwnd);
+        saba_chan_updater_lib::window_icon::apply_exe_icon(hwnd);
         win.on_window_event(move |event| {
-            if let (tauri::WindowEvent::ScaleFactorChanged { .. }, Ok(hwnd)) = (event, w.hwnd()) {
-                saba_chan_updater_lib::window_icon::apply_exe_icon(hwnd.0 as isize);
+            if matches!(event, tauri::WindowEvent::ScaleFactorChanged { .. }) {
+                saba_chan_updater_lib::window_icon::apply_exe_icon(hwnd);
             }
         });
     }

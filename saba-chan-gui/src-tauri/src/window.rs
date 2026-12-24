@@ -100,24 +100,30 @@ fn open_external(app: &AppHandle, url: &str) {
     }
 }
 
-/// 제목 표시줄·작업 표시줄 아이콘을 exe 아이콘에서 창 DPI에 맞는 크기로 건다.
-/// 배율이 다른 모니터로 옮기거나 배율을 바꾸면 그 DPI에 맞게 다시 건다
-fn apply_icon(_win: &WebviewWindow) {
+/// 앱과 분리한 콘솔은 자체 창 버튼과 DPI에 맞는 작업 표시줄 아이콘을 쓴다.
+fn setup_window_frame(_win: &WebviewWindow) -> tauri::Result<()> {
     #[cfg(windows)]
     {
-        fn set(win: &WebviewWindow) {
-            if let Ok(hwnd) = win.hwnd() {
-                saba_chan_updater_lib::window_icon::apply_exe_icon(hwnd.0 as isize);
-            }
-        }
-        set(_win);
+        // 콘솔은 다른 스레드에서 열 수도 있다. 창 프로시저는 창을 만든 스레드에서만 등록한다.
         let win = _win.clone();
-        _win.on_window_event(move |event| {
-            if matches!(event, WindowEvent::ScaleFactorChanged { .. }) {
-                set(&win);
-            }
-        });
+        _win.run_on_main_thread(move || {
+            let hwnd = match win.hwnd() {
+                Ok(handle) => handle.0 as isize,
+                Err(e) => {
+                    tracing::warn!("[Window] Could not set up the window frame: {e}");
+                    return;
+                }
+            };
+            saba_chan_updater_lib::window_frame::use_custom_caption(hwnd);
+            saba_chan_updater_lib::window_icon::apply_exe_icon(hwnd);
+            win.on_window_event(move |event| {
+                if matches!(event, WindowEvent::ScaleFactorChanged { .. }) {
+                    saba_chan_updater_lib::window_icon::apply_exe_icon(hwnd);
+                }
+            });
+        })?;
     }
+    Ok(())
 }
 
 /// 작업 표시줄에 나오지 않는 창(펫, 판)을 보인다.
@@ -313,7 +319,7 @@ pub fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let win = lock_navigation(app, frame(builder, APPBAR_HEIGHT)).build()?;
     // 테마가 "시스템 따라"면 창이 생긴 뒤에야 시스템 테마를 안다
     crate::backdrop::apply(&win, &crate::backdrop::current(app), background_for(app, win.theme().ok()));
-    apply_icon(&win);
+    setup_window_frame(&win)?;
     // 상주 여부는 업데이트 뒤 다시 띄울 모양을 정한다: 30초 heartbeat를 기다리지 않고 바로 알린다
     crate::lifecycle::report_resident(app, false);
 
@@ -631,7 +637,7 @@ pub fn open_popout(app: &AppHandle, instance_id: &str, server_name: &str) -> tau
     let builder = crate::backdrop::prepare(app, &popout_label(instance_id), builder);
     let win = lock_navigation(app, frame(builder, POPOUT_BAR_HEIGHT)).build()?;
     crate::backdrop::apply(&win, &crate::backdrop::current(app), background);
-    apply_icon(&win);
+    setup_window_frame(&win)?;
     if saved["maximized"].as_bool() == Some(true) {
         let _ = win.maximize();
     }
