@@ -125,6 +125,56 @@ def test_release_build_does_not_trust_mock_key(updates, daemon_factory):
     assert not body["success"], f"일반 빌드가 mock 키 서명을 믿음: {body}"
 
 
+def _offer_core(d, updates, installed, current_version):
+    target = binary("saba-core")
+    # 목표 판과 새 본체의 실제 판은 일치해야 한다. 같은 소스로 빌드하면 설치 기록만 이전 판으로 둔다.
+    assert not filecmp.cmp(d.core, target, shallow=False)
+    version = subprocess.check_output([str(target), "--version"], env=d.env(), text=True).strip().split()[-1]
+    if version == current_version:
+        versions = json.loads(installed.read_text(encoding="utf-8"))
+        versions["saba-core"] = "0.1.0"
+        installed.write_text(json.dumps(versions), encoding="utf-8")
+    updates.add_component("saba-core", version, {target.name: target})
+    return version
+
+
+def _launch_updater(d, component):
+    check = _check(d)
+    assert check["success"] and _component(check, component)["update_available"], check
+    selection = {"components": [component]}
+    d.api.ok("POST", "/api/updates/download", selection, timeout=120)
+    wait_until(lambda: _component(d.api.ok("GET", "/api/updates/status"), component).get("downloaded"), 60, f"{component} 내려받음")
+    applied = d.api.ok("POST", "/api/updates/apply", selection, timeout=60)
+    assert applied.get("requires_updater"), applied
+    # CLI에서 데몬 재실행을 요청하더라도 GUI가 적용 대상이면 GUI부터 다시 띄운다.
+    return d.api.ok("POST", "/api/updates/launch-updater", {"relaunch": [str(d.core), "--spawned"]})
+
+
+def test_shutdown_during_update_confirmation_keeps_the_new_core(sandbox, updates, udaemon):
+    """새 본체에 보낸 종료 요청은 정상 작동 확인 뒤 끝나야 한다. 그 전에 끝나면 이전 판이 다시 뜬다."""
+    if not MOCK_UPDATER.exists():
+        pytest.skip(f"없습니다: {MOCK_UPDATER}")
+    d = udaemon
+    shutil.copy2(MOCK_UPDATER, d.core.parent / MOCK_UPDATER.name)
+    installed = sandbox.data / "installed-manifest.json"
+    before = d.api.ok("GET", "/health")
+    version = _offer_core(d, updates, installed, before["version"])
+    assert _launch_updater(d, "saba-core")["updater_launched"]
+    wait_until(lambda: not d.alive(), 30, "이전 본체 종료")
+    health = wait_until(lambda: d.api.ok("GET", "/health", timeout=3), 90, "새 본체 시작")
+    pid = health["pid"]
+    assert pid != before["pid"] and health["version"] == version
+    watch = sandbox.data / "updates" / "apply-watch.json"
+    assert watch.is_file()
+    assert d.api.ok("POST", "/api/daemon/shutdown")["success"]
+    wait_until(lambda: not watch.exists(), 110, "업데이터 확인 완료")
+    log = sandbox.data / "logs" / "saba-updater.log"
+    assert f"The new daemon is healthy (PID {pid})" in log.read_text(encoding="utf-8", errors="replace")
+    wait_until(lambda: not procs.pid_alive(pid), 40, "새 본체 정상 종료")
+    assert json.loads(installed.read_text(encoding="utf-8"))["saba-core"] == version
+    assert filecmp.cmp(d.core, binary("saba-core"), shallow=False)
+
+
 @pytest.mark.gui
 @pytest.mark.parametrize("component", ["gui", "saba-core"])
 def test_daemon_started_update_reconnects_one_gui(sandbox, updates, daemon_factory, xdisplay, component):
@@ -146,17 +196,11 @@ def test_daemon_started_update_reconnects_one_gui(sandbox, updates, daemon_facto
     env = sandbox.env(IPC_BASE=f"http://127.0.0.1:{sandbox.ipc_port}", **display)
     installed = sandbox.data / "installed-manifest.json"
     before = d.api.ok("GET", "/health")
-    version = NEXT
-    if not restart_gui:
-        # 새 데몬의 실제 판이 manifest와 다르면 업데이터가 원래 파일로 되돌린다.
-        assert not filecmp.cmp(core, target, shallow=False)
-        version = subprocess.check_output([str(target), "--version"], env=env, text=True).strip().split()[-1]
-        if version == before["version"]:
-            # 같은 소스로 만든 모의 데몬과 일반 데몬이면 설치 기록만 이전 판으로 준비한다.
-            versions = json.loads(installed.read_text(encoding="utf-8"))
-            versions[component] = "0.1.0"
-            installed.write_text(json.dumps(versions), encoding="utf-8")
-    updates.add_component(component, version, {target.name: target})
+    if restart_gui:
+        version = NEXT
+        updates.add_component(component, version, {target.name: target})
+    else:
+        version = _offer_core(d, updates, installed, before["version"])
     log = sandbox.data / "logs" / "saba-updater.log"
     with open(sandbox.root / "gui.log", "w", encoding="utf-8") as gui_log:
         gui = subprocess.Popen([str(gui_exe)], env=env, stdout=gui_log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -167,15 +211,7 @@ def test_daemon_started_update_reconnects_one_gui(sandbox, updates, daemon_facto
 
     try:
         wait_until(lambda: gui.pid in registered_guis(), 60, "GUI가 데몬에 등록")
-        check = _check(d)
-        assert check["success"] and _component(check, component)["update_available"], check
-        selection = {"components": [component]}
-        d.api.ok("POST", "/api/updates/download", selection, timeout=120)
-        wait_until(lambda: _component(d.api.ok("GET", "/api/updates/status"), component).get("downloaded"), 60, f"{component} 내려받음")
-        applied = d.api.ok("POST", "/api/updates/apply", selection, timeout=60)
-        assert applied.get("requires_updater"), applied
-        # CLI에서 데몬 재실행을 요청하더라도 GUI가 적용 대상이면 GUI부터 다시 띄운다.
-        handoff = d.api.ok("POST", "/api/updates/launch-updater", {"relaunch": [str(core), "--spawned"]})
+        handoff = _launch_updater(d, component)
         assert handoff["updater_launched"] and handoff["gui_restart"] is restart_gui, handoff
         if restart_gui:
             wait_until(lambda: gui.poll() is not None, 30, "데몬이 원래 GUI를 끔")

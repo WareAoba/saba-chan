@@ -666,10 +666,11 @@ fn spawn_background_tasks(
         tokio::select! {
             _ = tokio::signal::ctrl_c() => tracing::info!("Shutdown signal received, cleaning up..."),
             _ = sigterm() => tracing::info!("SIGTERM received, cleaning up..."),
-            _ = stopping.stop_requested.cancelled() => {
-                tracing::info!("Shutdown requested, cleaning up...");
+            _ = async {
+                stopping.stop_requested.cancelled().await;
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            }
+                saba_chan_updater_lib::live_apply::wait_for_confirmation(&constants::resolve_staging_dir()).await;
+            } => tracing::info!("Shutdown requested, cleaning up..."),
         }
         stopping.request_shutdown(); // Ctrl+C와 SIGTERM도 새 백업을 막는다
         stopping.wait_for_backups().await;

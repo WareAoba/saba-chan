@@ -21,6 +21,8 @@ pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(90);
 pub const SURVIVAL_WINDOW: Duration = Duration::from_secs(10);
 /// `/health`를 묻는 간격
 pub const POLL_INTERVAL: Duration = Duration::from_millis(500);
+/// `/health` 요청 한 번의 제한 시간
+const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// 감시 중 표시 (staging 폴더). 새 데몬의 `cleanup_old_files`가 그동안 `.old`를 지우지 않게 한다
 const WATCH_FILE: &str = "apply-watch.json";
@@ -212,7 +214,7 @@ impl HttpProbe {
 
     pub fn at(base: &str) -> Self {
         // 시스템 프록시를 타지 않는다 (127.0.0.1)
-        let http = crate::tls::http_client_builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap_or_default();
+        let http = crate::tls::http_client_builder().no_proxy().timeout(PROBE_TIMEOUT).build().unwrap_or_default();
         Self { url: format!("{}/health", base.trim_end_matches('/')), http }
     }
 }
@@ -359,18 +361,37 @@ pub fn end_watch(staging_dir: &Path) {
     let _ = std::fs::remove_file(staging_dir.join(WATCH_FILE));
 }
 
-/// 업데이터가 아직 새 데몬을 지켜보는 중인가 (표시를 남긴 프로세스가 살아 있다), 또는 손으로 되살릴 때까지 붙잡아 뒀는가
-/// (`hold_backups`). 그동안 `.old`는 되돌림에 쓴다
-pub fn watch_in_progress(staging_dir: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(staging_dir.join(WATCH_FILE)) else { return false };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
+enum Watch {
+    Installer,
+    ManualRecovery,
+}
+
+fn current_watch(staging_dir: &Path) -> Option<Watch> {
+    let body = std::fs::read(staging_dir.join(WATCH_FILE)).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&body).ok()?;
     if value.get("hold").and_then(serde_json::Value::as_bool) == Some(true) {
-        return true;
+        return Some(Watch::ManualRecovery);
     }
-    Some(value)
-        .and_then(|v| v.get("pid").and_then(|p| p.as_u64()))
-        .and_then(|p| u32::try_from(p).ok())
-        .is_some_and(ProcessChecker::is_pid_running)
+    let pid = u32::try_from(value.get("pid")?.as_u64()?).ok()?;
+    ProcessChecker::is_pid_running(pid).then_some(Watch::Installer)
+}
+
+/// 정상 작동 확인과 수동 복구 모두 되돌림에 쓸 `.old`를 남긴다.
+pub fn watch_in_progress(staging_dir: &Path) -> bool {
+    current_watch(staging_dir).is_some()
+}
+
+/// 새 데몬이 확인 중에 정상 종료해도 설치기는 기동 실패로 보고 이전 판을 다시 띄운다.
+/// 종료 요청은 받아 둔 채 건강 확인에 계속 답한다. 설치기가 멈춰도 생존 창과 확인 여유만 기다린다.
+pub async fn wait_for_confirmation(staging_dir: &Path) {
+    let wait = async {
+        while matches!(current_watch(staging_dir), Some(Watch::Installer)) {
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    };
+    if tokio::time::timeout(SURVIVAL_WINDOW + PROBE_TIMEOUT, wait).await.is_err() {
+        tracing::warn!("[Shutdown] The installer is still watching the new daemon, continuing shutdown");
+    }
 }
 
 // 데이터 스냅샷
@@ -1387,6 +1408,14 @@ mod tests {
         assert_eq!(out, WatchOutcome::Healthy { pid: 500 });
         assert_eq!(HEALTH_TIMEOUT, Duration::from_secs(90));
         assert_eq!(SURVIVAL_WINDOW, Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn voluntary_shutdown_keeps_manual_recovery_files_without_waiting_for_an_installer() {
+        let tmp = tempfile::tempdir().unwrap();
+        hold_backups(tmp.path());
+        tokio::time::timeout(Duration::from_secs(1), wait_for_confirmation(tmp.path())).await.unwrap();
+        assert!(watch_in_progress(tmp.path()));
     }
 
     #[tokio::test]
