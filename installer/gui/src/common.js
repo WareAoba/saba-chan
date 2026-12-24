@@ -293,11 +293,16 @@ window.SabaUI = (() => {
     }
 
     /** 이 요소가 화면에서 실제로 보이는가 (시트 등에 덮이지 않았는가) */
-    function visibleAt(el) {
+    function measure(el) {
+        if (!el.isConnected || el.closest('[hidden], [inert]')) return;
         const r = el.getBoundingClientRect();
-        if (r.width === 0 || r.height === 0) return false;
-        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(r.height / 2, 20));
-        return !!hit && (el === hit || el.contains(hit));
+        const left = Math.max(0, r.left);
+        const top = Math.max(0, r.top);
+        const right = Math.min(innerWidth, r.right);
+        const bottom = Math.min(innerHeight, r.bottom);
+        if (left >= right || top >= bottom) return;
+        const hit = document.elementFromPoint((left + right) / 2, top + Math.min((bottom - top) / 2, 20));
+        if (el.contains(hit)) return r;
     }
 
     const make = (axis) => {
@@ -312,15 +317,34 @@ window.SabaUI = (() => {
 
     let target = null;
     let hideTimer;
+    let frame = 0;
     let drag = null;
 
-    const place = () => {
-        if (!target || !target.isConnected) {
-            ty.classList.remove('show');
-            tx.classList.remove('show');
-            return;
+    const stopDrag = () => {
+        if (!drag) return;
+        const { thumb, id } = drag;
+        drag = null;
+        thumb.classList.remove('drag');
+        if (thumb.hasPointerCapture?.(id)) thumb.releasePointerCapture(id);
+    };
+
+    const hide = (fade = false) => {
+        if (!target) return;
+        clearTimeout(hideTimer);
+        cancelAnimationFrame(frame);
+        frame = 0;
+        changes.disconnect();
+        sizes?.disconnect();
+        stopDrag();
+        target = null;
+        for (const t of [ty, tx]) {
+            t.classList.remove('show');
+            if (!fade) t.hidden = true;
         }
-        const r = target.getBoundingClientRect();
+    };
+
+    const place = (r) => {
+        if (!r) return hide();
         if (scrollableY(target)) {
             const ch = target.clientHeight;
             const h = Math.max(MIN_THUMB, (ch * ch) / target.scrollHeight);
@@ -339,32 +363,60 @@ window.SabaUI = (() => {
             tx.style.width = `${w}px`;
             tx.classList.add('show');
         } else tx.classList.remove('show');
+        ty.hidden = !ty.classList.contains('show');
+        tx.hidden = !tx.classList.contains('show');
+        if (ty.hidden && tx.hidden) return hide();
+        if (drag?.thumb.hidden) stopDrag();
     };
+
+    // 설치 단계가 바뀌거나 시트가 열리면, 직전에 보이던 손잡이만 다시 확인한다.
+    const refresh = () => {
+        if (!target || frame) return;
+        frame = requestAnimationFrame(() => {
+            frame = 0;
+            if (target) place(measure(target));
+        });
+    };
+    const changes = new MutationObserver((records) => {
+        // 닫히는 시트는 350ms 동안 원래 크기를 유지한다.
+        if (records.some((r) => r.attributeName === 'data-step')) hide();
+        else refresh();
+    });
+    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(refresh);
 
     const scheduleHide = () => {
         clearTimeout(hideTimer);
         hideTimer = setTimeout(() => {
-            if (drag || ty.matches(':hover') || tx.matches(':hover')) return scheduleHide();
-            ty.classList.remove('show');
-            tx.classList.remove('show');
+            if (drag || ty.matches(':hover') || tx.matches(':hover')) {
+                place(measure(target));
+                if (target) scheduleHide();
+            } else hide(true);
         }, HIDE_MS);
     };
 
     const showFor = (el) => {
-        target = el;
-        place();
-        scheduleHide();
+        if (el === document.body || el === document.documentElement) return;
+        if (drag && el !== target) return;
+        const r = measure(el);
+        if (el !== target) {
+            if (!r) return;
+            changes.disconnect();
+            sizes?.disconnect();
+            target = el;
+            sizes?.observe(el);
+            const attributeFilter = ['hidden', 'inert', 'aria-hidden', 'class', 'style', 'open', 'data-step'];
+            changes.observe(el, { childList: true, subtree: true, attributeFilter, characterData: true });
+            for (let p = el.parentElement; p; p = p.parentElement) {
+                changes.observe(p, { childList: true, attributeFilter });
+            }
+        }
+        place(r);
+        if (target) scheduleHide();
     };
 
-    document.addEventListener(
-        'scroll',
-        (e) => {
-            const el = e.target === document ? null : e.target;
-            if (!(el instanceof HTMLElement)) return;
-            if (el === target || visibleAt(el)) showFor(el);
-        },
-        true,
-    );
+    document.addEventListener('scroll', (e) => {
+        if (e.target instanceof HTMLElement) showFor(e.target);
+    }, true);
 
     let lastMove = 0;
     document.addEventListener(
@@ -380,42 +432,41 @@ window.SabaUI = (() => {
         },
         { passive: true },
     );
-    window.addEventListener('resize', place);
+    const reset = () => hide();
+    window.addEventListener('resize', reset);
+    window.addEventListener('blur', reset);
+    document.addEventListener('visibilitychange', reset);
 
-    // 손잡이를 끌어서 스크롤
-    const startDrag = (axis) => (e) => {
-        if (!target) return;
-        e.preventDefault();
-        const thumb = axis === 'y' ? ty : tx;
-        thumb.setPointerCapture?.(e.pointerId);
-        thumb.classList.add('drag');
-        drag = { start: axis === 'y' ? e.clientY : e.clientX, scroll: axis === 'y' ? target.scrollTop : target.scrollLeft };
-        const move = (ev) => {
-            if (!drag || !target) return;
-            if (axis === 'y') {
-                const ch = target.clientHeight;
-                const h = Math.max(MIN_THUMB, (ch * ch) / target.scrollHeight);
-                const ratio = (target.scrollHeight - ch) / Math.max(1, ch - h);
-                target.scrollTop = drag.scroll + (ev.clientY - drag.start) * ratio;
-            } else {
-                const cw = target.clientWidth;
-                const w = Math.max(MIN_THUMB, (cw * cw) / target.scrollWidth);
-                const ratio = (target.scrollWidth - cw) / Math.max(1, cw - w);
-                target.scrollLeft = drag.scroll + (ev.clientX - drag.start) * ratio;
-            }
-        };
-        const up = () => {
-            drag = null;
-            thumb.classList.remove('drag');
-            thumb.removeEventListener('pointermove', move);
-            thumb.removeEventListener('pointerup', up);
-            thumb.removeEventListener('pointercancel', up);
+    for (const thumb of [ty, tx]) {
+        const vertical = thumb === ty;
+        thumb.addEventListener('pointerdown', (e) => {
+            if (!target || drag || e.button !== 0) return;
+            e.preventDefault();
+            thumb.setPointerCapture?.(e.pointerId);
+            thumb.classList.add('drag');
+            drag = {
+                thumb,
+                id: e.pointerId,
+                start: vertical ? e.clientY : e.clientX,
+                scroll: vertical ? target.scrollTop : target.scrollLeft,
+            };
+        });
+        thumb.addEventListener('pointermove', (e) => {
+            if (!target || drag?.thumb !== thumb || drag.id !== e.pointerId) return;
+            const size = vertical ? target.clientHeight : target.clientWidth;
+            const extent = vertical ? target.scrollHeight : target.scrollWidth;
+            const length = Math.max(MIN_THUMB, (size * size) / extent);
+            const ratio = (extent - size) / Math.max(1, size - length);
+            if (vertical) target.scrollTop = drag.scroll + (e.clientY - drag.start) * ratio;
+            else target.scrollLeft = drag.scroll + (e.clientX - drag.start) * ratio;
+        });
+        const up = (e) => {
+            if (drag?.thumb !== thumb || drag.id !== e.pointerId) return;
+            stopDrag();
             scheduleHide();
         };
-        thumb.addEventListener('pointermove', move);
         thumb.addEventListener('pointerup', up);
         thumb.addEventListener('pointercancel', up);
-    };
-    ty.addEventListener('pointerdown', startDrag('y'));
-    tx.addEventListener('pointerdown', startDrag('x'));
+        thumb.addEventListener('lostpointercapture', up);
+    }
 })();

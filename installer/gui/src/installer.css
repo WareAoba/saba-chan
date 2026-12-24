@@ -59,6 +59,7 @@
     -webkit-backdrop-filter: var(--glass-blur);
     transform: translateY(105%);
     visibility: hidden;
+    pointer-events: none;
     transition: transform 0.35s var(--ease), visibility 0s linear 0.35s;
 }
 .sheet.small { top: auto; max-height: calc(100% - 14px + var(--sheet-overshoot)); }
@@ -67,6 +68,7 @@
 .flow[data-step="uninstall"] #uninstall-sheet {
     transform: none;
     visibility: visible;
+    pointer-events: auto;
     transition: transform 0.55s var(--ease-spring), visibility 0s;
 }
 .sheet .handle { width: 36px; height: 4px; border-radius: 4px; background: var(--line-strong); margin: 8px auto 2px; flex: none; }
