@@ -67,9 +67,6 @@ impl Supervisor {
         let mut cfg = serde_json::Map::new();
         // 시작 때와 같은 키와 같은 해석 (옛 module_settings 경로, 작업 폴더 + 모듈 server_executable)
         self.insert_resolved_exe(&mut cfg, instance, &instance.module_name);
-        if let Some(port) = instance.port {
-            cfg.insert("port".to_string(), json!(port));
-        }
         // Extension 데이터 전달 (Python lifecycle 스크립트에서 참조)
         cfg.insert("extension_data".to_string(), json!(&instance.extension_data));
         // 시작 때와 같은 인스턴스 값 (zomboid server_name·cache_dir 등)
@@ -105,9 +102,6 @@ impl Supervisor {
             cfg.insert("extension_data".to_string(), json!(&instance.extension_data));
             // 시작 때와 같은 인스턴스 값 (예: zomboid cache_dir — 다른 서버의 파일을 건드리지 않게)
             Self::insert_instance_fields(&mut cfg, instance, &instance_dir);
-            if let Some(port) = instance.port {
-                cfg.entry("port".to_string()).or_insert(json!(port));
-            }
 
             let function = match action {
                 "write" | "configure" => {

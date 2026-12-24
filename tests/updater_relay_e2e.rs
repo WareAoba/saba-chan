@@ -63,8 +63,19 @@ async fn start_mock(sign_with: &str, key_id: &str) -> String {
     });
     let signed = serde_json::to_value(signature::sign(manifest, key_id, sign_with).unwrap()).unwrap();
     let state = Arc::new(Mock { base: base.clone(), signed });
+    let older = signature::sign(json!({
+        "key": "module-good", "version": "8.0.0", "asset": "module-good-8.0.0.zip",
+        "sha256": "a".repeat(64), "url": format!("{base}/r2/module-good-8.0.0.zip")
+    }), key_id, sign_with).unwrap();
+    let recalled = signature::sign(json!({
+        "key": "module-recalled", "version": "9.0.0", "yanked": true
+    }), key_id, sign_with).unwrap();
+    let versions = json!({ "versions": [older], "yanked": [recalled] });
+    let catalog = json!({ "addons": [older], "yanked": [recalled] });
 
     let app = Router::new()
+        .route("/v1/addons/versions", get(move || async move { Json(versions) }))
+        .route("/v1/addons/catalog", get(move || async move { Json(catalog) }))
         .route(
             "/v1/updates/check",
             get(|State(m): State<Arc<Mock>>, headers: HeaderMap| async move {
@@ -116,6 +127,117 @@ fn test_key() -> &'static str {
         unsafe { std::env::set_var(signature::TEST_PUBKEY_ENV, &public) };
         private
     })
+}
+
+#[tokio::test]
+async fn addon_choices_and_reinstall_include_the_newer_signed_app_version() {
+    let Some(_) = isolated::data_dir() else { return };
+    let base = start_mock(test_key(), signature::TEST_KEY_ID).await;
+    let modules = tempfile::tempdir().unwrap();
+    let mgr = manager(&base, modules.path());
+    let list = mgr.addon_versions("module-good").await.unwrap();
+    assert_eq!(
+        list.versions.iter().map(|v| v.version.as_str()).collect::<Vec<_>>(),
+        ["9.0.0", "8.0.0"]
+    );
+    let catalog = relay::latest_catalog(Some(&base), "beta").await.unwrap().unwrap();
+    assert_eq!(catalog.components["module-good"].sha256, list.versions[0].sha256);
+    assert_eq!(catalog.components["module-good"].version, "9.0.0");
+}
+
+#[tokio::test]
+async fn a_signed_yank_cancels_a_pending_pin_even_without_a_replacement() {
+    let Some(_) = isolated::data_dir() else { return };
+    use saba_chan_updater_lib::addon_pins::{self, AddonChoice, AddonPin};
+    let base = start_mock(test_key(), signature::TEST_KEY_ID).await;
+    let modules = tempfile::tempdir().unwrap();
+    let mut mgr = manager(&base, modules.path());
+    let pin = AddonChoice {
+        pinned: Some(AddonPin {
+            version: "9.0.0".into(),
+            until_newer_than: "9.0.1".into(),
+        }),
+        pending_version: Some("9.0.0".into()),
+    };
+    for key in ["module-recalled", "module-unknown"] {
+        addon_pins::update(key, |choice| *choice = pin.clone()).unwrap();
+    }
+    mgr.check_for_updates().await.unwrap();
+    assert_eq!(addon_pins::get("module-unknown"), pin);
+    assert_eq!(addon_pins::get("module-recalled"), AddonChoice::default());
+}
+
+#[tokio::test]
+async fn a_beta_client_can_reinstall_its_rc_addon_during_a_core_upgrade() {
+    let Some(_) = isolated::data_dir() else { return };
+    let core = relay::core_version();
+    let platform = relay::current_platform();
+    let key = "module-example";
+    let sign = |body| signature::sign(body, signature::TEST_KEY_ID, test_key()).unwrap();
+    let component = |version: &str, min: &str| {
+        json!({
+            "key": key, "version": version, "asset": format!("{key}-{version}.zip"), "sha256": "a".repeat(64),
+            "url": format!("https://cdn.example/{key}-{version}.zip"), "requires": { "saba-core": format!(">={min}") }
+        })
+    };
+    let app = |v: &str, addon: &str| {
+        sign(json!({
+            "version": v, "channel": "rc", "platform": platform, "components": { (key): component(addon, v) }
+        }))
+    };
+    let next = "9.0.0-rc.3";
+    let installed = app(&core, "0.1.17");
+    let future = app(next, "0.1.18");
+    let missing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let unavailable = missing.clone();
+    let older = sign(component("0.1.15", "0.1.0"));
+    let catalog = json!({ "addons": [older] });
+    let versions = json!({ "versions": [older] });
+    let latest = json!({
+        "releases": [{"version": next, "channel": "rc", "manifestUrl": "/next"}],
+        "installed": {"version": core, "channel": "rc", "manifestUrl": "/current"}
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new()
+        .route("/v1/updates/latest", get(move || async move { Json(latest) }))
+        .route(
+            "/current",
+            get(move || async move {
+                if unavailable.load(std::sync::atomic::Ordering::Relaxed) {
+                    StatusCode::NOT_FOUND.into_response()
+                } else {
+                    Json(installed).into_response()
+                }
+            }),
+        )
+        .route("/next", get(move || async move { Json(future) }))
+        .route("/v1/addons/versions", get(move || async move { Json(versions) }))
+        .route("/v1/addons/catalog", get(move || async move { Json(catalog) }));
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let client = relay::RelayClient::new(&base);
+    let list = client.fetch_addon_versions(key, &core, "beta").await.unwrap();
+    assert_eq!(
+        list.versions.iter().map(|c| c.version.as_str()).collect::<Vec<_>>(),
+        ["0.1.17", "0.1.15"]
+    );
+    assert_eq!(list.excluded, ["0.1.18"]);
+    let store = relay::latest_catalog(Some(&base), "beta").await.unwrap().unwrap();
+    assert_eq!(store.components[key].version, "0.1.17");
+
+    // 과거 릴리즈의 manifest가 없어져도 검증한 새 본체까지 막지 않는다.
+    missing.store(true, std::sync::atomic::Ordering::Relaxed);
+    let offered = client
+        .fetch_verified_release("beta", &platform, &core, "test")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(offered.manifest.version, next);
+    assert!(
+        client.fetch_addon_versions(key, &core, "beta").await.is_err(),
+        "do not unpin to a stale fallback"
+    );
 }
 
 #[tokio::test]

@@ -255,6 +255,7 @@ async fn delete_instance_held(state: IPCServer, id: String, keep_settings: bool)
     match removed {
         Ok(_) => {
             state.provision_tracker.forget(&id);
+            crate::service::server_update::forget_check(&id);
             // 지운 서버의 브랜치는 독립 서버로 남는다
             {
                 let mut supervisor = state.supervisor.write().await;
@@ -533,13 +534,15 @@ mod tests {
     /// 지운 인스턴스의 런타임 상태(정지 표시·실행 세대·정지 문·접속자 수 등)는 데몬이 끝날 때까지 남지 않는다
     #[tokio::test]
     async fn deleting_an_instance_leaves_no_runtime_state_behind() {
+        use crate::service::server_update;
         use axum::extract::{Path, Query, State};
         let tmp = tempfile::tempdir().unwrap();
         let mut sup = crate::supervisor::Supervisor::new_with_instances_dir(
             tmp.path().join("modules").to_str().unwrap(),
             tmp.path().join("instances").to_str().unwrap(),
         );
-        let inst = crate::instance::ServerInstance::new("gone", "game");
+        let mut inst = crate::instance::ServerInstance::new("gone", "game");
+        inst.apply_install_extension_data("steamcmd", &[]);
         let id = inst.id.clone();
         sup.instance_store.add(inst).unwrap();
         let state = crate::ipc::IPCServer::new(std::sync::Arc::new(tokio::sync::RwLock::new(sup)), "127.0.0.1:0", crate::daemon_log::DaemonLogBuffer::new());
@@ -549,10 +552,13 @@ mod tests {
         let roster = crate::supervisor::players::roster_start(&runtime, &id);
         crate::supervisor::players::roster_change(&runtime, &id, roster, "alice", true);
         assert_eq!(crate::supervisor::players::counted(&runtime, &id), Some(1));
+        server_update::apply::server_update_status(&state, &id).await.unwrap();
+        assert!(server_update::last_check(&id).is_some());
 
         let removed = crate::ipc::internal::into_internal(super::delete_instance(Path(id.clone()), State(state.clone()), Query(Default::default())).await).await;
         assert_eq!(removed.status.as_u16(), 200, "{}", removed.body);
         assert_eq!(crate::supervisor::players::get(&runtime, &id), None, "deleting the instance drops its runtime state");
         assert!(crate::supervisor::players::present(&runtime, Some(&id)).is_empty());
+        assert!(server_update::last_check(&id).is_none());
     }
 }

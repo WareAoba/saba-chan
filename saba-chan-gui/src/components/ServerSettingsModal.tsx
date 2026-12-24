@@ -14,6 +14,7 @@ import { useExtensions } from '../contexts/ExtensionContext';
 import { changedForCli, SECRET_KEY } from '../utils/cliValues';
 import { CliLine } from './CliLine';
 import { CustomDropdown, ExtensionSlot, Icon } from './index';
+import { NoticeMessage } from './ui/SabaUI';
 import { DEBOUNCE_MS, LaunchPreview } from './servers/LaunchPreview';
 import { type ResetChoice, type ResetScope, ResetServerDialog } from './servers/ResetServerDialog';
 import { Popover } from './ui/Popover';
@@ -217,9 +218,8 @@ function GeneralTab({
                         />
                     )}
                     {versionPicker && branchPicker && (
-                        <div className="notice tone-info idle-stopped-notice ss-branch-notice" role="note">
-                            <Icon name="info" size="sm" />
-                            <span>{t('server_settings.branch_notice')}</span>
+                        <div className="notice tone-info ss-branch-notice" role="note">
+                            <NoticeMessage icon="info">{t('server_settings.branch_notice')}</NoticeMessage>
                         </div>
                     )}
                     {fieldRows(sabaFields)}
@@ -265,9 +265,8 @@ function GeneralTab({
 
             {/* 설치된 버전에 없어 숨긴 설정: 몇 개인지와 모듈이 적어 둔 까닭(locales settings_note.version_hidden) */}
             {versionHiddenFields.length > 0 && (
-                <div className="notice tone-info idle-stopped-notice ss-version-hidden" role="status">
-                    <Icon name="info" size="sm" />
-                    <span>
+                <div className="notice tone-info ss-version-hidden" role="status">
+                    <NoticeMessage icon="info">
                         {t('server_settings.version_hidden', {
                             version: settingsServer.server_version,
                             count: versionHiddenFields.length,
@@ -280,7 +279,7 @@ function GeneralTab({
                                     .join(', ')}
                             </span>
                         )}
-                    </span>
+                    </NoticeMessage>
                     <button
                         type="button"
                         className="btn btn-ghost btn-sm"
@@ -453,16 +452,19 @@ export function RestartNotice({
     if (!live) return null;
     return (
         <div className="notice tone-warn settings-restart-notice">
-            <Icon name="refresh" size="sm" />
-            <span role="status">
-                {t('server_settings.restart_pending', { count: pending.fields.length, fields: pending.fields.join(', ') })}
+            <NoticeMessage icon="refresh">
+                <span role="status">
+                    {t('server_settings.restart_pending', { count: pending.fields.length, fields: pending.fields.join(', ') })}
+                </span>
+            </NoticeMessage>
+            <span className="notice-actions">
+                <button type="button" className="btn btn-primary btn-sm" onClick={onRestart}>
+                    {t('server_settings.restart_now')}
+                </button>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={onDismiss}>
+                    {t('server_settings.restart_later')}
+                </button>
             </span>
-            <button type="button" className="btn btn-primary btn-sm" onClick={onRestart}>
-                {t('server_settings.restart_now')}
-            </button>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={onDismiss}>
-                {t('server_settings.restart_later')}
-            </button>
         </div>
     );
 }

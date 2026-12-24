@@ -1718,13 +1718,6 @@ button.activity-line:hover {
 /* 데몬이 꺼졌을 때: 마지막으로 받은 상태라는 안내 + 다시 시작 */
 .notice.daemon-down-notice {
     margin: 0 var(--sp-3) var(--sp-2);
-    flex-wrap: wrap;
-    align-items: center;
-}
-.daemon-down-notice > span {
-    /* 좁은 목록 칸에서는 버튼을 다음 줄로 보내고 글은 한 줄 너비를 쓴다 */
-    flex: 1 1 160px;
-    min-width: 0;
     word-break: keep-all;
 }
 .server-detail-pane > .daemon-down-notice {
@@ -1820,10 +1813,6 @@ button.activity-line:hover {
 /* 저장 막대 위의 다시 시작 안내 (저장 줄 안 첫 줄) */
 .settings-restart-notice {
     flex: 1 0 100%;
-    align-items: center;
-}
-.settings-restart-notice > span {
-    flex: 1;
     min-width: 0;
 }
 /* 짧은 숫자·낱말 칸: 줄을 다 채우지 않는다 (.input의 width:100%보다 앞선다) */
@@ -2303,10 +2292,6 @@ button.activity-line:hover {
     align-items: center;
     gap: var(--sp-2);
 }
-/* 자동 정지·응답 없음 안내: 글은 남는 너비를 쓰고 버튼은 오른쪽 끝 */
-.idle-stopped-notice {
-    align-items: center;
-}
 /* 새 버전: 이름 아래 표시와 정보 탭의 새 버전 줄 */
 .tag.tag-accent {
     color: var(--accent);
@@ -2314,10 +2299,6 @@ button.activity-line:hover {
 }
 .info-new-version {
     color: var(--accent);
-}
-.idle-stopped-notice > span {
-    flex: 1 1 auto;
-    min-width: 0;
 }
 /* 다가오는 예약: 줄이 많으면 목록 안에서 넘긴다 (아래 작업 기록이 칸 밖으로 밀리지 않게) */
 .upcoming-card {

@@ -377,7 +377,7 @@ pub(super) async fn players(ctx: &Ctx, query: Option<&str>) -> Result<()> {
         };
         output::heading(&t!("players.title", server = sv.name, count = count));
         let names: Vec<&str> = r.get("players").and_then(Value::as_array).into_iter().flatten().map(|p| s(p, "name")).filter(|n| !n.is_empty()).collect();
-        if names.is_empty() {
+        if names.is_empty() && online == 0 {
             say!("{}", output::dim(&t!("players.none")));
         }
         for n in names {

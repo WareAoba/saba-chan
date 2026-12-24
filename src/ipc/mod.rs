@@ -526,64 +526,102 @@ impl ProvisionProgress {
 }
 
 /// 인스턴스 id별 프로비저닝 진행 상태. 이름은 바뀌고 겹칠 수 있으므로 키로 쓰지 않는다 (이름은 진행 알림에 싣기만 한다)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ProvisionTracker {
-    inner: Arc<std::sync::Mutex<HashMap<String, ProvisionProgress>>>,
-    /// 새로 만드는 중인 인스턴스 id. 실패 후 dismiss할 때 롤백(삭제)해도 되는 것은
-    /// 이 목록에 있는 것뿐이다. 기존 인스턴스의 업데이트 실패는 롤백하지 않는다.
-    creating: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    inner: Arc<std::sync::Mutex<ProvisionState>>,
 }
 
-impl Default for ProvisionTracker {
-    fn default() -> Self {
-        Self::new()
-    }
+#[derive(Debug, Default)]
+struct ProvisionState {
+    progress: HashMap<String, Arc<ProvisionProgress>>,
+    /// 새로 만드는 중인 인스턴스 id. 실패 후 dismiss할 때 롤백(삭제)해도 되는 것은
+    /// 이 목록에 있는 것뿐이다. 기존 인스턴스의 업데이트 실패는 롤백하지 않는다.
+    creating: std::collections::HashSet<String>,
 }
 
 impl ProvisionTracker {
     pub fn new() -> Self {
-        Self {
-            inner: Arc::new(std::sync::Mutex::new(HashMap::new())),
-            creating: Arc::new(std::sync::Mutex::new(Default::default())),
-        }
+        Self::default()
     }
 
     /// 신규 생성 프로비저닝 시작을 기록한다.
     pub fn mark_creating(&self, instance_id: &str) {
-        if let Ok(mut set) = self.creating.lock() {
-            set.insert(instance_id.to_string());
+        if let Ok(mut state) = self.inner.lock() {
+            state.creating.insert(instance_id.to_string());
         }
     }
 
     /// 신규 생성 표시를 지우고, 표시가 있었는지 돌려준다.
     pub fn take_creating(&self, instance_id: &str) -> bool {
-        self.creating.lock().is_ok_and(|mut set| set.remove(instance_id))
+        self.inner
+            .lock()
+            .is_ok_and(|mut state| state.creating.remove(instance_id))
     }
 
     /// 인스턴스를 지우면 그 진행 표시와 신규 생성 표시를 지운다
     pub fn forget(&self, instance_id: &str) {
-        self.remove(instance_id);
-        self.take_creating(instance_id);
+        if let Ok(mut state) = self.inner.lock() {
+            state.progress.remove(instance_id);
+            state.creating.remove(instance_id);
+        }
     }
 
     /// 진행 상태를 바꾸고 `provision.progress`를 알린다. `name`은 알림의 `instance`(클라이언트가 보이는 이름)다
     pub fn update(&self, instance_id: &str, name: &str, progress: ProvisionProgress) {
-        if let Ok(serde_json::Value::Object(mut data)) = serde_json::to_value(&progress) {
+        self.publish(instance_id, name, Arc::new(progress));
+    }
+
+    fn publish(&self, instance_id: &str, name: &str, progress: Arc<ProvisionProgress>) {
+        if let Ok(mut state) = self.inner.lock() {
+            state.progress.insert(instance_id.to_string(), progress.clone());
+        }
+        if let Ok(serde_json::Value::Object(mut data)) = serde_json::to_value(&*progress) {
             data.insert("instance".into(), name.into());
             crate::events::emit_live("provision.progress", data.into());
         }
-        if let Ok(mut map) = self.inner.lock() {
-            map.insert(instance_id.to_string(), progress);
+    }
+
+    /// 5초 동안 완료 표시를 남긴다. 그 사이 같은 서버의 새 작업이 시작되면 그 표시는 건드리지 않는다.
+    pub(crate) fn finish_briefly(&self, instance_id: &str, name: &str, progress: ProvisionProgress) {
+        let finished = Arc::new(progress);
+        self.publish(instance_id, name, finished.clone());
+        let (tracker, id) = (self.clone(), instance_id.to_string());
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            if tracker.take_finished(&id, Some(&finished), false).is_some() {
+                crate::events::emit_live("servers.changed", serde_json::json!({}));
+            }
+        });
+    }
+
+    /// 완료 여부와 신규 생성 표시를 함께 확인한다. 실패한 신규 설치는 작업 잠금을 쥔 쪽에서만 닫는다.
+    pub(crate) fn take_finished(
+        &self,
+        instance_id: &str,
+        expected: Option<&Arc<ProvisionProgress>>,
+        can_rollback: bool,
+    ) -> Option<bool> {
+        let mut state = self.inner.lock().ok()?;
+        let current = state.progress.get(instance_id)?;
+        if !current.done || expected.is_some_and(|old| !Arc::ptr_eq(old, current)) {
+            return None;
         }
+        let rollback = current.error.is_some() && state.creating.contains(instance_id);
+        if rollback && !can_rollback {
+            return None;
+        }
+        state.progress.remove(instance_id);
+        state.creating.remove(instance_id);
+        Some(rollback)
     }
 
     pub fn get(&self, instance_id: &str) -> Option<ProvisionProgress> {
-        self.inner.lock().ok().and_then(|map| map.get(instance_id).cloned())
+        self.inner.lock().ok()?.progress.get(instance_id).map(|p| (**p).clone())
     }
 
     pub fn remove(&self, instance_id: &str) {
-        if let Ok(mut map) = self.inner.lock() {
-            map.remove(instance_id);
+        if let Ok(mut state) = self.inner.lock() {
+            state.progress.remove(instance_id);
         }
     }
 }
@@ -1358,6 +1396,28 @@ mod tests {
         // 한 번 꺼내면 끝 — 이후 업데이트 실패를 dismiss해도 롤백하지 않는다
         assert!(!tracker.take_creating("id-1"));
         assert!(!tracker.take_creating("existing"));
+    }
+
+    #[test]
+    fn only_the_current_finished_install_can_be_dismissed() {
+        let tracker = ProvisionTracker::new();
+        let id = "install";
+        tracker.mark_creating(id);
+        let mut active = ProvisionProgress::finished("installing".into(), None);
+        active.done = false;
+        tracker.update(id, "server", active);
+        assert_eq!(tracker.take_finished(id, None, true), None);
+
+        // 두 번 연속 같은 오류가 났어도 앞 작업의 타이머는 뒤 작업의 표시를 지울 수 없다.
+        let old = Arc::new(ProvisionProgress::finished("failed".into(), Some("download".into())));
+        tracker.publish(id, "server", old.clone());
+        tracker.update(id, "server", (*old).clone());
+        assert_eq!(tracker.take_finished(id, Some(&old), true), None);
+        assert_eq!(
+            tracker.take_finished(id, None, true),
+            Some(true),
+            "the early dismiss kept the rollback marker"
+        );
     }
 
     // 지운 인스턴스의 옛 오류 배너가 남았다 (이름이 바뀌어도 진행 표시는 id를 따라가므로 따로 옮기지 않는다)

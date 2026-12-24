@@ -401,6 +401,13 @@ async fn announce_updates(state: &IPCServer, id: &str, mut result: Value) -> Val
         );
         result["module_update"] = update;
     }
+    // 업데이트가 성공했다면 설치 직후에 이미 서버 빌드 확인을 시작했다.
+    if super::server_update::RESTART_UPDATED
+        .try_with(|updated| *updated)
+        .unwrap_or(false)
+    {
+        return result;
+    }
     let (state, id) = (state.clone(), id.to_string());
     tokio::spawn(async move {
         let found = crate::service::server_update::apply::server_update_status(&state, &id).await;
@@ -613,6 +620,36 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use tokio::sync::RwLock;
+
+    #[tokio::test]
+    async fn update_restart_does_not_repeat_the_post_install_check() {
+        use crate::service::backup::tests::{server_with, NO_BACKUP, WORK_DEADLINE};
+        use crate::service::server_update::{forget_check, last_check, RESTART_UPDATED};
+        let toml = format!("{NO_BACKUP}\n[install]\nmethod = 'steamcmd'\n");
+        let (state, id, _tmp) = server_with(&toml, None).await;
+        {
+            let mut sup = state.supervisor.write().await;
+            let mut inst = sup.instance_store.get(&id).unwrap().clone();
+            inst.apply_install_extension_data("steamcmd", &[]);
+            sup.instance_store.update(&id, inst).unwrap();
+        }
+        let check = || async {
+            while last_check(&id).is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        RESTART_UPDATED
+            .scope(true, announce_updates(&state, &id, json!({"success": true})))
+            .await;
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(250), check())
+            .await
+            .is_err());
+        announce_updates(&state, &id, json!({"success": true})).await;
+        tokio::time::timeout(WORK_DEADLINE, check())
+            .await
+            .expect("an ordinary start still checks");
+        forget_check(&id);
+    }
 
     #[tokio::test]
     async fn nonmanaged_stop_keeps_file_operations_blocked_until_exit() {

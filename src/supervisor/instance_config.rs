@@ -19,6 +19,21 @@ impl Supervisor {
         crate::validator::instance_ports(instance, &fields).into_iter().map(|(_, p)| p).collect()
     }
 
+    /// 설치·실행 미리보기에 넘길 설정. PATCH가 바꾼 인스턴스 포트가 생성 때 복사한 포트보다 우선한다.
+    pub(super) fn module_settings_for_call(
+        instance: &crate::instance::ServerInstance,
+        metadata: Option<&module_loader::ModuleMetadata>,
+    ) -> serde_json::Map<String, Value> {
+        let mut settings: serde_json::Map<String, Value> = instance.module_settings.clone().into_iter().collect();
+        let declared = metadata
+            .and_then(|m| m.settings.as_ref())
+            .is_some_and(|s| s.fields.iter().any(|f| f.name == "port"));
+        if let Some(port) = instance.port.filter(|_| declared || settings.contains_key("port")) {
+            settings.insert("port".into(), json!(port));
+        }
+        settings
+    }
+
     /// 인스턴스의 실행 파일 경로를 자동 해석합니다.
     ///
     /// 우선순위:
@@ -83,6 +98,10 @@ impl Supervisor {
         };
         // 인스턴스 폴더: 모듈이 그 안에 받아 둔 것(가져온 서버의 포터블 런타임 등)을 시작·점검 모두 같은 자리에서 본다
         put("instance_dir", json!(instance_dir.to_string_lossy()));
+        // 미리보기가 지정한 포트 → 현재 포트 → 모듈에 남은 옛 값 순서다.
+        if let Some(port) = instance.port {
+            put("port", json!(port));
+        }
         for (key, value) in &instance.module_settings {
             // 격리 실행이 쓰기를 받는 폴더 키는 데몬만 정한다 (모듈은 import_settings로 아무 값이나 넣을 수 있다)
             // 호출마다 데몬이 정하는 키(`RESERVED_CALL_KEYS`)도 모듈 설정 값으로는 싣지 않는다

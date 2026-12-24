@@ -9,38 +9,45 @@ pub async fn dismiss_provision_progress(
     Path(name): Path<String>,
     State(state): State<IPCServer>,
 ) -> impl IntoResponse {
-    // 끝난 설치만 닫는다: 진행 중(또는 막 시작해 아직 표시가 없는) 설치의 신규 생성 표시를 지우면
-    // 그 설치가 실패해도 롤백되지 않는다
-    let Some((id, progress)) = provisioning_of(&state, &name).await.filter(|(_, p)| p.done) else {
-        return (StatusCode::OK, Json(json!({ "success": true, "rolled_back": false }))).into_response();
+    let already_closed = || (StatusCode::OK, Json(json!({ "success": true, "rolled_back": false }))).into_response();
+    let Some(id) = state
+        .supervisor
+        .read()
+        .await
+        .instance_store
+        .find(&name)
+        .map(|instance| instance.id.clone())
+    else {
+        return already_closed();
     };
-    let had_error = progress.error.is_some();
-    let creating = state.provision_tracker.take_creating(&id);
-
-    state.provision_tracker.remove(&id);
+    // 재설치나 시작이 끝나기 전에 실패 표시를 꺼내 두면, 뒤늦게 성공한 서버까지 지울 수 있다.
+    let guard = crate::instance::lock::InstanceLock::try_take_for_writes(&id);
+    let Some(rollback) = state.provision_tracker.take_finished(&id, None, guard.is_some()) else {
+        // 진행 중이거나 잠금 때문에 닫지 못한 표시는 화면에도 남겨 둔다.
+        if state.provision_tracker.get(&id).is_some() {
+            return crate::service::Failure::busy().into_response();
+        }
+        return already_closed();
+    };
 
     // 신규 생성이 실패했을 때만 롤백 — 그 설치의 인스턴스를 ID로 지운다
     // 실제로 지웠을 때만 rolled_back (건너뛰거나 실패하면 인스턴스가 남아 있다)
     let mut rolled_back = false;
-    if creating && had_error {
-        // 다른 작업(업데이트·복원·삭제)이 그 폴더를 쓰는 중이면 지우지 않는다
-        match crate::instance::lock::InstanceLock::take_for_writes(&id).await {
-            None => tracing::warn!("Skipping rollback of '{}' (id={}): another task holds the instance", name, id),
-            Some(_guard) => {
-                let mut supervisor = state.supervisor.write().await;
-                if supervisor.instance_store.get(&id).is_some() {
-                    match supervisor.remove_instance(&id) {
-                        Ok(_) => {
-                            rolled_back = true;
-                            tracing::info!("Provisioning rollback: removed instance '{}' (id={})", name, id)
-                        }
-                        Err(e) => tracing::warn!("Failed to rollback instance '{}': {}", name, e),
-                    }
+    if rollback && !crate::service::backup::is_running(&state, &id).await {
+        let mut supervisor = state.supervisor.write().await;
+        if supervisor.instance_store.get(&id).is_some() {
+            match supervisor.remove_instance(&id) {
+                Ok(_) => {
+                    rolled_back = true;
+                    crate::service::server_update::forget_check(&id);
+                    tracing::info!("Provisioning rollback: removed instance '{}' (id={})", name, id)
                 }
+                Err(e) => tracing::warn!("Failed to rollback instance '{}': {}", name, e),
             }
         }
     }
 
+    crate::events::emit_live("servers.changed", json!({}));
     (StatusCode::OK, Json(json!({ "success": true, "rolled_back": rolled_back }))).into_response()
 }
 
@@ -499,6 +506,114 @@ mod tests {
         let done = done.expect("the install never finished");
         assert!(done.error.is_none(), "{:?}", done.error);
         assert!(crate::instance::lock::InstanceLock::take(&id).is_some(), "the lock is released once the install is done");
+    }
+
+    #[tokio::test]
+    async fn dismissing_a_failed_update_refreshes_the_server_list() {
+        use crate::service::backup::tests::{server_with, NO_BACKUP};
+        use axum::extract::{Path, State};
+        let (state, id, _tmp) = server_with(NO_BACKUP, None).await;
+        // 업데이트 실패 알림은 작업이 잠금을 놓기 직전에 도착할 수 있다.
+        let _guard = crate::instance::lock::InstanceLock::take_for_writes(&id).await.unwrap();
+        let failure = crate::ipc::ProvisionProgress::finished("failed".into(), Some("retry".into()));
+        state.provision_tracker.update(&id, "srv", failure);
+        assert_eq!(
+            crate::service::servers::list(&state, 0).await.unwrap()["servers"][0]["provisioning"],
+            true
+        );
+        let mut rx = crate::events::bus().subscribe(None).rx;
+        let response = crate::ipc::internal::into_internal(
+            super::dismiss_provision_progress(Path(id.clone()), State(state.clone())).await,
+        )
+        .await;
+        assert_eq!(response.body["rolled_back"], false);
+        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|e| e.kind == "servers.changed"));
+        assert_eq!(
+            crate::service::servers::list(&state, 0).await.unwrap()["servers"][0]["provisioning"],
+            false
+        );
+    }
+
+    async fn failed_creation() -> (crate::ipc::IPCServer, String, tempfile::TempDir) {
+        use crate::service::backup::tests::{server_with, NO_BACKUP};
+        let script =
+            "import json, sys\nprint(json.dumps({'success': json.load(sys.stdin).get('version') == 'good'}))\n";
+        let (state, id, tmp) = server_with(NO_BACKUP, Some(script)).await;
+        state.provision_tracker.mark_creating(&id);
+        state.provision_tracker.update(
+            &id,
+            "srv",
+            crate::ipc::ProvisionProgress::finished("failed".into(), Some("retry".into())),
+        );
+        (state, id, tmp)
+    }
+
+    async fn dismiss(state: &crate::ipc::IPCServer, id: &str) -> bool {
+        use axum::extract::{Path, State};
+        let response = crate::ipc::internal::into_internal(
+            super::dismiss_provision_progress(Path(id.to_string()), State(state.clone())).await,
+        )
+        .await;
+        response.body["rolled_back"].as_bool().unwrap()
+    }
+
+    #[tokio::test]
+    async fn failed_creation_only_rolls_back_if_a_foreground_retry_also_failed() {
+        for version in ["bad", "good"] {
+            let (state, id, _tmp) = failed_creation().await;
+            let files = state
+                .supervisor
+                .read()
+                .await
+                .instance_store
+                .instance_dir(&id)
+                .join("files");
+            std::fs::create_dir_all(&files).unwrap();
+            let marker = files.join("keep");
+            std::fs::write(&marker, "data").unwrap();
+            let request = json!({"instance_id": id, "install_dir": files, "version": version});
+            let installed = crate::service::instance::install::install(&state, "plain", &request).await;
+            assert_eq!(installed.is_ok(), version == "good", "{installed:?}");
+            assert_eq!(state.provision_tracker.get(&id).is_none(), version == "good");
+            assert_eq!(dismiss(&state, &id).await, version == "bad");
+            assert_eq!(
+                state.supervisor.read().await.instance_store.get(&id).is_some(),
+                version == "good"
+            );
+            assert_eq!(marker.exists(), version == "good");
+            assert!(state.provision_tracker.get(&id).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_creation_cannot_roll_back_a_busy_or_running_server() {
+        use axum::{
+            extract::{Path, State},
+            http::StatusCode,
+        };
+
+        let (state, id, _tmp) = failed_creation().await;
+        let guard = crate::instance::lock::InstanceLock::take_for_writes(&id).await.unwrap();
+        let refused = crate::ipc::internal::into_internal(
+            super::dismiss_provision_progress(Path(id.clone()), State(state.clone())).await,
+        )
+        .await;
+        assert_eq!(refused.status, StatusCode::CONFLICT);
+        assert_eq!(
+            refused.body["success"], false,
+            "keep the failure card when dismiss was refused"
+        );
+        assert_eq!(refused.body["error_code"], "instance_busy");
+        assert!(
+            state.provision_tracker.get(&id).is_some(),
+            "closing during a retry must not consume the failure"
+        );
+        drop(guard);
+        state.supervisor.read().await.tracker.track(&id, std::process::id());
+        assert!(!dismiss(&state, &id).await);
+        state.supervisor.read().await.tracker.untrack(&id);
+        assert!(!dismiss(&state, &id).await);
+        assert!(state.supervisor.read().await.instance_store.get(&id).is_some());
     }
 
     /// 설치 실패를 dismiss하면 그 설치의 인스턴스만 지운다: 그 사이 이름이 바뀌고 같은 이름의 다른 인스턴스가 생겨도

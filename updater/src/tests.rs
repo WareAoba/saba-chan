@@ -1673,6 +1673,35 @@ async fn an_unlisted_apply_counts_what_it_applied_earlier() {
     let _ = std::fs::remove_dir_all(manager.resolve_ext_dir(&second));
 }
 
+// 카탈로그에서 다시 설치한 뒤에는 업데이트 확인도 설치 기록보다 실제 파일의 판을 본다.
+#[test]
+fn an_update_check_reads_reinstalled_addons_from_disk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut manager = UpdateManager::new(UpdateConfig::default(), tmp.path().join("modules").to_str().unwrap());
+    manager.extensions_dir = tmp.path().join("extensions");
+    manager.installed_manifest_file = tmp.path().join("installed-manifest.json");
+    let recorded = serde_json::json!({
+        "saba-core": "0.1.13", "module-example": "0.1.9", "ext-tool": "0.2.3", "module-gone": "1.0.0"
+    });
+    std::fs::write(&manager.installed_manifest_file, recorded.to_string()).unwrap();
+    let module = manager.modules_dir.join("example");
+    let extension = manager.extensions_dir.join("tool");
+    std::fs::create_dir_all(&module).unwrap();
+    std::fs::create_dir_all(&extension).unwrap();
+    std::fs::write(
+        module.join("module.toml"),
+        "[module]\nname = \"example\"\nversion = \"0.1.17\"\n",
+    )
+    .unwrap();
+    std::fs::write(extension.join("manifest.json"), r#"{"id":"tool","version":"0.2.1"}"#).unwrap();
+
+    let check = manager.check_job(None);
+    assert_eq!(check.current, "0.1.13", "the core still uses its installation record");
+    assert_eq!(check.local_versions["module-example"], "0.1.17");
+    assert_eq!(check.local_versions["ext-tool"], "0.2.1");
+    assert!(!check.local_versions.contains_key("module-gone"));
+}
+
 // 카탈로그로 지우거나 바꾼 모듈은 설치 기록에 옛 값이 남는다: requires는 디스크에 있는 것만 센다
 #[test]
 fn requires_ignore_recorded_addons_missing_from_disk() {

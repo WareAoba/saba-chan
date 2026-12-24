@@ -55,27 +55,57 @@ pub async fn server_update_status(state: &IPCServer, id: &str) -> Option<Value> 
     if let (Value::Object(ctx), Value::Object(extra)) = (&mut ctx, check_update_context(&instance, &instance_dir, install_config.as_ref())) {
         ctx.extend(extra);
     }
+    let check = super::begin_check(id);
     // supervisor lock 해제 (hook 실행 중 필요 없음)
     drop(supervisor);
 
-    let results = crate::plugin::with_instance(Some(state.host_context(id)), crate::extension::run_hook(&state.extension_manager, "server.check_update", ctx)).await;
-    let status = update_status_from_hooks(results);
-    // 누가 확인했든(데몬의 주기 확인·서버 시작·앱·디스코드) 결과를 기억해 목록에 싣는다
-    super::remember_check(id, &status);
-    record_build(state, id, &status).await;
-    Some(status)
+    let status = check
+        .get_or_init(|| async {
+            let results = crate::plugin::with_instance(
+                Some(state.host_context(id)),
+                crate::extension::run_hook(&state.extension_manager, "server.check_update", ctx),
+            )
+            .await;
+            let status = update_status_from_hooks(results);
+            // 목록이 확인 결과와 설치 빌드를 한꺼번에 읽도록 같은 잠금 안에서 반영한다.
+            let mut supervisor = state.supervisor.write().await;
+            supervisor.instance_store.get(id)?;
+            if super::remember_check(id, &check, &status) {
+                record_build(&mut supervisor, id, &status);
+            }
+            Some(status)
+        })
+        .await
+        .as_ref()?;
+    // 첫 호출이 결과를 남긴 직후 설치가 끝날 수도 있다. 함께 기다린 호출도 이전 빌드의 답으로 다시 업데이트하지 않는다.
+    let current = super::checks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(id)
+        .is_some_and(|slot| slot.running.ptr_eq(&std::sync::Arc::downgrade(&check)));
+    if !current {
+        state.supervisor.read().await.instance_store.get(id)?;
+        return Some(json!({"update_available": false, "reason": "check_failed", "error": "update check failed"}));
+    }
+    Some(status.clone())
+}
+
+/// 설치 전의 확인(진행 중인 것 포함)을 버리고, 받은 빌드는 뒤에서 확인한다.
+pub(crate) fn refresh_installed_build(state: &IPCServer, id: &str) {
+    super::forget_check(id);
+    let (state, id) = (state.clone(), id.to_string());
+    tokio::spawn(async move { server_update_status(&state, &id).await });
 }
 
 /// 업데이트 확인이 알려 준 설치 빌드(`local_buildid`, 받은 때 `local_build_time`)를 인스턴스에 적어 둔다.
 /// 화면은 이 값을 보이고 게임 서버에 버전을 묻지 않는다. 확인이 설치 빌드를 읽지 못했으면 적어 둔 것을 그대로 둔다
-pub(crate) async fn record_build(state: &IPCServer, id: &str, status: &Value) {
+fn record_build(supervisor: &mut crate::supervisor::Supervisor, id: &str, status: &Value) {
     let build_id = match status.get("local_buildid") {
         Some(Value::String(b)) if !b.is_empty() => b.clone(),
         Some(v @ Value::Number(_)) => v.to_string(),
         _ => return,
     };
     let build = crate::instance::ServerBuild { id: build_id, time: status.get("local_build_time").and_then(Value::as_i64) };
-    let mut supervisor = state.supervisor.write().await;
     let Some(mut instance) = supervisor.instance_store.get(id).cloned() else { return };
     if instance.server_build.as_ref() == Some(&build) {
         return;
@@ -242,16 +272,9 @@ pub(crate) async fn begin_server_update_holding(
     drop(supervisor);
 
     // 요청의 출처·언어를 지닌 채 돈다 (모듈 진행 문구가 요청한 화면 언어로)
-    Ok(crate::audit::spawn(async move {
-        let updated = job.run(target, &guard, &others).await;
-        // 5초 후 프로비저닝 tracker 자동 정리
-        let (tracker, id) = (job.state.provision_tracker.clone(), job.id.clone());
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-            tracker.remove(&id);
-        });
-        updated
-    }))
+    Ok(crate::audit::spawn(
+        async move { job.run(target, &guard, &others).await },
+    ))
 }
 
 /// 뒤에서 도는 서버 업데이트 하나
@@ -338,14 +361,10 @@ impl UpdateJob {
 
     async fn succeeded(&self) {
         tracing::info!("Server update completed for '{}'", self.name);
-        // 받은 새 빌드를 적어 둔다 (확인은 오래 걸릴 수 있어 뒤에서)
-        let (state, id) = (self.state.clone(), self.id.clone());
-        tokio::spawn(async move { server_update_status(&state, &id).await });
+        refresh_installed_build(&self.state, &self.id);
         // 켜짐·꺼짐 알림을 켠 길드의 알림 채널에 "업데이트 끝남" (릴레이)
         crate::events::emit("instance.updated", json!({ "instanceId": self.id, "instance": self.name }));
-        // 받은 빌드가 최신이다: 지난 확인의 "새 빌드 있음"을 지운다 (다음 주기 확인이 다시 채운다)
-        super::forget_check(&self.id);
-        self.state.provision_tracker.update(&self.id, &self.name, crate::ipc::ProvisionProgress::finished(self.text.t("provision.updated", &[]), None));
+        self.state.provision_tracker.finish_briefly(&self.id, &self.name, crate::ipc::ProvisionProgress::finished(self.text.t("provision.updated", &[]), None));
     }
 
     /// 실패를 진행 표시에 적는다 (`failure`: 모듈·백업이 돌려준 본문)
@@ -355,7 +374,9 @@ impl UpdateJob {
             Some(body) => progress.with_failure(body),
             None => progress,
         };
-        self.state.provision_tracker.update(&self.id, &self.name, progress);
+        self.state
+            .provision_tracker
+            .finish_briefly(&self.id, &self.name, progress);
     }
 }
 
@@ -576,16 +597,24 @@ mod tests {
         };
         assert_eq!(listed().await.get("server_build"), None, "nothing is known before the first check");
 
-        super::record_build(&state, &id, &json!({"update_available": true, "local_buildid": "19283746", "local_build_time": 1762128000, "remote_buildid": "19402210"})).await;
+        super::record_build(&mut *state.supervisor.write().await, &id, &json!({"update_available": true, "local_buildid": "19283746", "local_build_time": 1762128000, "remote_buildid": "19402210"}));
         assert_eq!(listed().await["server_build"], json!({"id": "19283746", "time": 1762128000}));
         assert_eq!(listed().await["revision"], json!(opened), "a settings form opened before the check can still save");
 
         // 설치 폴더를 읽지 못한 확인은 적어 둔 빌드를 지우지 않는다
-        super::record_build(&state, &id, &json!({"update_available": false, "reason": "check_failed", "local_buildid": null})).await;
+        super::record_build(
+            &mut *state.supervisor.write().await,
+            &id,
+            &json!({"update_available": false, "reason": "check_failed", "local_buildid": null}),
+        );
         assert_eq!(listed().await["server_build"]["id"], json!("19283746"));
 
         // 업데이트한 뒤의 확인은 새 빌드로 바꾼다 (받은 때를 모르면 번호만)
-        super::record_build(&state, &id, &json!({"update_available": false, "local_buildid": 19402210})).await;
+        super::record_build(
+            &mut *state.supervisor.write().await,
+            &id,
+            &json!({"update_available": false, "local_buildid": 19402210}),
+        );
         assert_eq!(listed().await["server_build"], json!({"id": "19402210"}));
     }
 
@@ -629,6 +658,49 @@ mod tests {
 
         super::super::forget_check(&steam_id);
         assert_eq!(check_of(&listed(state.clone()).await, &steam_id), serde_json::Value::Null, "an applied update clears the old result");
+    }
+
+    #[tokio::test]
+    async fn a_waiter_cannot_apply_a_check_invalidated_after_the_first_reply() {
+        use super::super::{begin_check, forget_check, last_check, remember_check};
+        use crate::service::backup::tests::{server_with, NO_BACKUP};
+
+        let toml = format!("{NO_BACKUP}\n[install]\nmethod = 'steamcmd'\n");
+        let (state, id, _tmp) = server_with(&toml, None).await;
+        {
+            let mut sup = state.supervisor.write().await;
+            let mut inst = sup.instance_store.get(&id).unwrap().clone();
+            inst.apply_install_extension_data("steamcmd", &[]);
+            sup.instance_store.update(&id, inst).unwrap();
+        }
+        let first = begin_check(&id);
+        let waiter = super::server_update_status(&state, &id);
+        tokio::pin!(waiter);
+        first
+            .get_or_init(|| async {
+                tokio::select! {
+                    biased;
+                    _ = &mut waiter => panic!("the second caller should wait for the first"),
+                    _ = tokio::task::yield_now() => {}
+                }
+                let status = json!({"update_available": true, "remote_buildid": "2"});
+                assert!(remember_check(&id, &first, &status));
+                Some(status)
+            })
+            .await;
+
+        // 첫 응답 이후 설치와 새 빌드 확인까지 끝났지만, 함께 기다리던 자동 업데이트는 아직 깨어나지 않았다.
+        forget_check(&id);
+        assert!(remember_check(
+            &id,
+            &begin_check(&id),
+            &json!({"update_available": false, "local_buildid": "2"})
+        ));
+        let late = waiter.await.unwrap();
+        assert_eq!(late["update_available"], false);
+        assert_eq!(late["reason"], "check_failed");
+        assert_eq!(last_check(&id).unwrap()["local_buildid"], "2");
+        forget_check(&id);
     }
 
     /// 확인 hook이 실패하면(시간 초과·예외) "업데이트 없음"이 아니라 확인 실패로 답한다. 성공한 답이 있으면 그것을 쓴다

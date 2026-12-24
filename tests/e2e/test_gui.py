@@ -169,6 +169,25 @@ def test_gui_shows_daemon_down_and_reconnects_to_new_daemon(ko_mc, open_gui, dae
     old_token = daemon.sb.token_path.read_text()
     daemon.shutdown()
     gui.wait_text(L["daemon_down_stale"])
+    # 아이콘과 설명을 나란히 두고, 폭이 좁으면 버튼을 설명 아래로 내린다.
+    gap, stacked, fits = gui.js("""
+        const notice = document.querySelector('.daemon-down-notice');
+        const icon = notice.querySelector('svg');
+        const message = document.createRange();
+        message.selectNodeContents(document.createTreeWalker(notice, NodeFilter.SHOW_TEXT).nextNode());
+        const action = notice.querySelector('button');
+        const gap = message.getClientRects()[0].left - icon.getBoundingClientRect().right;
+        const original = notice.style.width;
+        try {
+            notice.style.width = '220px';
+            return [gap, action.getBoundingClientRect().top >= message.getBoundingClientRect().bottom,
+                    notice.scrollWidth <= notice.clientWidth];
+        } finally {
+            notice.style.width = original;
+        }
+    """)
+    assert 0 < gap <= 20, gap
+    assert stacked and fits
     gui.snap(art, "daemon-down")
     new = daemon_factory()
     assert daemon.sb.token_path.read_text() != old_token, "새 데몬이 토큰을 바꾸지 않아 토큰 다시 읽기를 시험하지 못함"

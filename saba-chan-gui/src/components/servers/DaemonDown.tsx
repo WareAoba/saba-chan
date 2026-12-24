@@ -5,6 +5,7 @@ import { useSabaBubble } from '../../stores/useSabaBubble';
 import { useUIStore } from '../../stores/useUIStore';
 import { safeShowToast } from '../../utils/helpers';
 import { Icon } from '../Icon';
+import { NoticeMessage } from '../ui/SabaUI';
 import { SabaArt } from '../ui/SabaArt';
 
 /** 상단바가 확인한 데몬 상태가 꺼짐·오류인지 ('checking'은 아직 모름). 토큰이 어긋나도 API를 못 쓰니 꺼진 것과 같다 */
@@ -87,8 +88,7 @@ export function DaemonDownNotice() {
     const tokenInvalid = useUIStore((s) => s.backgroundDaemonStatus === 'token_invalid');
     return (
         <div className="notice tone-warn daemon-down-notice" role="alert">
-            <Icon name="alertTriangle" size="sm" />
-            <span>{t(tokenInvalid ? 'shell.daemon_tip_token_invalid' : 'shell.daemon_down_stale')}</span>
+            <NoticeMessage icon="alertTriangle">{t(tokenInvalid ? 'shell.daemon_tip_token_invalid' : 'shell.daemon_down_stale')}</NoticeMessage>
             {!tokenInvalid && <DaemonRestartButton className="btn btn-ghost btn-sm" wake />}
         </div>
     );

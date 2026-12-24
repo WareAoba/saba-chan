@@ -102,15 +102,11 @@ pub(crate) async fn install_new_server(job: InstallJob) {
                     return;
                 }
                 tracing::info!("Native provisioning completed for '{}'", name_done);
-                tracker_done.update(&id_done, &name_done, crate::ipc::ProvisionProgress::finished(text.t("provision.installed", &[]), None));
-
-                // 5초 후 tracker 자동 정리
-                let tracker_cleanup = tracker_done.clone();
-                let id_cleanup = id_done.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                    tracker_cleanup.remove(&id_cleanup);
-                });
+                tracker_done.finish_briefly(
+                    &id_done,
+                    &name_done,
+                    crate::ipc::ProvisionProgress::finished(text.t("provision.installed", &[]), None),
+                );
             } else {
                 let err_msg = val.get("message")
                     .and_then(|v| v.as_str())

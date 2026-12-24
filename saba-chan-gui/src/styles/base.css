@@ -451,6 +451,29 @@ button:disabled {
     margin-top: var(--sp-0-5);
 }
 
+/* 아이콘과 설명은 함께 줄을 차지하고, 자리가 좁으면 조작 버튼만 다음 줄로 보낸다. */
+.notice:has(> .notice-message) {
+    align-items: center;
+    flex-wrap: wrap;
+}
+.notice-message {
+    display: flex;
+    align-items: center;
+    gap: inherit;
+    flex: 1 1 15em;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.notice-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: inherit;
+}
+.notice-message + :is(.btn, .notice-actions) {
+    margin-inline-start: auto;
+}
+
 .tag {
     display: inline-flex;
     align-items: center;
