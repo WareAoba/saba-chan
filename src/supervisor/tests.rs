@@ -204,6 +204,60 @@ async fn module_calls_carry_only_generic_keys() {
     }
 }
 
+/// 생성 때 모듈에 복사해 둔 포트가 남아 있어도 설정 초기화·재설치·실행 미리보기는 현재 포트를 받는다.
+#[tokio::test]
+async fn properties_and_reinstall_follow_the_changed_instance_port() {
+    use crate::service::backup::tests::{server_with, NO_BACKUP};
+
+    let module = format!(
+        "{NO_BACKUP}[[settings.fields]]\nname = 'port'\ntype = 'number'\nformat = 'port'\narg = '--port={{value}}'\n"
+    );
+    let echo = r#"import json, sys
+port = json.load(sys.stdin).get('port')
+print(json.dumps({'success': True, 'port': port, 'args': [f'--port={port}']}))
+"#;
+    let (state, id, _tmp) = server_with(&module, Some(echo)).await;
+    {
+        let mut sup = state.supervisor.write().await;
+        let mut instance = sup.instance_store.get(&id).unwrap().clone();
+        instance.port = Some(25565);
+        instance.module_settings.insert("port".into(), json!(25565));
+        sup.instance_store.update(&id, instance).unwrap();
+    }
+    crate::service::instance::settings::update(&state, &id, json!({"port": 25570}))
+        .await
+        .unwrap();
+
+    let preview = async |draft: Value, extra: &[String]| {
+        let result = Supervisor::launch_preview(&state.supervisor, &id, draft.as_object().unwrap(), Some(extra))
+            .await
+            .unwrap();
+        result["args"].clone()
+    };
+    assert_eq!(preview(json!({"port": 25571}), &[]).await, json!(["--port=25571"]));
+    assert_eq!(
+        preview(json!({"port": 25571}), &["--port=25572".into()]).await,
+        json!(["--port=25572"])
+    );
+    let saved = preview(json!({}), &[]).await;
+    let reset = Supervisor::manage_properties(&state.supervisor, &id, "reset", None)
+        .await
+        .unwrap();
+    let sup = state.supervisor.read().await;
+    let instance = sup.instance_store.get(&id).unwrap();
+    let module = sup.module_loader.get_module(&instance.module_name).unwrap();
+    let install = InstanceInstall::of(
+        instance,
+        &sup.instance_store.instance_dir(&id),
+        Some(&module.metadata),
+        state.host_context(&id),
+    );
+    assert_eq!(
+        json!([reset["port"], install.settings()["port"], saved]),
+        json!([25570, 25570, ["--port=25570"]])
+    );
+}
+
 /// 모듈 함수(설치 버전 확인 등)도 시작과 같은 실행 파일을 받는다. 옛 인스턴스의 module_settings 경로,
 /// 작업 폴더와 모듈의 server_executable로 정해지는 경로를 시작만 보고 이쪽은 보지 않았다
 #[test]

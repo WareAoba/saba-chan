@@ -70,7 +70,7 @@ pub(crate) async fn install(state: &IPCServer, module_name: &str, payload: &Valu
     if let Some((id, name)) = background {
         let tracker = state.provision_tracker.clone();
         let body = json!({ "success": true, "provisioning": true, "id": id, "version": version_label });
-        tokio::spawn(async move { report(tracker, &text, &id, &name, finish(job.await)).await });
+        tokio::spawn(async move { report(tracker, &text, &id, &name, finish(job.await)) });
         return Ok(body);
     }
     match finish(job.await) {
@@ -174,7 +174,7 @@ async fn latest_version(state: &IPCServer, module_name: &str, target: Option<&Ta
 
 /// 설치 전 백업 → 설치 → (실패면) 백업으로 되돌리기. `Ok`는 모듈의 답(실패일 수 있다), `Err`는 데몬이 만든 실패 본문
 async fn run(state: IPCServer, module_name: String, version: String, request: Request, target: Option<Target>, others: Vec<InstanceLock>) -> Result<Value, Value> {
-    let Request { install_dir, executable, accepted_agreements, initial_settings, .. } = request;
+    let Request { install_dir, executable, accepted_agreements, initial_settings, background, .. } = request;
     let (install, keep_executable, own) = match target {
         Some(Target { id, install, executable, guard, .. }) => (Some(install), executable, Some((id, guard))),
         None => (None, None, None),
@@ -215,9 +215,12 @@ async fn run(state: IPCServer, module_name: String, version: String, request: Re
         return result;
     };
     if result.as_ref().is_ok_and(|r| r.get("success").and_then(Value::as_bool) == Some(true)) {
-        // 받은 빌드를 적어 둔다 (확인은 오래 걸릴 수 있어 뒤에서)
-        let (state, id) = (state.clone(), id.to_string());
-        tokio::spawn(async move { crate::service::server_update::apply::server_update_status(&state, &id).await });
+        // 동기 재설치는 시작할 때 진행 표시를 바꾸지 않는다. 설치가 성공하면 잠금을 놓기 전에
+        // 지난 실패와 신규 생성 표시를 함께 지워, 옛 오류를 닫아도 설치한 서버가 남게 한다.
+        if !background && state.provision_tracker.take_finished(id, None, true).is_some() {
+            crate::events::emit_live("servers.changed", json!({}));
+        }
+        crate::service::server_update::apply::refresh_installed_build(&state, id);
         return result;
     }
     let mut result = result;
@@ -266,7 +269,13 @@ fn install_error(e: &anyhow::Error) -> Value {
 }
 
 /// 뒤에서 돈 설치의 끝을 진행 표시에 적는다. 주의가 붙었거나 실패했으면 사용자가 닫을 때까지 남긴다
-async fn report(tracker: crate::ipc::ProvisionTracker, text: &crate::chat::i18n::Catalog, id: &str, name: &str, outcome: Result<Value, Value>) {
+fn report(
+    tracker: crate::ipc::ProvisionTracker,
+    text: &crate::chat::i18n::Catalog,
+    id: &str,
+    name: &str,
+    outcome: Result<Value, Value>,
+) {
     let mut keep = true;
     let progress = match outcome {
         Ok(r) if r.get("success").and_then(Value::as_bool) == Some(true) => {
@@ -294,11 +303,40 @@ async fn report(tracker: crate::ipc::ProvisionTracker, text: &crate::chat::i18n:
             crate::ipc::ProvisionProgress::finished(text.t("provision.install_failed", &[]), Some(error))
         }
     };
-    tracker.update(id, name, progress);
-    if !keep {
-        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        tracker.remove(id);
+    if keep {
+        tracker.update(id, name, progress);
+    } else {
+        tracker.finish_briefly(id, name, progress);
     }
+}
+
+#[tokio::test]
+async fn delayed_provision_cleanup_keeps_a_newer_job() {
+    let tracker = crate::ipc::ProvisionTracker::new();
+    let text = crate::chat::i18n::Catalog::for_language("en");
+    let id = "provision-retry";
+    report(tracker.clone(), &text, id, "server", Ok(json!({"success": true})));
+    assert!(tracker.get(id).unwrap().done);
+    tracker.update(id, "server", installing("retry".into()));
+    // 같은 지연을 거치는 뒤 작업의 알림이 오면 앞 작업도 정리 시점을 지났다.
+    let mut rx = crate::events::bus().subscribe(None).rx;
+    report(
+        tracker.clone(),
+        &text,
+        "provision-done",
+        "other",
+        Ok(json!({"success": true})),
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            if rx.recv().await.is_ok_and(|ev| ev.kind == "servers.changed") && tracker.get("provision-done").is_none() {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the list refreshes when completed progress expires");
+    assert!(tracker.get(id).is_some_and(|progress| !progress.done));
 }
 
 /// 버전 설치를 시작한 진행 표시 (인스턴스 업데이트와 같은 모양)

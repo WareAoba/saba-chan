@@ -543,7 +543,7 @@ struct CheckedRelease {
 impl CheckJob {
     async fn fetch(&self) -> Result<CheckedRelease> {
         let release = self.client.fetch_verified_release(&self.channel, &self.platform, &self.current, &relay::anon_client_id()).await?;
-        // 모듈·익스텐션은 앱 릴리즈와 따로 내는 판 목록에서, 지금 코어로 돌아가는 가장 새 판으로 고른다 (릴레이 `/v1/addons/catalog`).
+        // 앱에 든 판과 단독 배포 목록에서 지금 코어로 돌아가는 가장 새 판을 고른다 (릴레이 `/v1/addons/catalog`).
         // 목록이 없으면(옛 릴레이, 아직 올린 판 없음) 릴리즈 manifest의 판을 그대로 쓰고, 읽지 못하면 이번에는 모듈·익스텐션을 내지 않는다
         let core = if self.current.is_empty() { relay::core_version() } else { self.current.clone() };
         let catalog = self.client.fetch_addon_catalog(&core, &self.channel).await;
@@ -552,7 +552,7 @@ impl CheckJob {
         let mut release = relay::merge_addon_catalog(release, catalog, &core, &self.channel, &self.platform);
         // 사용자가 고른 판: 고정한 것은 두고, 미뤄 둔 바꾸기는 고른 판으로 (`addon_pins::rule`)
         let pins = match release.as_mut() {
-            Some(r) => UpdateManager::apply_pins(&self.channel, &self.client, &mut r.manifest, &self.local_versions, addons.as_ref(), &core).await,
+            Some(r) => self.apply_pins(&mut r.manifest, addons.as_ref(), &core).await,
             None => addon_pins::PinnedKeys::default(),
         };
         Ok(CheckedRelease { release, addons, pins })
@@ -1160,16 +1160,10 @@ impl UpdateManager {
     }
 
     fn collect_local_versions(&self) -> HashMap<String, String> {
-        // 1. 설치 매니페스트 우선 로드 (가장 신뢰할 수 있는 소스)
-        let mut versions = Self::load_installed_manifest();
-
-        // 2. 매니페스트에 없는 앱 컴포넌트는 빌드에 묶인 versions.toml 버전 (폴백)
+        let mut versions = Self::load_installed_manifest_at(&self.installed_manifest_file);
         Self::fill_bundled_versions(&mut versions);
-
-        // 3. 모듈·익스텐션: 디스크에서 감지 (기록에 없는 것만)
-        for (key, version) in self.disk_addon_versions() {
-            versions.entry(key).or_insert(version);
-        }
+        // 카탈로그에서 바꾸거나 지운 모듈·익스텐션은 설치 기록에 옛 판이 남는다.
+        let versions = merge_addons_from_disk(versions, self.disk_addon_versions());
 
         tracing::debug!("[UpdateManager] Local versions: {:?}", versions);
         versions

@@ -183,6 +183,13 @@ pub struct ManifestComponent {
 pub const DEFAULT_READS_RUNNER_FORMATS: (u32, u32) = (0, 1);
 
 impl ManifestComponent {
+    fn supports_core(&self, core: &str) -> bool {
+        self.requires
+            .as_ref()
+            .and_then(|deps| deps.get("saba-core"))
+            .is_none_or(|min| crate::version::satisfies(core, min))
+    }
+
     /// 이 코어가 다시 붙을 수 있는 러너 형식 범위. 적지 않았으면 `DEFAULT_READS_RUNNER_FORMATS`
     pub fn runner_formats(&self) -> (u32, u32) {
         self.reads_runner_formats.map_or(DEFAULT_READS_RUNNER_FORMATS, |[min, max]| (min, max))
@@ -193,6 +200,10 @@ impl ManifestComponent {
 pub const MODULE_PREFIX: &str = "module-";
 /// 익스텐션 컴포넌트 키 접두사 (`ext-<id>`)
 pub const EXTENSION_PREFIX: &str = "ext-";
+
+fn is_addon_key(key: &str) -> bool {
+    key.starts_with(MODULE_PREFIX) || key.starts_with(EXTENSION_PREFIX)
+}
 
 impl ReleaseManifest {
     /// Windows "설치된 앱" 목록에 보일 버전: 데몬(saba-core) 버전. 데몬이 없는 manifest면 릴리즈 버전
@@ -249,15 +260,21 @@ impl ReleaseManifest {
 /// 모듈·익스텐션 목록의 출처: 이 플랫폼, 고른 업데이트 채널의 최신 릴리즈 서명 manifest (U9e).
 /// 데몬이 쓴다. 게시된 릴리즈가 없으면 `Ok(None)`.
 pub async fn latest_catalog(relay_url: Option<&str>, channel: &str) -> Result<Option<ReleaseManifest>, RelayError> {
-    let client = RelayClient::new(relay_url.unwrap_or(DEFAULT_RELAY_URL));
-    let release = client
-        .fetch_verified_catalog(channel, &current_platform(), &crate::versions::bundled().release, &anon_client_id())
-        .await?;
+    let client = RelayClient::new(relay_url.unwrap_or(DEFAULT_RELAY_URL))
+        .with_manifest_cache(crate::constants::resolve_staging_dir().join("manifests"));
+    let (core, platform) = (core_version(), current_platform());
+    let floor = &crate::versions::bundled().release;
+    let id = anon_client_id();
+    let release = match client.fetch_verified_release(channel, &platform, floor, &id).await? {
+        Some(release) => Some(release),
+        // 출시 전 빌드에는 현재 판의 행이 없다. 설치기처럼 공개판을 확인해 내림 거절과 빈 목록을 구분한다.
+        None => client.fetch_verified_catalog(channel, &platform, floor, &id).await?,
+    };
     // 모듈·익스텐션은 이 코어로 돌아가는 판 목록에서 (가장 새 릴리즈의 판은 더 새 코어를 요구할 수 있다).
     // 목록 API가 없는 릴레이면 릴리즈 manifest의 판을 그대로 두고, 목록을 읽지 못하면 내린 판일 수 있어 모듈·익스텐션을 내지 않는다
     let Some(release) = release else { return Ok(None) };
-    let catalog = client.fetch_addon_catalog(&core_version(), channel).await;
-    Ok(merge_addon_catalog(Some(release), catalog, &core_version(), channel, &current_platform()).map(|r| r.manifest))
+    let catalog = client.fetch_addon_catalog(&core, channel).await;
+    Ok(merge_addon_catalog(Some(release), catalog, &core, channel, &platform).map(|r| r.manifest))
 }
 
 /// 이 빌드의 코어(데몬) 버전 — 모듈·익스텐션 목록을 고르는 기준
@@ -278,7 +295,7 @@ pub struct VerifiedRelease {
 }
 
 /// 업데이트 확인의 앱 릴리즈와 모듈·익스텐션 판 목록을 합친다.
-/// - 목록이 있으면 그 판으로 바꾼다(내린 판은 뺀다). 앱 릴리즈가 없어도 목록만으로 확인한다
+/// - 목록과 앱 릴리즈 중 지금 코어에서 실행할 수 있는 최신 판을 고른다. 내린 판은 뺀다
 /// - 목록 API가 없거나 올린 판이 없으면(`Ok(None)`) 릴리즈 manifest 그대로
 /// - 목록을 읽지 못하면 이번 확인에서는 모듈·익스텐션을 내지 않는다: 릴리즈 manifest의 판은 그 뒤 내린 판일 수 있다
 pub fn merge_addon_catalog(
@@ -290,7 +307,7 @@ pub fn merge_addon_catalog(
 ) -> Option<VerifiedRelease> {
     match (release, catalog) {
         (Some(mut release), Ok(Some(catalog))) => {
-            catalog.overlay(&mut release.manifest);
+            catalog.overlay(&mut release.manifest, core);
             Some(release)
         }
         (None, Ok(Some(catalog))) => Some(VerifiedRelease::addons_only(core, channel, platform, &catalog)),
@@ -298,7 +315,7 @@ pub fn merge_addon_catalog(
         (release, Err(e)) => {
             tracing::warn!("[Updater] Addon catalog unavailable; not offering module or extension updates this time: {}", e);
             release.map(|mut r| {
-                r.manifest.components.retain(|key, _| !key.starts_with(MODULE_PREFIX) && !key.starts_with(EXTENSION_PREFIX));
+                r.manifest.components.retain(|key, _| !is_addon_key(key));
                 r
             })
         }
@@ -308,7 +325,7 @@ pub fn merge_addon_catalog(
 impl VerifiedRelease {
     /// 앱 릴리즈 없이 모듈·익스텐션 목록만 있을 때의 확인 결과 (앱 컴포넌트는 비교하지 않는다)
     pub fn addons_only(core: &str, channel: &str, platform: &str, catalog: &AddonCatalog) -> Self {
-        Self {
+        let mut release = Self {
             latest: LatestRelease { version: core.to_string(), ..Default::default() },
             manifest: ReleaseManifest {
                 version: core.to_string(),
@@ -316,10 +333,12 @@ impl VerifiedRelease {
                 platform: platform.to_string(),
                 released_at: None,
                 is_critical: false,
-                components: catalog.components.clone(),
+                components: HashMap::new(),
                 platforms: HashMap::new(),
             },
-        }
+        };
+        catalog.overlay(&mut release.manifest, core);
+        release
     }
 }
 
@@ -486,8 +505,70 @@ impl RelayClient {
         current: &str,
         client_id: &str,
     ) -> Result<Option<VerifiedRelease>, RelayError> {
+        let (mut selected, installed) = self.app_releases(channel, platform, current, client_id).await?;
+        let (Some(release), Some(row)) = (&mut selected, installed) else {
+            return Ok(selected);
+        };
+        let needs_current = release
+            .manifest
+            .components
+            .iter()
+            .any(|(key, c)| is_addon_key(key) && !c.supports_core(current));
+        if !needs_current {
+            return Ok(selected);
+        }
+        // 예전 manifest를 읽지 못해도 이미 검증한 새 본체는 받을 수 있다.
+        let installed = match self.installed_app(row, channel, platform, current).await {
+            Ok(manifest) => manifest,
+            Err(e) => {
+                tracing::warn!("[Updater] Could not read the installed release {}: {}", current, e);
+                return Ok(selected);
+            }
+        };
+        for (key, old) in installed.components {
+            if is_addon_key(&key)
+                && old.supports_core(current)
+                && release
+                    .manifest
+                    .components
+                    .get(&key)
+                    .is_some_and(|c| !c.supports_core(current))
+            {
+                release.manifest.components.insert(key, old);
+            }
+        }
+        Ok(selected)
+    }
+
+    async fn installed_app(
+        &self,
+        row: LatestRelease,
+        channel: &str,
+        platform: &str,
+        current: &str,
+    ) -> Result<ReleaseManifest, RelayError> {
+        let accept = if stable_wait_base(channel, current).is_some() {
+            "beta"
+        } else {
+            channel
+        };
+        Ok(self.fetch_verified(row, platform, accept, current).await?.manifest)
+    }
+
+    /// 같은 `/latest` 응답에서 고른 앱을 검증한다. 새 앱을 골랐을 때만 현재 판의 행도 남긴다.
+    async fn app_releases(
+        &self,
+        channel: &str,
+        platform: &str,
+        current: &str,
+        client_id: &str,
+    ) -> Result<(Option<VerifiedRelease>, Option<LatestRelease>), RelayError> {
         let Some(found) = self.latest(channel, platform, current).await? else {
-            return self.fetch_verified_release_by_check(channel, platform, current, client_id).await;
+            return Ok((
+                self.fetch_verified_release_by_check(channel, platform, current, client_id)
+                    .await?,
+                None,
+            ));
         };
         let wait = stable_wait_base(channel, current);
         let mut candidates = found.releases;
@@ -506,9 +587,9 @@ impl RelayClient {
         // 받을 것이 없으면 지금 판의 manifest로 구성요소(GUI·CLI…)만 비교한다
         let (latest, by_version) = match select_release(channel, current, client_id, candidates) {
             Some(latest) => (latest, false),
-            None => match installed {
+            None => match installed.take() {
                 Some(installed) if !current.is_empty() => (installed, true),
-                _ => return Ok(None),
+                _ => return Ok((None, None)),
             },
         };
         // 같은 판 베타는 그 채널로 검증한다 (고른 정식 채널은 베타 manifest를 받지 않는다)
@@ -516,11 +597,19 @@ impl RelayClient {
             Some(base) if same_base_prerelease(&latest.version, base) => "beta",
             _ => channel,
         };
-        match self.fetch_verified(latest, platform, accept, current).await {
-            Ok(release) => Ok(Some(release)),
-            Err(RelayError::Status(404) | RelayError::WrongChannel { .. } | RelayError::WrongTarget { .. }) if by_version => Ok(None),
-            Err(e) => Err(e),
-        }
+        let release = match self.fetch_verified(latest, platform, accept, current).await {
+            Ok(release) => release,
+            Err(RelayError::Status(404) | RelayError::WrongChannel { .. } | RelayError::WrongTarget { .. })
+                if by_version =>
+            {
+                return Ok((None, None))
+            }
+            Err(e) => return Err(e),
+        };
+        Ok((
+            Some(release),
+            installed.filter(|row| !current.is_empty() && row.version == current),
+        ))
     }
 
     /// 옛 릴레이의 확인 (`/v1/updates/check`, 롤아웃은 릴레이가 판정한다)
@@ -608,8 +697,32 @@ impl RelayClient {
         Ok((!catalog.components.is_empty() || !catalog.yanked.is_empty()).then_some(catalog))
     }
 
-    /// 한 모듈·익스텐션의 판 전부 (`GET /v1/addons/versions`). 판마다 번들 공개키로 서명을 확인하고 서명·경로가 틀린 판은 뺀다
+    /// 판 고르기와 고정 풀기도 자동 업데이트처럼 단독 배포와 앱에 든 판을 함께 비교한다.
     pub async fn fetch_addon_versions(&self, key: &str, core: &str, channel: &str) -> Result<AddonVersions, RelayError> {
+        let (platform, client_id) = (current_platform(), anon_client_id());
+        let (mut list, (release, installed)) = tokio::try_join!(
+            self.published_addon_versions(key, core, channel),
+            self.app_releases(channel, &platform, core, &client_id),
+        )?;
+        if let Some(app) = release.and_then(|mut r| r.manifest.components.remove(key)) {
+            list.include_app(key, core, app);
+        }
+        if let Some(row) = installed {
+            let mut manifest = self.installed_app(row, channel, &platform, core).await?;
+            if let Some(app) = manifest.components.remove(key) {
+                list.include_app(key, core, app);
+            }
+        }
+        Ok(list)
+    }
+
+    /// 단독 배포 목록. 판마다 번들 공개키로 서명을 확인하고 서명·경로가 틀린 판은 뺀다.
+    async fn published_addon_versions(
+        &self,
+        key: &str,
+        core: &str,
+        channel: &str,
+    ) -> Result<AddonVersions, RelayError> {
         let url = format!("{}/v1/addons/versions", self.base_url);
         let resp = self
             .http
@@ -619,7 +732,10 @@ impl RelayClient {
             .await
             .map_err(|e| RelayError::Http(e.to_string()))?;
         let body: AddonVersionsResponse = Self::json(resp).await?;
-        Ok(AddonVersions::from_signed_with(key, body.versions, body.yanked, body.excluded, signature::verify))
+        let mut list =
+            AddonVersions::from_signed_with(key, body.versions, body.yanked, body.excluded, signature::verify);
+        list.versions.retain(|entry| entry.supports_core(core));
+        Ok(list)
     }
 
     async fn json<T: for<'de> Deserialize<'de>>(resp: reqwest::Response) -> Result<T, RelayError> {
@@ -673,12 +789,22 @@ impl AddonCatalog {
         self.yanked.get(key).is_some_and(|v| v.iter().any(|y| y == version))
     }
 
-    /// 릴리즈 manifest의 모듈·익스텐션 중 이 목록에 있는 것을 목록의 판으로 바꾼다.
-    /// 목록에 없는 것(아직 따로 올리지 않은 판)은 릴리즈 manifest 그대로 둔다: 받을 때 requires 검사가 맞지 않는 판을 막는다.
-    /// 다만 내린 판이면 빼서 다시 받지 않게 한다
-    pub fn overlay(&self, manifest: &mut ReleaseManifest) {
-        manifest.components.extend(self.components.clone());
+    /// 단독 배포와 앱 배포의 채널별 최신 판은 다를 수 있다. 내린 판을 먼저 빼고,
+    /// 앱에 든 판이 더 새롭고 지금 코어에서 실행할 수 있으면 그 판을 유지한다.
+    /// 단독 배포가 없는 키는 앱과 함께 업데이트할 수 있도록 앱의 requires를 그대로 둔다.
+    pub fn overlay(&self, manifest: &mut ReleaseManifest, core: &str) {
         manifest.components.retain(|key, c| !self.is_yanked(key, &c.version));
+        for (key, offered) in &self.components {
+            if self.is_yanked(key, &offered.version) || !offered.supports_core(core) {
+                continue;
+            }
+            if manifest.components.get(key).is_some_and(|app| {
+                app.supports_core(core) && crate::version::is_downgrade(&app.version, &offered.version)
+            }) {
+                continue;
+            }
+            manifest.components.insert(key.clone(), offered.clone());
+        }
     }
 }
 
@@ -689,8 +815,7 @@ fn verified_yank(
 ) -> Option<(String, String)> {
     let m = &signed.manifest;
     let (key, version) = (m.get("key")?.as_str()?, m.get("version")?.as_str()?);
-    let addon = key.starts_with(MODULE_PREFIX) || key.starts_with(EXTENSION_PREFIX);
-    if m.get("yanked") != Some(&serde_json::Value::Bool(true)) || !addon || verify(signed).is_err() {
+    if m.get("yanked") != Some(&serde_json::Value::Bool(true)) || !is_addon_key(key) || verify(signed).is_err() {
         tracing::warn!("[Updater] Ignoring a yank record for '{}' {}: not a signed addon yank", key, version);
         return None;
     }
@@ -707,7 +832,7 @@ fn verified_addon(
         tracing::warn!("[Updater] Dropping addon '{}' from the catalog: {}", key, e);
         return None;
     }
-    if !key.starts_with(MODULE_PREFIX) && !key.starts_with(EXTENSION_PREFIX) {
+    if !is_addon_key(&key) {
         tracing::warn!("[Updater] Dropping catalog entry '{}': not a module or extension", key);
         return None;
     }
@@ -756,6 +881,26 @@ pub struct AddonVersions {
 }
 
 impl AddonVersions {
+    /// 검증을 마친 앱에서 가져온 판. 같은 판의 단독 배포가 이미 있으면 그 항목을 유지한다.
+    fn include_app(&mut self, key: &str, core: &str, app: ManifestComponent) {
+        if !is_addon_key(key) || self.yanked.contains(&app.version) || self.find(&app.version).is_some() {
+            return;
+        }
+        if !app.supports_core(core) {
+            if !self.excluded.contains(&app.version) {
+                self.excluded.push(app.version);
+                self.excluded.sort_by_key(|v| std::cmp::Reverse(SemVer::parse(v)));
+            }
+            return;
+        }
+        self.excluded.retain(|v| v != &app.version);
+        let version = SemVer::parse(&app.version);
+        let index = self
+            .versions
+            .partition_point(|entry| SemVer::parse(&entry.version) > version);
+        self.versions.insert(index, app);
+    }
+
     fn from_signed_with(
         key: &str,
         entries: Vec<SignedManifest>,
@@ -1336,6 +1481,50 @@ mod tests {
         assert!(merge_addon_catalog(None, Err(RelayError::Http("x".into())), "0.1.13", "stable", "windows-x64").is_none());
     }
 
+    #[test]
+    fn addon_catalog_selects_the_newest_compatible_version_and_honors_yanks() {
+        let key = "module-example";
+        let component = |version: &str, core: &str| -> ManifestComponent {
+            serde_json::from_value(json!({
+                "version": version, "asset": "m.zip", "sha256": "a".repeat(64), "url": "https://cdn.example/m.zip",
+                "requires": { "saba-core": core }
+            }))
+            .unwrap()
+        };
+        let choose = |core: &str, bundled: Option<&str>, offered: &str, yanks: &[&str]| {
+            let release = bundled.map(|v| {
+                let mut app: ReleaseManifest = serde_json::from_value(manifest("0.1.14-rc.2", "windows-x64")).unwrap();
+                app.components.insert(key.to_string(), component(v, ">=0.1.14-rc.2"));
+                VerifiedRelease {
+                    latest: LatestRelease::default(),
+                    manifest: app,
+                }
+            });
+            let catalog = AddonCatalog {
+                components: HashMap::from([(key.to_string(), component(offered, ">=0.1.13"))]),
+                yanked: HashMap::from([(key.to_string(), yanks.iter().map(|v| v.to_string()).collect())]),
+            };
+            let result = merge_addon_catalog(release, Ok(Some(catalog)), core, "beta", "windows-x64").unwrap();
+            result.manifest.components.get(key).map(|c| c.version.clone())
+        };
+        let rc = "0.1.14-rc.2";
+        assert_eq!(choose(rc, Some("0.1.17"), "0.1.9", &[]).as_deref(), Some("0.1.17"));
+        assert_eq!(
+            choose("0.1.14-beta.4", Some("0.1.17"), "0.1.15", &[]).as_deref(),
+            Some("0.1.15")
+        );
+        assert_eq!(choose(rc, Some("0.1.17"), "0.1.18", &[]).as_deref(), Some("0.1.18"));
+        assert_eq!(
+            choose(rc, Some("0.1.17"), "0.1.15", &["0.1.17"]).as_deref(),
+            Some("0.1.15")
+        );
+        assert_eq!(
+            choose(rc, Some("0.1.17"), "0.1.18", &["0.1.18"]).as_deref(),
+            Some("0.1.17")
+        );
+        assert_eq!(choose(rc, None, "0.1.18", &["0.1.18"]), None);
+    }
+
     /// 모듈·익스텐션 판 목록: 서명이 맞고 경로가 안전한 모듈·익스텐션 판만 남기고, 릴리즈 manifest의 판을 바꾼다
     #[test]
     fn the_addon_catalog_keeps_only_signed_addon_entries_and_replaces_the_release_ones() {
@@ -1379,7 +1568,7 @@ mod tests {
         v["components"]["module-zomboid"] = entry("module-zomboid", "0.1.6", "module-zomboid.zip");
         v["components"]["module-terraria"] = entry("module-terraria", "0.1.5", "module-terraria.zip");
         let mut release: ReleaseManifest = serde_json::from_value(v).unwrap();
-        catalog.overlay(&mut release);
+        catalog.overlay(&mut release, "0.1.13");
         assert_eq!(release.components["module-palworld"].version, "0.1.5", "the catalog's version for this core wins");
         assert_eq!(release.components["module-terraria"].version, "0.1.5", "a module not in the catalog keeps the release's version");
         assert!(!release.components.contains_key("module-zomboid"), "a yanked release version is not offered again");

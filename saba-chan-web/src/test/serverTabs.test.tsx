@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InfoPanel } from '../components/InfoPanel';
+import { PlayersPanel } from '../components/PlayersPanel';
 import { ServerDetail } from '../components/ServerDetail';
 import { initI18n } from '../i18n';
 import { useData } from '../store';
@@ -23,6 +24,14 @@ const minecraft = {
     protocols: { supported: ['stdin'] },
     commands: { fields: [{ name: 'say', inputs: [{ name: 'message' }] }] },
 };
+
+function pendingPlayers() {
+    let resolve!: (result: object) => void;
+    const promise = new Promise<object>((done) => {
+        resolve = done;
+    });
+    return { promise, resolve };
+}
 
 const tabNames = () =>
     within(screen.getByRole('tablist', { name: 'Server menu' }))
@@ -60,6 +69,69 @@ describe('웹 서버 탭', () => {
         await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Players 2/10' })));
         expect(instancePlayers).toHaveBeenCalledWith('s1');
         expect(screen.getByText('Steve')).toBeTruthy();
+    });
+
+    it('접속자 이름을 못 읽어도 인원이 있으면 접속자 없음으로 표시하지 않는다', async () => {
+        const instancePlayers = vi.fn().mockResolvedValueOnce({ online: 2, players: [] }).mockResolvedValueOnce({ online: 0, players: [] });
+        const server = asServer({ id: 's1', name: 'MC', module: 'minecraft', status: 'running', players: { online: 2, max: 10 } });
+        await act(async () => render(<ServerDetail api={apiWith({ instancePlayers })} server={server} />));
+        await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Players 2/10' })));
+        expect(screen.getByText('Players 2')).toBeTruthy();
+        expect(screen.queryByText('Nobody online')).toBeNull();
+        await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh' })));
+        expect(screen.getByText('Nobody online')).toBeTruthy();
+    });
+
+    it('접속자 목록을 새로고침하는 중 서버가 멈추면 늦은 응답에 인원과 이름이 다시 나타나지 않는다', async () => {
+        const refresh = pendingPlayers();
+        const instancePlayers = vi
+            .fn()
+            .mockResolvedValueOnce({ online: 1, players: [{ name: 'Alex' }] })
+            .mockReturnValueOnce(refresh.promise);
+        const api = apiWith({ instancePlayers });
+        const server = asServer({ id: 's1', name: 'MC', module: 'minecraft', status: 'running', players: { online: 1, max: 10 } });
+        const { rerender } = render(<ServerDetail api={api} server={server} />);
+        await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Players 1/10' })));
+        expect(screen.getByText('Alex')).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+        rerender(<ServerDetail api={api} server={{ ...server, status: 'stopped' }} />);
+        expect(screen.getByText('Players appear once the server starts.')).toBeTruthy();
+
+        await act(async () => refresh.resolve({ online: 3, players: [{ name: 'Steve' }] }));
+        expect(screen.queryByText('Players 3')).toBeNull();
+        expect(screen.queryByText('Steve')).toBeNull();
+        expect(screen.getByText('Players appear once the server starts.')).toBeTruthy();
+        expect(instancePlayers).toHaveBeenCalledTimes(2);
+    });
+
+    it('서버 이름만 바뀌면 목록을 유지하고 ID가 바뀌면 이전 목록과 늦은 오류를 버린다', async () => {
+        const old = pendingPlayers();
+        const next = pendingPlayers();
+        const instancePlayers = vi
+            .fn()
+            .mockResolvedValueOnce({ online: 2, players: [{ name: 'Alex' }, { name: 'Alex' }] })
+            .mockReturnValueOnce(old.promise)
+            .mockReturnValueOnce(next.promise);
+        const api = apiWith({ instancePlayers });
+        const panel = (id: string, name: string) => <PlayersPanel api={api} server={asServer({ id, name })} running />;
+        const { rerender } = render(panel('s1', 'One'));
+        await screen.findAllByText('Alex');
+        rerender(panel('s1', 'Two'));
+        expect(screen.getAllByText('Alex')).toHaveLength(2);
+        expect(instancePlayers).toHaveBeenCalledTimes(1);
+
+        const refresh = screen.getByRole('button', { name: 'Refresh' });
+        fireEvent.click(refresh);
+        rerender(panel('s2', 'Two'));
+        expect(instancePlayers).toHaveBeenLastCalledWith('s2');
+        expect(screen.queryByText('Players 2')).toBeNull();
+        expect(screen.queryAllByText('Alex')).toHaveLength(0);
+        await act(async () => old.resolve({ success: false, error: 'previous failure' }));
+        expect(screen.queryByText('previous failure')).toBeNull();
+        expect(refresh.hasAttribute('disabled')).toBe(true);
+        await act(async () => next.resolve({ online: 1, players: [{ name: 'Steve' }] }));
+        expect(screen.getByText('Steve')).toBeTruthy();
+        expect(refresh.hasAttribute('disabled')).toBe(false);
     });
 
     it('접속자를 모르는 서버는 접속 칩이 없다', async () => {

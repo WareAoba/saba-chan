@@ -234,7 +234,7 @@ impl Supervisor {
             let draft_errors = crate::launch_args::draft_errors(&fields, draft);
             // 추가 인자를 보내지 않았으면 저장된 것으로
             let bound = crate::launch_args::bind(&fields, extra.unwrap_or(&instance.extra_args));
-            let mut settings: serde_json::Map<String, Value> = instance.module_settings.clone().into_iter().collect();
+            let mut settings = Self::module_settings_for_call(&instance, Some(&module.metadata));
             for (k, v) in draft {
                 if !draft_errors.iter().any(|e| &e.field == k) {
                     settings.insert(k.clone(), v.clone());
@@ -247,8 +247,8 @@ impl Supervisor {
             preview_instance.extra_args = bound.extra.clone();
             let mut cfg = serde_json::Map::new();
             s.insert_resolved_exe(&mut cfg, &preview_instance, &instance.module_name);
-            if let Some(port) = settings.get("port").cloned().or_else(|| instance.port.map(|p| json!(p))) {
-                cfg.insert("port".to_string(), port);
+            if let Some(port) = settings.get("port") {
+                cfg.insert("port".to_string(), port.clone());
             }
             Self::insert_instance_fields(&mut cfg, &preview_instance, &s.instance_store.instance_dir(&instance.id));
             cfg.insert("managed".to_string(), json!(s.uses_managed_start(&preview_instance)));

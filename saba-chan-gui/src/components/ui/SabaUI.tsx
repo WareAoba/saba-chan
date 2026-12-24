@@ -6,11 +6,21 @@
  * <SabaSpinner>  — consistent loading ring (xs | sm | md | lg | xl)
  * <SabaNumberInput> — number input with app-styled step buttons
  * <SabaSlider>   — range slider (sunken track filled with accent, raised knob)
+ * <NoticeMessage> — 안내 띠에서 아이콘과 설명을 한 덩어리로 배치한다
  */
 
 import { type CSSProperties, type InputHTMLAttributes, type ReactNode, useRef } from 'react';
 import { Icon } from '../Icon';
 import './SabaUI.css';
+
+export function NoticeMessage({ icon, children }: { icon: string; children: ReactNode }) {
+    return (
+        <span className="notice-message">
+            <Icon name={icon} size="sm" />
+            <span>{children}</span>
+        </span>
+    );
+}
 
 /* ── Toggle Switch ── */
 

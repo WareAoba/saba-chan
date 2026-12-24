@@ -4,7 +4,8 @@ import { create } from 'zustand';
 import type { Server } from '../stores/useServerStore';
 import type { ApiBody } from '../types/daemon';
 import { eventsLive, subscribeDaemonEvents } from '../utils/daemonEvents';
-import { applyServerUpdate } from '../utils/serverUpdateNotice';
+import { safeShowToast } from '../utils/helpers';
+import { startPoll } from '../utils/poll';
 
 const PROVISION_POLL_MS = 1200;
 /** 데몬의 `provision.progress` 이벤트를 받는 동안 놓친 것을 메우는 간격 */
@@ -35,7 +36,13 @@ export const useMaintenanceStore = create<MaintenanceState>()((set) => ({
     patch: (id, partial) => set((state) => ({ byId: { ...state.byId, [id]: { ...state.byId[id], ...partial } } })),
 }));
 
-const EMPTY: Maintenance = { provisionProgress: null, cooked: false, updateInfo: null, updateCheckError: null, updatingServer: false };
+const EMPTY: Maintenance = {
+    provisionProgress: null,
+    cooked: false,
+    updateInfo: null,
+    updateCheckError: null,
+    updatingServer: false,
+};
 
 /** 읽기 전용: 한 인스턴스의 관리 상태 */
 export function useMaintenanceOf(id: string) {
@@ -46,11 +53,12 @@ export function useMaintenanceOf(id: string) {
 export function useInstanceMaintenance(server: Server) {
     const patch = useMaintenanceStore((s) => s.patch);
 
-    // 데몬이 주기적으로 확인한 결과: 목록에 실려 오므로 여기서는 읽기만 한다
-    const checkKey = JSON.stringify(server.update_check ?? null);
+    // 진행 중에만 숨긴다. 백업·업데이트가 실패하면 데몬은 같은 확인 결과를 다시 보낸다.
+    const check = server.provisioning ? null : (server.update_check ?? null);
+    const checkKey = JSON.stringify(check);
     // biome-ignore lint/correctness/useExhaustiveDependencies: 결과가 바뀔 때만 (목록을 받을 때마다 새 객체다)
     useEffect(() => {
-        patch(server.id, updateStateOf(server.update_check ?? null));
+        patch(server.id, updateStateOf(check));
     }, [server.id, checkKey, patch]);
 
     // 프로비저닝 진행률 폴링 — server.provisioning이 true인 동안
@@ -63,48 +71,39 @@ export function useInstanceMaintenance(server: Server) {
         patch(server.id, { cooked: false });
         let cancelled = false;
         let finished = false;
-        let wake: (() => void) | null = null;
-        // 한 번의 진행 상태(조회 답이나 이벤트)를 화면에 싣는다. 끝났으면 true
+        let revision = 0;
+        let stopPoll: ReturnType<typeof startPoll> | null = null;
+        const interval = () => (eventsLive() ? PROVISION_SLOW_POLL_MS : PROVISION_POLL_MS);
         const apply = (result: ApiBody | null | undefined) => {
-            if (cancelled || finished || !result?.active) return;
-            patch(server.id, { provisionProgress: result });
-            if (result.done) {
-                // 데몬은 성공한 설치 표시를 곧 지운다 — 완성 카드는 사용자가 닫을 때까지 남긴다
-                if (!result.error) patch(server.id, { cooked: true });
-                finished = true; // 끝났으면 묻기만 멈추고 화면은 유지
-                wake?.();
+            if (cancelled || !result?.active || (finished && result.done)) return;
+            // 이전 완료 표시가 사라지기 전에 다음 작업의 첫 단계가 올 수 있다.
+            finished = !!result.done;
+            patch(server.id, { provisionProgress: result, cooked: finished && !result.error });
+            if (finished) {
+                stopPoll?.();
+                stopPoll = null;
+            } else if (!stopPoll) {
+                stopPoll = startPoll(poll, interval, { immediate: false });
             }
+        };
+        const poll = async () => {
+            const sent = revision;
+            const result = await window.api.instanceProvisionProgress(server.id);
+            if (sent === revision) apply(result);
         };
         // 데몬이 단계마다 진행률을 알린다: 이벤트를 받으면 가끔만 묻는다 (놓친 것 메우기)
         const offEvents = subscribeDaemonEvents((ev) => {
             if (ev.type === 'provision.progress' && ev.data?.instance === server.name) {
+                revision++;
                 const { instance: _instance, ...progress } = ev.data;
                 apply({ ...progress, active: true });
             }
         });
-        const poll = async () => {
-            while (!cancelled && !finished) {
-                try {
-                    apply(await window.api.instanceProvisionProgress(server.name));
-                } catch {
-                    // 무시
-                }
-                if (cancelled || finished) break;
-                await new Promise<void>((r) => {
-                    const timer = setTimeout(r, eventsLive() ? PROVISION_SLOW_POLL_MS : PROVISION_POLL_MS);
-                    wake = () => {
-                        clearTimeout(timer);
-                        r();
-                    };
-                });
-                wake = null;
-            }
-        };
-        poll();
+        stopPoll = startPoll(poll, interval);
         return () => {
             cancelled = true;
             offEvents();
-            wake?.();
+            stopPoll?.();
         };
     }, [server.id, server.provisioning, server.name, patch]);
 }
@@ -121,17 +120,34 @@ function updateStateOf(check: ApiBody | null): Pick<Maintenance, 'updateInfo' | 
     return { updateInfo: check?.update_available ? check : null, updateCheckError: null };
 }
 
-/** 게임 서버 업데이트 적용 (설치 방식 익스텐션; 지원 안 하면 데몬이 update_unsupported). 결과 알림은 `applyServerUpdate`가 한다 */
-export async function applyInstanceUpdate(server: Server, setServers: SetServers, t: TFunction) {
-    const { patch } = useMaintenanceStore.getState();
-    patch(server.id, { updatingServer: true });
+/** 상세와 알림함이 같은 서버의 요청을 공유한다. 게임 안 예고를 예약한 동안에는 서버가 계속 돈다. */
+export async function applyInstanceUpdate(
+    { id, name, provisioning }: Pick<Server, 'id' | 'name' | 'provisioning'>,
+    setServers: SetServers,
+    t: TFunction,
+) {
+    const { byId, patch } = useMaintenanceStore.getState();
+    if (provisioning || byId[id]?.updatingServer) return false;
+    patch(id, { updatingServer: true });
     try {
-        if (await applyServerUpdate(server.id, server.name, t)) {
-            patch(server.id, { updateInfo: null });
-            setServers((prev) => prev.map((s) => (s.id === server.id ? { ...s, provisioning: true } : s)));
+        const result = await window.api.instanceApplyUpdate(id);
+        if (!result?.success) {
+            safeShowToast(
+                t('events.server_update_apply_failed', { name, error: result?.error || '' }).trim(),
+                'error',
+                5000,
+            );
+            return false;
         }
+        if (result.scheduled && result.warn_minutes > 0) {
+            safeShowToast(t('events.server_update_scheduled', { name, minutes: result.warn_minutes }), 'info', 5000);
+        } else {
+            safeShowToast(t('events.server_update_started', { name }), 'info', 5000);
+        }
+        if (!result.scheduled) setServers((prev) => prev.map((s) => (s.id === id ? { ...s, provisioning: true } : s)));
+        return true;
     } finally {
-        patch(server.id, { updatingServer: false });
+        patch(id, { updatingServer: false });
     }
 }
 
@@ -142,12 +158,17 @@ export function closeCookedCard(server: Server) {
 
 /** 설치 진행 표시 닫기. 설치 실패로 롤백됐으면 목록에서도 뺀다 */
 export async function dismissInstanceProvision(server: Server, setServers: SetServers) {
-    const { patch } = useMaintenanceStore.getState();
+    const { byId, patch } = useMaintenanceStore.getState();
+    const shown = byId[server.id]?.provisionProgress;
     try {
-        const result = await window.api.instanceDismissProvision(server.name);
+        const result = await window.api.instanceDismissProvision(server.id);
+        // 닫는 동안 시작된 다음 작업의 진행 표시는 그대로 둔다.
+        if (!result?.success || useMaintenanceStore.getState().byId[server.id]?.provisionProgress !== shown) return;
         patch(server.id, { provisionProgress: null });
-        if (result?.rolled_back) {
-            setServers((prev) => prev.filter((s) => s.name !== server.name));
+        if (result.rolled_back) {
+            setServers((prev) => prev.filter((s) => s.id !== server.id));
+        } else if (shown?.done) {
+            setServers((prev) => prev.map((s) => (s.id === server.id ? { ...s, provisioning: false } : s)));
         }
     } catch {
         /* 무시 */

@@ -6,7 +6,7 @@
 use axum::http::StatusCode;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use super::{Failure, Outcome};
 use crate::ipc::IPCServer;
@@ -24,34 +24,76 @@ const TICK: std::time::Duration = std::time::Duration::from_secs(60);
 /// 정지를 기다리는 가장 긴 시간 (500ms × 240)
 const STOP_POLLS: usize = 240;
 
-/// 인스턴스별 마지막 게임 서버 업데이트 확인 결과 (`server_update_status`의 답 + `checked_at`)
-fn checks() -> &'static Mutex<HashMap<String, Value>> {
-    static CHECKS: OnceLock<Mutex<HashMap<String, Value>>> = OnceLock::new();
+type Check = tokio::sync::OnceCell<Option<Value>>;
+
+#[derive(Default)]
+struct ServerChecks {
+    last: Option<Value>,
+    running: Weak<Check>,
+}
+
+fn checks() -> &'static Mutex<HashMap<String, ServerChecks>> {
+    static CHECKS: OnceLock<Mutex<HashMap<String, ServerChecks>>> = OnceLock::new();
     CHECKS.get_or_init(Default::default)
+}
+
+/// 같은 서버에서 겹친 확인은 한 번만 실행한다. 마지막 호출자가 떠나면 다음 확인은 새로 시작한다.
+fn begin_check(id: &str) -> Arc<Check> {
+    let mut checks = checks().lock().unwrap_or_else(|e| e.into_inner());
+    let slot = checks.entry(id.to_owned()).or_default();
+    if let Some(running) = slot.running.upgrade() {
+        return running;
+    }
+    let check = Arc::new(Check::new());
+    slot.running = Arc::downgrade(&check);
+    check
 }
 
 /// 확인 결과를 기억한다. 화면에 보이는 값(새 빌드 여부·빌드·실패 이유)이 바뀌면 `instance.update_checked`를 낸다
 /// (지금 붙은 클라이언트에게만: 목록을 다시 읽으라는 신호다)
-pub fn remember_check(id: &str, status: &Value) {
-    let shown = |v: &Value| (v.get("update_available").cloned(), v.get("reason").cloned(), v.get("remote_buildid").cloned(), v.get("error").cloned());
+fn remember_check(id: &str, check: &Arc<Check>, status: &Value) -> bool {
+    const SHOWN: [&str; 7] = [
+        "update_available",
+        "reason",
+        "local_buildid",
+        "local_build_time",
+        "remote_buildid",
+        "remote_build_time",
+        "error",
+    ];
     let mut kept = status.clone();
     if let Some(map) = kept.as_object_mut() {
         map.insert("checked_at".into(), json!(crate::utils::now_secs()));
     }
-    let before = checks().lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), kept);
-    if before.as_ref().map(shown) != Some(shown(status)) {
+    let before = {
+        let mut checks = checks().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(slot) = checks.get_mut(id).filter(|s| s.running.ptr_eq(&Arc::downgrade(check))) else {
+            return false;
+        };
+        slot.last.replace(kept)
+    };
+    if before
+        .as_ref()
+        .is_none_or(|old| SHOWN.iter().any(|&key| old.get(key) != status.get(key)))
+    {
         crate::events::emit_live("instance.update_checked", json!({ "instanceId": id }));
     }
+    true
 }
 
 /// 마지막 확인 결과 (목록의 `update_check`). 확인하지 않았으면 없다
 pub fn last_check(id: &str) -> Option<Value> {
-    checks().lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
+    checks().lock().unwrap_or_else(|e| e.into_inner()).get(id)?.last.clone()
 }
 
 /// 업데이트를 마쳤거나 서버가 지워졌다: 지난 결과를 버린다
 pub fn forget_check(id: &str) {
-    if checks().lock().unwrap_or_else(|e| e.into_inner()).remove(id).is_some() {
+    if checks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(id)
+        .is_some_and(|slot| slot.last.is_some())
+    {
         crate::events::emit_live("instance.update_checked", json!({ "instanceId": id }));
     }
 }
@@ -242,6 +284,17 @@ async fn stop_update_start_when(state: &IPCServer, id: &str, only_if_empty: bool
             postpone(id, false);
             return None;
         };
+        // 확인 중 자동 업데이트를 껐을 수 있다. 설정 저장과 같은 잠금을 잡은 뒤 다시 본다.
+        if !state
+            .supervisor
+            .read()
+            .await
+            .instance_store
+            .get(id)
+            .is_some_and(|i| i.auto_update)
+        {
+            return None;
+        }
         Some(lock)
     } else {
         None
@@ -296,9 +349,16 @@ async fn stop_update_start_when(state: &IPCServer, id: &str, only_if_empty: bool
         if updated != Some(true) {
             tracing::warn!("Update of '{}' did not finish; starting the old version again", id);
         }
-        start_after_update(state, id, generation).await;
+        RESTART_UPDATED
+            .scope(updated == Some(true), start_after_update(state, id, generation))
+            .await;
     }
     updated
+}
+
+tokio::task_local! {
+    /// 설치 직후 빌드 확인을 시작한 업데이트의 재시작에만 적용한다.
+    pub(super) static RESTART_UPDATED: bool;
 }
 
 /// 업데이트가 끈 서버를 다시 켠다. 그 순간 다른 작업(백업·복원)이 잠금을 쥐고 있으면 끝나기를 기다린다.
@@ -455,7 +515,7 @@ async fn auto_tick(state: &IPCServer, id: &str, watch: &mut Watch) {
             match stop_update_start_when(&state, &id, true).await {
                 Some(updated) => record_auto_result(&id, remote.as_deref(), updated),
                 // 끄기 직전에 누가 들어왔거나(셀 수 없거나, 기다림을 알렸다) 다른 작업 중: 다음 틱부터 1분마다 다시 본다 (`postponed`)
-                None => tracing::info!("Auto update of '{}' postponed", id),
+                None => tracing::info!("Auto update of '{}' not started", id),
             }
         });
         return;
@@ -469,14 +529,17 @@ async fn auto_tick(state: &IPCServer, id: &str, watch: &mut Watch) {
 
 /// 자동 업데이트가 접속자 때문에 기다린다고 알린다 (`instance.update_waiting`)
 async fn emit_waiting(state: &IPCServer, id: &str, players: Option<u32>) {
-    let name = state
+    let Some(name) = state
         .supervisor
         .read()
         .await
         .instance_store
         .get(id)
+        .filter(|i| i.auto_update)
         .map(|i| i.name.clone())
-        .unwrap_or_default();
+    else {
+        return;
+    };
     crate::events::emit(
         "instance.update_waiting",
         json!({ "instanceId": id, "instance": name, "players": players }),
@@ -597,12 +660,28 @@ mod tests {
             }
             n
         };
-        remember_check(id, &json!({ "update_available": false }));
-        remember_check(id, &json!({ "update_available": false }));
+        remember_check(id, &begin_check(id), &json!({ "update_available": false }));
+        remember_check(id, &begin_check(id), &json!({ "update_available": false }));
         assert_eq!(announced(), 1);
-        remember_check(id, &json!({ "update_available": true, "remote_buildid": "2" }));
+        remember_check(
+            id,
+            &begin_check(id),
+            &json!({ "update_available": true, "remote_buildid": "2" }),
+        );
         assert_eq!(announced(), 1);
         assert_eq!(last_check(id).unwrap()["remote_buildid"], json!("2"));
+        // 대상 빌드가 같아도 설치한 빌드나 날짜를 뒤늦게 읽으면 안내 문구가 달라진다.
+        let mut status = json!({ "update_available": true, "remote_buildid": "2" });
+        for (field, value) in [
+            ("local_buildid", json!("1")),
+            ("local_build_time", json!(1_766_000_000)),
+            ("remote_build_time", json!(1_766_100_000)),
+        ] {
+            status[field] = value;
+            remember_check(id, &begin_check(id), &status);
+            remember_check(id, &begin_check(id), &status);
+            assert_eq!(announced(), 1, "{field}");
+        }
         forget_check(id);
         assert_eq!(announced(), 1);
         assert!(last_check(id).is_none());
@@ -637,6 +716,67 @@ mod tests {
         assert!(!again.waiting, "resumed once");
     }
 
+    #[tokio::test]
+    async fn a_late_check_cannot_restore_the_result_of_an_applied_update() {
+        let toml = format!("{NO_BACKUP}\n[install]\nmethod = 'steamcmd'\n");
+        let (state, id, _tmp) = server_with(&toml, None).await;
+        {
+            let mut sup = state.supervisor.write().await;
+            let mut inst = sup.instance_store.get(&id).unwrap().clone();
+            inst.apply_install_extension_data("steamcmd", &[]);
+            sup.instance_store.update(&id, inst).unwrap();
+        }
+        // 확인을 시작하고 hook이 답하기 전에 업데이트가 끝났다.
+        let held = state.extension_manager.write().await;
+        let check = apply::server_update_status(&state, &id);
+        let concurrent = apply::server_update_status(&state, &id);
+        tokio::pin!(check, concurrent);
+        tokio::select! {
+            biased;
+            _ = &mut check => panic!("the hook should still be waiting"),
+            _ = &mut concurrent => panic!("the same check is in progress"),
+            _ = tokio::task::yield_now() => {}
+        }
+        forget_check(&id);
+        drop(held);
+        let discarded = check.await.unwrap();
+        assert_eq!(discarded["reason"], "check_failed");
+        // 함께 기다리던 호출은 hook을 다시 요청하지 않고 같은 결과를 받는다.
+        let _held = state.extension_manager.write().await;
+        tokio::select! {
+            biased;
+            result = &mut concurrent => assert_eq!(result.unwrap(), discarded),
+            _ = tokio::task::yield_now() => panic!("the concurrent call tried to check again"),
+        }
+        assert!(
+            last_check(&id).is_none(),
+            "discarded check must not return to the server list"
+        );
+    }
+
+    #[tokio::test]
+    async fn disabling_auto_update_after_the_check_prevents_installing() {
+        let toml = format!("{NO_BACKUP}\n[install]\nmethod = 'steamcmd'\n");
+        let (state, id, _tmp) = server_with(&toml, None).await;
+        {
+            let mut sup = state.supervisor.write().await;
+            let mut inst = sup.instance_store.get(&id).unwrap().clone();
+            inst.extension_data
+                .insert(crate::instance::install_method_key("steamcmd"), json!(true));
+            inst.auto_update = true;
+            sup.instance_store.update(&id, inst).unwrap();
+        }
+        // 확인 대상에 넣은 뒤 확인이 끝나기 전에 설정을 껐다.
+        crate::service::instance::settings::update(&state, &id, json!({"auto_update": false}))
+            .await
+            .unwrap();
+        assert_eq!(stop_update_start_when(&state, &id, true).await, None);
+        assert!(state.provision_tracker.get(&id).is_none());
+        let mut next = Watch::default();
+        resume_postponed(&id, &mut next);
+        assert!(!next.waiting);
+    }
+
     /// 같은 서버 폴더를 쓰는 다른 인스턴스가 작업 중이거나 켜져 있어 시작하지 못한 자동 업데이트는 실패가 아니다:
     /// 그 빌드를 실패로 기억하지 않고 미뤘다가, 풀리면 다시 시도한다
     #[tokio::test]
@@ -663,6 +803,7 @@ mod tests {
         let mut ids = Vec::new();
         for name in ["a", "b"] {
             let mut inst = crate::instance::ServerInstance::new(name, "game");
+            inst.auto_update = true;
             inst.working_dir = Some(shared.clone());
             inst.extension_data.insert(crate::instance::install_method_key("steamcmd"), json!(true));
             ids.push(inst.id.clone());
@@ -710,6 +851,7 @@ mod tests {
         }
         sup.initialize().await.unwrap();
         let mut inst = crate::instance::ServerInstance::new("a", "game");
+        inst.auto_update = true;
         inst.extension_data.insert(crate::instance::install_method_key("steamcmd"), json!(true));
         let id = inst.id.clone();
         sup.instance_store.add(inst).unwrap();

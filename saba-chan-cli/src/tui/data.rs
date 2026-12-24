@@ -252,7 +252,15 @@ pub async fn fetch_pane(ctx: &Ctx, want: &PaneWant) -> PaneData {
             Err(e) => failed(&e),
         },
         PaneWant::Players(id) => match ctx.api.players(id).await {
-            Ok(r) => PaneData::Rows(rows(&r, "players")),
+            Ok(r) => {
+                let players = rows(&r, "players");
+                match r.get("online").and_then(Value::as_u64) {
+                    Some(count) if count > 0 && players.is_empty() => {
+                        PaneData::Text(vec![t!("tui.list.players", count = count)])
+                    }
+                    _ => PaneData::Rows(players),
+                }
+            }
             Err(e) if matches!(e.downcast_ref::<crate::error::CliError>(), Some(crate::error::CliError::Api { status: 409, .. })) => {
                 PaneData::Failed(t!("tui.pane.not_running"))
             }
@@ -429,6 +437,14 @@ pub fn perm_form(perm: &Value, board: &Value, members: &Value) -> Form {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn players_without_names_show_the_count_and_have_no_selectable_row() {
+        use crate::cmd::server::tests::{fake_daemon, quiet_ctx};
+        let (port, _) = fake_daemon(|_, _| (200, json!({"success": true, "online": 2, "players": []}))).await;
+        let pane = fetch_pane(&quiet_ctx(port), &PaneWant::Players("test".into())).await;
+        assert!(matches!(pane, PaneData::Text(lines) if lines == [t!("tui.list.players", count = 2)]));
+    }
 
     /// 데몬이 꺼지면 데몬에 딸린 값(사용량·디스코드·전환 가능 여부)을 지운다. 이번에 읽지 않은 목록은 남긴다
     #[test]

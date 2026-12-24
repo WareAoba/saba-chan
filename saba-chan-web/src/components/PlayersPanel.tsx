@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from './icons';
 import { Button, Empty, errorText, failed, Loading, Section } from './ui';
@@ -27,11 +27,17 @@ export function PlayersPanel({ api, server, running }: { api: WebApi; server: Pi
     const { t } = useTranslation();
     const [state, setState] = useState<PlayersState | null>(null);
     const [busy, setBusy] = useState(false);
+    const seq = useRef(0);
 
     const load = useCallback(async () => {
-        if (!running) return setState({ stopped: true });
+        const mine = ++seq.current;
+        if (!running) {
+            setBusy(false);
+            return setState({ stopped: true });
+        }
         setBusy(true);
         const res = await api.instancePlayers(server.id);
+        if (mine !== seq.current) return;
         setBusy(false);
         if (res?.error_code === 'not_supported') return setState({ unsupported: true });
         if (res?.error_code === 'server_not_running') return setState({ stopped: true });
@@ -40,7 +46,12 @@ export function PlayersPanel({ api, server, running }: { api: WebApi; server: Pi
     }, [api, server.id, running, t]);
 
     useEffect(() => {
+        // 서버를 바꿀 때는 이전 목록을 지우고, 같은 서버의 수동 새로고침 때는 유지한다.
+        setState(null);
         load();
+        return () => {
+            seq.current++;
+        };
     }, [load]);
 
     const count = state?.players ? (state.max ? `${state.online} / ${state.max}` : String(state.online)) : null;
@@ -65,7 +76,7 @@ export function PlayersPanel({ api, server, running }: { api: WebApi; server: Pi
             ) : state.error ? (
                 <p className="banner banner-error">{state.error}</p>
             ) : (state.players ?? []).length === 0 ? (
-                <Empty>{t('players.none')}</Empty>
+                state.online === 0 ? <Empty>{t('players.none')}</Empty> : null
             ) : (
                 <ul className="player-list">
                     {(state.players ?? []).map((p, i) => (

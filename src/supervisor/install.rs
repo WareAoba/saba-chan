@@ -18,7 +18,7 @@ impl InstanceInstall {
         host: crate::plugin::host::Context,
     ) -> Self {
         Self {
-            settings: json!(&instance.module_settings),
+            settings: Value::Object(Supervisor::module_settings_for_call(instance, metadata)),
             data_dirs: Supervisor::instance_data_dirs(instance, instance_dir),
             boundary: crate::module_paths::Boundary::for_instance(instance, instance_dir, metadata),
             host,

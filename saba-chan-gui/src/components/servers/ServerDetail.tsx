@@ -42,6 +42,7 @@ import {
 import { dataStatusRows } from '../DataSlots';
 import ExtensionSlot, { SlotView, useSlotPages } from '../ExtensionSlot';
 import { Icon } from '../Icon';
+import { NoticeMessage } from '../ui/SabaUI';
 import { PageFind, PageFindButton } from './PageFind';
 import { PortCheck } from './PortCheck';
 import { ServerAddress } from './ServerAddress';
@@ -306,9 +307,8 @@ export function ServerDetail({ server, moduleData, modules, servers, onBack, con
                 {status !== 'missing' && <ModuleAuditNotice moduleName={server.module} />}
 
                 {server.unresponsive && status === 'running' && (
-                    <div className="notice tone-warn idle-stopped-notice" role="status">
-                        <Icon name="alertTriangle" size="sm" />
-                        <span>
+                    <div className="notice tone-warn" role="status">
+                        <NoticeMessage icon="alertTriangle">
                             {server.unresponsive_minutes != null && (
                                 <>
                                     <strong>
@@ -320,7 +320,7 @@ export function ServerDetail({ server, moduleData, modules, servers, onBack, con
                             <span className="notice-detail">
                                 {t('server_status.unresponsive', { reason: server.unresponsive })}
                             </span>
-                        </span>
+                        </NoticeMessage>
                         <button type="button" className="btn btn-ghost btn-sm" onClick={() => onRestart(server.id)}>
                             <Icon name="refresh" size="sm" /> {t('shell.restart')}
                         </button>
@@ -329,15 +329,14 @@ export function ServerDetail({ server, moduleData, modules, servers, onBack, con
 
                 {/* 새 빌드가 있다: 무엇에서 무엇으로 바뀌는지와 올라온 날을 보이고 여기서 업데이트한다 */}
                 {updateInfo && status === 'stopped' && (
-                    <div className="notice tone-info idle-stopped-notice update-notice" role="status">
-                        <Icon name="info" size="sm" />
-                        <span>
+                    <div className="notice tone-info update-notice" role="status">
+                        <NoticeMessage icon="info">
                             {t('shell.update_notice', {
                                 from: updateInfo.local_buildid,
                                 to: updateInfo.remote_buildid,
                             })}
                             {updateFrom && ` (${updateFrom})`}
-                        </span>
+                        </NoticeMessage>
                         <button
                             type="button"
                             className="btn btn-primary btn-sm"
@@ -351,9 +350,8 @@ export function ServerDetail({ server, moduleData, modules, servers, onBack, con
 
                 {/* 접속자가 없어 데몬이 자동으로 정지했다 (데몬 idle_stopped: 다시 켜면 사라진다) */}
                 {server.idle_stopped && status === 'stopped' && (
-                    <div className="notice tone-info idle-stopped-notice" role="status">
-                        <Icon name="moon" size="sm" />
-                        <span>
+                    <div className="notice tone-info" role="status">
+                        <NoticeMessage icon="moon">
                             <strong>
                                 {t('server_settings.idle_stopped', { minutes: server.idle_stopped.minutes })}
                             </strong>{' '}
@@ -363,7 +361,7 @@ export function ServerDetail({ server, moduleData, modules, servers, onBack, con
                                 hour: '2-digit',
                                 minute: '2-digit',
                             })}
-                        </span>
+                        </NoticeMessage>
                         <button type="button" className="btn btn-primary btn-sm" onClick={() => onStart(server.id)}>
                             <Icon name="play" size="sm" /> {t('shell.start')}
                         </button>

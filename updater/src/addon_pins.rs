@@ -115,7 +115,7 @@ pub fn rule(pin: &AddonPin, current: &str, offered: &str, pinned_yanked: bool, p
     }
 }
 
-/// 확인이 고정 규칙으로 정한 키 (`UpdateManager::apply_pins`)
+/// 확인이 고정 규칙으로 정한 키 (`CheckJob::apply_pins`)
 #[derive(Debug, Default)]
 pub(crate) struct PinnedKeys {
     /// 자동 교체가 건드리지 않는다
@@ -236,30 +236,41 @@ impl UpdateManager {
             manifest.components.insert(key.to_string(), entry.clone());
         }
     }
+}
 
-    /// 확인 한 번에 고정 규칙을 적용한다: 고정을 풀 것은 풀고, 미뤄 둔 바꾸기는 고른 판을 다시 찾아 `manifest`에 넣는다
-    pub(crate) async fn apply_pins(
-        channel: &str,
-        client: &relay::RelayClient,
+impl crate::CheckJob {
+    /// 고정을 풀 것은 풀고, 미뤄 둔 바꾸기는 고른 판을 다시 찾아 `manifest`에 넣는다
+    pub(super) async fn apply_pins(
+        &self,
         manifest: &mut ReleaseManifest,
-        local: &HashMap<String, String>,
         yanked: Option<&relay::AddonCatalog>,
         core: &str,
     ) -> PinnedKeys {
         let mut keys = PinnedKeys::default();
         for (key, choice) in load() {
             let Some(pin) = choice.pinned else { continue };
-            // 카탈로그가 이 키를 내지 않으면(목록을 읽지 못함) 이번에는 손대지 않는다
-            let Some(offered) = manifest.components.get(&key).map(|c| c.version.clone()) else { continue };
-            let current = local.get(&key).map(String::as_str).unwrap_or_default();
+            let pending = choice.pending_version;
             let pinned_yanked = yanked.is_some_and(|c| c.is_yanked(&key, &pin.version));
-            let entry = match rule(&pin, current, &offered, pinned_yanked, choice.pending_version.as_deref()) {
+            // 대체할 판이 없어도 서명된 내림 기록이 있으면 고정을 푼다. 단순 조회 실패 때는 유지한다.
+            let offered = manifest.components.get(&key).map(|c| c.version.as_str());
+            if offered.is_none() && !pinned_yanked {
+                continue;
+            }
+            let current = self.local_versions.get(&key).map(String::as_str).unwrap_or_default();
+            let entry = match rule(
+                &pin,
+                current,
+                offered.unwrap_or_default(),
+                pinned_yanked,
+                pending.as_deref(),
+            ) {
                 PinRule::Keep => {
                     keys.keep.insert(key);
                     continue;
                 }
                 PinRule::Drop => None,
-                PinRule::Switch => match client.fetch_addon_versions(&key, core, channel).await {
+                // 고른 판이 현재 앱에만 있을 수 있다. 교체 대기 중에만 처음 고를 때와 같은 목록을 다시 확인한다.
+                PinRule::Switch => match self.client.fetch_addon_versions(&key, core, &self.channel).await {
                     Ok(list) => list.find(&pin.version).cloned(),
                     Err(e) => {
                         tracing::warn!("[Updater] Could not look up the chosen version {} of {}: {}", pin.version, key, e);
@@ -275,7 +286,11 @@ impl UpdateManager {
                 }
                 None => {
                     tracing::info!("[Updater] Releasing the pin of {} to {}", key, pin.version);
-                    if let Err(e) = update(&key, |c| *c = AddonChoice::default()) {
+                    if let Err(e) = update(&key, |c| {
+                        if c.pinned.as_ref() == Some(&pin) && c.pending_version == pending {
+                            *c = AddonChoice::default();
+                        }
+                    }) {
                         tracing::warn!("[Updater] Could not release the pin of {}: {}", key, e);
                     }
                 }
