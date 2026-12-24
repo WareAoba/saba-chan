@@ -29,6 +29,12 @@ pub(crate) struct Ready {
     seen: bool,
 }
 
+impl Ready {
+    pub(super) fn is_waiting(&self) -> bool {
+        self.pending.is_some()
+    }
+}
+
 /// 콘솔 줄 중에 준비 문구에 맞는 것이 있는가 (틀린 정규식은 건너뛴다)
 pub fn any_match(patterns: &[String], lines: &[String]) -> bool {
     patterns.iter().filter_map(|p| regex::Regex::new(p).ok()).any(|re| lines.iter().any(|l| re.is_match(l)))
@@ -138,7 +144,7 @@ async fn watch(rt: Runtimes, id: String, name: String, token: u64, proc: Arc<Man
 
 /// 그 인스턴스의 시작이 아직 준비 문구를 기다리는가 (정지·채팅 상태·접속자 답)
 pub fn is_waiting(rt: &Runtimes, instance_id: &str) -> bool {
-    rt.existing(instance_id, |r| r.ready.pending.is_some()).unwrap_or(false)
+    rt.existing(instance_id, |r| r.ready.is_waiting()).unwrap_or(false)
 }
 
 /// managed 프로세스의 종료를 판정했을 때: 준비 전이었으면 닫는다
@@ -149,6 +155,28 @@ pub fn exited(rt: &Runtimes, instance_id: &str, instance: &str, stop_requested: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_stop_ignores_unanswered_queries_while_waiting_for_the_ready_line() {
+        use crate::supervisor::players;
+        let rt = Runtimes::default();
+        let id = "building-world";
+        let now = std::time::Instant::now();
+        let delay = players::UNRESPONSIVE_AFTER;
+        let fail = |at| players::fail_for_test(&rt, id, Some(42), "not listening", at);
+        rt.with(id, |r| r.ready.pending = Some(next_token()));
+        players::roster_start(&rt, id);
+        assert_eq!(players::for_stop(&rt, id), None);
+        fail(now);
+        fail(now + delay);
+        assert!(players::unresponsive(&rt, id, Some(42), now + delay).is_none());
+        finish(&rt, id, id, None, Some("ready_timeout"));
+        assert_eq!(players::for_stop(&rt, id), Some(0));
+        fail(now + delay);
+        assert!(players::unresponsive(&rt, id, Some(42), now + delay).is_none());
+        fail(now + delay * 2);
+        assert!(players::unresponsive(&rt, id, Some(42), now + delay * 2).is_some());
+    }
 
     /// 종료 판정은 준비 알림이 아직 못 본 준비 문구도 콘솔 끝에서 찾는다
     #[test]

@@ -2,8 +2,8 @@
 //! 주기적으로 불러 마지막 값을 기억한다. 서버 목록(`ServerInfo.players`)과 relay 하트비트가 이 값을 읽는다.
 //! 함수는 `{"success": true, "online": <정수>, "max": <정수>?}`를 돌려준다 (02-modules §2.3)
 //!
-//! 모듈이 접속·퇴장 문구를 주면 그 문구로 센 수(`player_events`)가 먼저다. 모듈 함수는 최대 인원과,
-//! 콘솔을 처음부터 읽지 못한 서버에만 쓴다. 센 수는 데몬이 콘솔을 처음부터 읽은 프로세스에서만 세고, 프로세스가 끝나면 지운다
+//! 화면에는 접속·퇴장 문구로 센 수(`player_events`)를 우선 표시한다. 이 수는 콘솔을 처음부터 읽은 프로세스에서만 세고,
+//! 프로세스가 끝나면 지운다. 자동 정지 전에는 모듈이 알려 준 접속자 수도 확인한다.
 
 use serde::{Deserialize, Serialize};
 use futures_util::StreamExt;
@@ -59,6 +59,22 @@ pub fn get(rt: &Runtimes, instance_id: &str) -> Option<PlayerCount> {
 /// 접속·퇴장 줄로 센 접속자 수만 (모듈 함수가 알려 준 수는 보지 않는다). 세지 않는 서버면 None. 채팅 연동(`chat_link`)이 쓴다
 pub fn counted(rt: &Runtimes, instance_id: &str) -> Option<u32> {
     rt.existing(instance_id, |r| r.players.roster.as_ref().map(Roster::online)).flatten()
+}
+
+/// 자동 정지·업데이트 판단용. 시작 중에는 빈 서버로 보지 않는다.
+/// 콘솔에서 접속 줄을 놓쳤어도 마지막 상태 조회에 사람이 있으면 다음 갱신까지 기다린다.
+pub(crate) fn for_stop(rt: &Runtimes, instance_id: &str) -> Option<u32> {
+    rt.existing(instance_id, |r| {
+        if r.ready.is_waiting() {
+            return None;
+        }
+        let roster = r.players.roster.as_ref().map(Roster::online);
+        roster
+            .filter(|&n| n > 0)
+            .or_else(|| r.players.count.map(|count| count.online))
+            .or(roster)
+    })
+    .flatten()
 }
 
 /// 접속·퇴장 문구로 센 접속자 이름. 같은 이름이 다시 들어오면 하나로 본다(퇴장 줄을 놓쳐도 다시 들어오면 바로잡힌다).
@@ -145,6 +161,11 @@ fn record(rt: &Runtimes, instance_id: &str, pid: Option<u32>, result: Result<&Va
         Err(e) => e,
     };
     rt.with(instance_id, |r| {
+        // 월드 생성 등으로 준비 문구를 기다리는 동안에는 무응답 시간을 쌓지 않는다.
+        if r.ready.is_waiting() {
+            r.players.failure = None;
+            return;
+        }
         let entry = r.players.failure.get_or_insert((pid, now, String::new(), false));
         if entry.0 != pid {
             *entry = (pid, now, String::new(), false);
@@ -182,7 +203,7 @@ pub fn silent_for(rt: &Runtimes, instance_id: &str, pid: Option<u32>, now: std::
 }
 
 /// 시험이 응답 실패 한 번을 적는다
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) fn fail_for_test(rt: &Runtimes, instance_id: &str, pid: Option<u32>, reason: &str, at: std::time::Instant) {
     record(rt, instance_id, pid, Err(reason.to_string()), at);
 }
@@ -197,13 +218,16 @@ pub fn parse(result: &Value) -> Option<PlayerCount> {
     Some(PlayerCount { online, max: max_of(result) })
 }
 
-/// 지금 접속자 수 — 끄기 직전 판단(자동 업데이트)용. 접속·퇴장 줄로 세는 서버는 그 수(실시간),
-/// 아니면 모듈 접속자 함수를 한 번 불러 묻는다(기억한 값은 최대 1분 전이다). 묻지 못하면 None. 주기 호출이 아니다
+/// 자동 업데이트로 끄기 직전에는 콘솔 집계를 모듈 응답과 대조한다(`for_stop`).
+/// 콘솔 집계가 없을 때만 모듈에 한 번 묻는다. 준비 중이거나 수를 확인하지 못하면 None.
 pub async fn fresh(sup: &tokio::sync::RwLock<Supervisor>, instance_id: &str) -> Option<u32> {
     let call = {
         let s = sup.read().await;
-        if let Some(n) = counted(&s.runtime, instance_id) {
-            return Some(n);
+        if counted(&s.runtime, instance_id).is_some() {
+            return for_stop(&s.runtime, instance_id);
+        }
+        if super::ready::is_waiting(&s.runtime, instance_id) {
+            return None;
         }
         let module_name = s.instance_store.get(instance_id)?.module_name.clone();
         let function = s.module_loader.get_module(&module_name).ok()?.metadata.players_function.clone()?;
@@ -399,6 +423,35 @@ mod tests {
         assert_eq!(get(&rt, id), Some(PlayerCount { online: 0, max: None }));
         roster_end(&rt, id, new);
         assert_eq!(get(&rt, id), None);
+    }
+
+    #[tokio::test]
+    async fn automatic_stop_does_not_trust_an_empty_roster_when_the_module_reports_players() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sup = Supervisor::new_with_instances_dir(
+            tmp.path().join("modules").to_str().unwrap(),
+            tmp.path().join("instances").to_str().unwrap(),
+        );
+        let rt = sup.runtime.clone();
+        let sup = tokio::sync::RwLock::new(sup);
+        let id = "missed-join";
+        let generation = roster_start(&rt, id);
+        let report = |online| {
+            apply_refresh(
+                &rt,
+                id,
+                Some(7),
+                Ok(Some(json!({ "online": online }))),
+                std::time::Instant::now(),
+                true,
+            )
+        };
+        report(2);
+        assert_eq!(fresh(&sup, id).await, Some(2));
+        report(0);
+        assert_eq!(fresh(&sup, id).await, Some(0));
+        roster_change(&rt, id, generation, "Bob", true);
+        assert_eq!(fresh(&sup, id).await, Some(1));
     }
 
     // REST 서버는 포트에 붙어 보기만 한다 (요청을 보내면 서버 로그에 접근 줄이 1분마다 남는다)

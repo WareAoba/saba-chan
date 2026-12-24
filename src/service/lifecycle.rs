@@ -479,7 +479,7 @@ pub(crate) async fn stop_idle_servers_at(state: &IPCServer, now: u64) {
             }
             // 켠 시각을 모르는 서버(다시 붙은 뒤 추적표에 없는 것)는 켠 직후가 아니라고 본다
             let started = started.unwrap_or_default();
-            let count = players::get(&supervisor.runtime, &instance.id).map(|c| c.online);
+            let count = players::for_stop(&supervisor.runtime, &instance.id);
             if let Some(minutes) = idle::observe(&instance.id, idle::rule_of(instance), started, count, now) {
                 due.push((instance.id.clone(), minutes, started));
             }
@@ -488,7 +488,8 @@ pub(crate) async fn stop_idle_servers_at(state: &IPCServer, now: u64) {
     };
     for (id, minutes, started) in due {
         // 그사이 누가 들어왔으면 끄지 않는다
-        if players::get(&runtime, &id).map(|c| c.online) != Some(0) {
+        if players::for_stop(&runtime, &id) != Some(0) {
+            idle::forget(&id);
             continue;
         }
         tracing::info!("Stopping '{}': no players for {} minutes", id, minutes);

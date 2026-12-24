@@ -67,6 +67,15 @@ def status(config):
     return {"status": "running", "message": "Mock server is running"}
 
 
+def player_count(config):
+    """콘솔 명단과 별도로 게임이 보고하는 인원과 정원."""
+    path = os.path.join(config["working_dir"], "players.json")
+    if not os.path.isfile(path):
+        return {"success": True}
+    with open(path, encoding="utf-8") as f:
+        return {"success": True, **json.load(f)}
+
+
 def configure(config):
     """설정 적용 — mock: 항상 성공"""
     settings = config.get("settings", {})
@@ -155,6 +164,7 @@ if __name__ == "__main__":
         "get_launch_command": get_launch_command,
         "stop": stop,
         "status": status,
+        "player_count": player_count,
         "configure": configure,
         "import_settings": import_settings,
         "command": command,
