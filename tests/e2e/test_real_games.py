@@ -16,8 +16,10 @@ pytestmark = [pytest.mark.network, pytest.mark.slow]
 MC_DONE = r"Done \([^)]+\)!"
 
 
-def _provision(daemon: Daemon, name: str, module: str, port: int, timeout: float, *, accept_agreements=(), **settings) -> str:
+def _provision(daemon: Daemon, name: str, module: str, port: int, timeout: float, *, accept_agreements=(), version=None, **settings) -> str:
     body = {"name": name, "module_name": module, "port": port, "module_settings": settings}
+    if version:
+        body["version"] = version
     if accept_agreements:
         body["accept_agreements"] = list(accept_agreements)
     iid = daemon.api.ok("POST", "/api/instances", body, timeout=60)["id"]
@@ -86,3 +88,22 @@ def test_zomboid_real_install_run_stop(daemon, game_ports):
     daemon.stop_instance(iid, timeout=300)
     daemon.wait_status(iid, "stopped", timeout=300)
     time.sleep(1)
+
+
+def test_terraria_real_install_command_save_and_restart(daemon, game_ports):
+    _enable_extensions(daemon, "xna")
+    iid = _provision(
+        daemon, "terra", "terraria", game_ports[0], 900,
+        version="1.4.6.2", ip="127.0.0.1", upnp=False, world_name="rc3world",
+        autocreate="1", language="en-US",
+    )
+    for command, expected in [("time", "Time:"), ("version", "Terraria Server v1.4.6.2")]:
+        daemon.start_instance(iid)
+        daemon.wait_console(iid, r"Server started", timeout=480)
+        reply = daemon.command(iid, command)
+        assert reply["outcome"] == "confirmed" and expected in reply["data"]["response"], reply
+        daemon.stop_instance(iid, timeout=120)
+        daemon.wait_status(iid, "stopped", timeout=120)
+        assert daemon.exit_events(iid)[-1]["kind"] in ("user_stop", "in_game_stop")
+        worlds = list(daemon.sb.data.rglob("rc3world.wld"))
+        assert len(worlds) == 1 and worlds[0].stat().st_size > 0, worlds
