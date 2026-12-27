@@ -1,7 +1,7 @@
 {
   "name": "saba-chan-gui",
   "type": "module",
-  "version": "0.1.14-rc.2",
+  "version": "0.1.14-rc.3",
   "description": "Saba-chan - Modular Game Server Management GUI",
   "author": "WareAoba",
   "engines": {
