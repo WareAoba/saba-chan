@@ -285,12 +285,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: WareAoba/saba-chan-modules
-          ref: ${{ steps.refs.outputs.saba-chan-modules }}
+          ref: c1af8e918e42c464a332f0a5b0c628cefe39dbcd
           path: .addons/modules
       - uses: actions/checkout@v7
         with:
           repository: WareAoba/saba-chan-extensions
-          ref: ${{ steps.refs.outputs.saba-chan-extensions }}
+          ref: 365a1cc314e7c716a0e2bbe006ecd022aa234c83
           path: .addons/extensions
       - uses: actions/setup-python@v7
         with:
@@ -328,12 +328,14 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: WareAoba/saba-chan-modules
+          ref: c1af8e918e42c464a332f0a5b0c628cefe39dbcd
           path: .e2e-deps/saba-chan-modules
           persist-credentials: false
       - &e2e-extensions
         uses: actions/checkout@v7
         with:
           repository: WareAoba/saba-chan-extensions
+          ref: 365a1cc314e7c716a0e2bbe006ecd022aa234c83
           path: .e2e-deps/saba-chan-extensions
           persist-credentials: false
 
