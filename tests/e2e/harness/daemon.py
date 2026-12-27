@@ -244,6 +244,9 @@ class Daemon:
         except E2EError as exc:
             raise E2EError(f"{exc}\n--- 콘솔 끝부분 ---\n" + "\n".join(seen[-30:])) from None
 
+    def command(self, iid: str, command: str, **args) -> dict:
+        return self.api.ok("POST", f"/api/instance/{iid}/command", {"mode": "form", "command": command, "args": args}, expect=(200,))
+
     def stdin(self, iid: str, command: str) -> dict:
         return self.api.ok("POST", f"/api/instance/{iid}/stdin", {"command": command})
 

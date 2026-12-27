@@ -44,7 +44,8 @@ def test_minecraft_real_install_run_stop(daemon, game_ports, server_type):
     daemon.start_instance(iid)
     # 첫 실행은 월드를 만들고, Fabric은 바닐라 jar와 라이브러리를 더 받는다
     daemon.wait_console(iid, MC_DONE, timeout=600)
-    reply = daemon.stdin(iid, "list")
+    reply = daemon.command(iid, "list")
+    assert reply["outcome"] == "confirmed", reply
     assert "players online" in reply["data"]["response"], reply
     daemon.stop_instance(iid, timeout=180)
     daemon.wait_status(iid, "stopped", timeout=180)
