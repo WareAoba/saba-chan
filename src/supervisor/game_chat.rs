@@ -10,6 +10,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 /// 이벤트에 싣는 본문의 최대 길이 (문자)
 const MESSAGE_MAX: usize = 300;
@@ -132,28 +133,62 @@ pub fn outgoing(name: &str, text: &str) -> Option<(String, String)> {
     (!name.is_empty() && !text.is_empty()).then_some((name, text))
 }
 
-/// 인스턴스별로 게임에 보낸 이름·본문과 보낸 때
-type Sent = Mutex<HashMap<String, Vec<(String, String, std::time::Instant)>>>;
+struct Echo {
+    id: u64,
+    name: String,
+    text: String,
+    sent_at: Option<Instant>,
+}
+
+impl Echo {
+    fn active(&self, now: Instant) -> bool {
+        self.sent_at.is_none_or(|at| now.saturating_duration_since(at).as_secs() < ECHO_SECS)
+    }
+}
+
+type Sent = Mutex<HashMap<String, Vec<Echo>>>;
 
 fn sent() -> &'static Sent {
     static SENT: OnceLock<Sent> = OnceLock::new();
     SENT.get_or_init(Default::default)
 }
 
-/// 게임으로 보낸 이름·본문을 기억한다 (`is_echo`가 그 메아리를 거른다)
-pub fn remember_sent(instance_id: &str, name: &str, text: &str) {
-    let mut sent = sent().lock().unwrap_or_else(|e| e.into_inner());
-    let list = sent.entry(instance_id.to_string()).or_default();
-    list.retain(|(_, _, at)| at.elapsed().as_secs() < ECHO_SECS);
-    list.push((name.to_string(), text.to_string(), std::time::Instant::now()));
+/// 콘솔에 먼저 찍힐 수 있어 호출 전에 등록한다. 30초는 전송 성공부터 센다.
+#[must_use]
+pub struct PendingChat<'a> {
+    instance_id: &'a str,
+    id: u64,
+    delivered: bool,
 }
 
-/// 게임에 보내지 못한 글의 기억을 지운다 (같은 남의 채팅을 메아리로 거르지 않게)
-pub fn forget_sent(instance_id: &str, name: &str, text: &str) {
+pub fn remember_sent<'a>(instance_id: &'a str, name: &str, text: &str) -> PendingChat<'a> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut sent = sent().lock().unwrap_or_else(|e| e.into_inner());
-    let Some(list) = sent.get_mut(instance_id) else { return };
-    if let Some(i) = list.iter().rposition(|(n, t, _)| n == name && t == text) {
-        list.remove(i);
+    let list = sent.entry(instance_id.to_string()).or_default();
+    let now = Instant::now();
+    list.retain(|echo| echo.active(now));
+    list.push(Echo { id, name: name.to_string(), text: text.to_string(), sent_at: None });
+    PendingChat { instance_id, id, delivered: false }
+}
+
+impl PendingChat<'_> {
+    pub fn delivered(mut self) {
+        self.delivered = true;
+    }
+}
+
+impl Drop for PendingChat<'_> {
+    fn drop(&mut self) {
+        let mut sent = sent().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(list) = sent.get_mut(self.instance_id) else { return };
+        // 이미 걸러 낸 메아리는 되살리지 않는다. 실패·취소도 이 호출의 기록만 지운다.
+        let Some(i) = list.iter().position(|echo| echo.id == self.id) else { return };
+        if self.delivered {
+            list[i].sent_at = Some(Instant::now());
+        } else {
+            list.remove(i);
+        }
     }
 }
 
@@ -161,14 +196,18 @@ pub fn forget_sent(instance_id: &str, name: &str, text: &str) {
 /// (테라리아 `say`처럼 서버 이름으로 찍는 게임), 쓴 사람이 보낸 이름이고 본문이 같다(이름을 따로 찍는 게임).
 /// 본문 일부만 같거나 다른 사람이 같은 말을 한 채팅은 거르지 않는다. 맞으면 그 기억은 지운다
 pub fn is_echo(instance_id: &str, player: &str, message: &str) -> bool {
+    is_echo_at(instance_id, player, message, Instant::now())
+}
+
+fn is_echo_at(instance_id: &str, player: &str, message: &str, now: Instant) -> bool {
     let mut sent = sent().lock().unwrap_or_else(|e| e.into_inner());
     let Some(list) = sent.get_mut(instance_id) else { return false };
-    list.retain(|(_, _, at)| at.elapsed().as_secs() < ECHO_SECS);
+    list.retain(|echo| echo.active(now));
     let message = message.trim();
     let same = |name: &str, text: &str| {
         (player.trim() == name && message == text) || message.strip_prefix(name).and_then(|m| m.strip_prefix(": ")) == Some(text)
     };
-    match list.iter().position(|(name, text, _)| same(name, text)) {
+    match list.iter().position(|echo| same(&echo.name, &echo.text)) {
         Some(i) => {
             list.remove(i);
             true
@@ -252,18 +291,50 @@ mod tests {
 
     #[test]
     fn a_sent_chat_coming_back_from_the_console_is_not_forwarded_again() {
-        remember_sent("echo-a", "김치", "hi");
+        remember_sent("echo-a", "김치", "hi").delivered();
         assert!(!is_echo("echo-b", "Server", "김치: hi"), "other servers are not affected");
         assert!(!is_echo("echo-a", "Server", "this is a different message"), "someone else's chat that only contains it is kept");
         assert!(!is_echo("echo-a", "Steve", "hi"), "someone else saying the same words is kept");
         assert!(is_echo("echo-a", "Server", "김치: hi"));
         assert!(!is_echo("echo-a", "Server", "김치: hi"), "only once");
-        remember_sent("echo-a", "김치", "hi");
+        remember_sent("echo-a", "김치", "hi").delivered();
         assert!(is_echo("echo-a", "김치", "hi"), "games that print the name apart");
         assert!(!is_echo("echo-a", "Server", "김치: hi"), "one echo per sent chat");
-        remember_sent("echo-a", "김치", "hi");
-        forget_sent("echo-a", "김치", "hi");
+        drop(remember_sent("echo-a", "김치", "hi"));
         assert!(!is_echo("echo-a", "김치", "hi"), "a chat that never reached the game has no echo");
+    }
+
+    #[test]
+    fn a_slow_send_keeps_its_echo_until_the_module_returns() {
+        let pending = remember_sent("slow-chat", "Kim", "hi");
+        let later = Instant::now() + std::time::Duration::from_secs(ECHO_SECS + 1);
+        assert!(is_echo_at("slow-chat", "Server", "Kim: hi", later));
+        pending.delivered();
+        assert!(!is_echo("slow-chat", "Server", "Kim: hi"));
+    }
+
+    #[test]
+    fn cancellation_and_expiry_only_remove_the_matching_send() {
+        let first = remember_sent("two-sends", "Kim", "hi");
+        remember_sent("two-sends", "Kim", "hi").delivered();
+        drop(first);
+        let before_expiry = Instant::now() + std::time::Duration::from_secs(ECHO_SECS - 1);
+        assert!(is_echo_at("two-sends", "Kim", "hi", before_expiry));
+        assert!(!is_echo("two-sends", "Kim", "hi"));
+
+        let cancelled = remember_sent("overlap", "Kim", "hi");
+        let in_flight = remember_sent("overlap", "Kim", "hi");
+        drop(cancelled);
+        in_flight.delivered();
+        let expired = Instant::now() + std::time::Duration::from_secs(ECHO_SECS);
+        assert!(!is_echo_at("overlap", "Kim", "hi", expired));
+
+        let sending = remember_sent("expires", "Kim", "hi");
+        let later = Instant::now() + std::time::Duration::from_secs(ECHO_SECS + 1);
+        assert!(!is_echo_at("expires", "Steve", "hi", later));
+        sending.delivered();
+        let after = Instant::now() + std::time::Duration::from_secs(ECHO_SECS);
+        assert!(!is_echo_at("expires", "Kim", "hi", after));
     }
 
     #[test]

@@ -174,7 +174,17 @@ pub fn update_required(body: &Value, name: &str) -> Option<String> {
 
 /// 데몬이 영어 고정 문구만 주는 오류 코드: 사람에게는 코드의 현지화 안내를 첫 줄로 보인다
 fn localized_headline(code: &str) -> bool {
-    matches!(code, "isolation_unsupported" | "memory_limit_unsupported")
+    matches!(
+        code,
+        "isolation_unsupported"
+            | "memory_limit_unsupported"
+            | "command_failed"
+            | "backup_save_unconfirmed"
+            | "backup_save_rejected"
+            | "backup_offline_required"
+            | "command_unavailable"
+            | "invalid_argument"
+    )
 }
 
 /// 격리 없이 돌리는 동의로 풀리는 오류면 그 명령 (`component`: `module-<id>`·`ext-<id>`)
@@ -280,6 +290,28 @@ pub fn api_hint(code: &str, body: &Value) -> Option<String> {
         "backup_disk_full" => Some(t!("err.hint.backup_disk_full")),
         "autosave_not_resumed" => Some(t!("err.hint.autosave_not_resumed")),
         "backup_failed_autosave_off" => Some(t!("err.hint.backup_failed_autosave_off")),
+        "command_unavailable" => body["reason"]
+            .as_str()
+            .and_then(|reason| crate::i18n::try_t(&format!("run.reason.{reason}")))
+            .or_else(|| Some(t!("run.unavailable"))),
+        "invalid_argument" if matches!(body["rule"].as_str(), Some("pattern" | "quote" | "one_word")) => body["field"]
+            .as_str()
+            .map(|label| t!("run.invalid_format", label = label)),
+        "command_failed" => {
+            let reason = body
+                .pointer("/rejected/reason")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty() && body["sensitive"] != true);
+            Some(match reason {
+                Some(text) => format!(
+                    "{} · {}",
+                    t!("run.rejected"),
+                    crate::cmd::console::strip_terminal_controls(text)
+                ),
+                None => t!("run.rejected"),
+            })
+        }
+        "backup_offline_required" => Some(t!("err.hint.backup_offline_required")),
         "backup_save_rejected" => Some(t!("err.hint.backup_save_rejected")),
         "backup_save_unconfirmed" => Some(t!("err.hint.backup_save_unconfirmed")),
         // 켜진 서버를 묶는 사이 서버가 꺼져 그 백업을 지웠다
@@ -553,5 +585,48 @@ mod tests {
         assert!(lines[1].starts_with("commands.kick: ") && !lines[1].ends_with("too_many"), "reason is localized: {}", lines[1]);
         assert_eq!(lines[2], "input: something_new");
         assert_eq!(api_hint("validation_failed", &json!({})), None);
+    }
+    #[test]
+    fn instance_contract_localizes_save_and_command_rejections_once() {
+        crate::i18n::init("ko");
+        for code in [
+            "backup_save_unconfirmed",
+            "backup_save_rejected",
+            "backup_offline_required",
+            "command_failed",
+        ] {
+            let e = CliError::Api {
+                status: 422,
+                code: Some(code.to_string()),
+                message: "untranslated".into(),
+                body: serde_json::json!({"outcome":"rejected","rejected":{"reason":"not available"}}),
+            };
+            assert_ne!(e.headline(), "untranslated");
+            assert!(e.hint().is_none());
+            assert_eq!(e.to_json()["status"], 422);
+        }
+    }
+
+    #[test]
+    fn instance_contract_localizes_remote_pattern_and_availability_errors() {
+        crate::i18n::init("ko");
+        for (code, body) in [
+            (
+                "command_unavailable",
+                serde_json::json!({"reason":"unsupported_settings"}),
+            ),
+            (
+                "invalid_argument",
+                serde_json::json!({"field":"target","rule":"pattern"}),
+            ),
+        ] {
+            let e = CliError::Api {
+                status: 400,
+                code: Some(code.into()),
+                body,
+                message: "untranslated".into(),
+            };
+            assert_ne!(e.headline(), "untranslated");
+        }
     }
 }

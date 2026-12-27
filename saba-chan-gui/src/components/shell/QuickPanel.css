@@ -9,6 +9,7 @@ html[data-popup] body {
 }
 
 .quick-panel {
+    --qp-muted: color-mix(in oklab, var(--text-2) 60%, var(--text-1));
     --qp-bg: color-mix(in oklab, var(--bg-1-solid) 82%, transparent);
     --qp-faint: color-mix(in oklab, var(--text-1) 7%, transparent);
     --qp-border: color-mix(in oklab, var(--text-1) 12%, transparent);
@@ -61,6 +62,9 @@ html[data-popup] body {
 .quick-panel-head .status-chip {
     font-size: var(--fs-xs);
 }
+.quick-panel-head .tone-ok .status-chip-label {
+    color: var(--ok-ink);
+}
 
 .quick-panel-servers {
     list-style: none;
@@ -98,21 +102,32 @@ html[data-popup] body {
     white-space: nowrap;
 }
 .quick-panel-server-meta {
-    color: var(--text-3);
+    color: var(--qp-muted);
     font-size: var(--fs-xs);
     font-variant-numeric: tabular-nums;
 }
 .quick-panel-server-meta.failed {
-    color: var(--stop);
+    color: var(--stop-ink);
 }
 .quick-panel-server-action {
     --btn-height: 28px;
     width: 28px;
 }
+.quick-panel-server[data-status="running"] .quick-panel-server-action {
+    color: var(--stop-ink);
+    background: var(--stop-soft);
+}
+.quick-panel-server[data-status="stopped"] .quick-panel-server-action {
+    color: var(--ok-ink);
+    background: var(--ok-soft);
+}
+.quick-panel-server[data-status="starting"] .quick-panel-server-meta:not(.failed) {
+    color: var(--warn-ink);
+}
 
 .quick-panel-empty {
     padding: var(--sp-3);
-    color: var(--text-3);
+    color: var(--qp-muted);
     text-align: center;
 }
 
@@ -139,7 +154,7 @@ html[data-popup] body {
 .quick-panel-size-value {
     min-width: 40px;
     text-align: right;
-    color: var(--text-3);
+    color: var(--qp-muted);
     font-variant-numeric: tabular-nums;
 }
 
@@ -188,7 +203,7 @@ html[data-popup] body {
     --btn-padding: 0 var(--sp-2);
     --btn-font-size: var(--fs-xs);
     --btn-font-weight: 500;
-    color: var(--text-2);
+    color: var(--qp-muted);
 }
 .quick-panel-link:hover:not(:disabled) {
     color: var(--text-1);
@@ -196,7 +211,7 @@ html[data-popup] body {
 }
 .quick-panel-link.danger {
     margin-left: auto;
-    color: var(--stop);
+    color: var(--stop-ink);
 }
 .quick-panel-link.danger:hover:not(:disabled) {
     background: var(--stop-soft);

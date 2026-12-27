@@ -347,7 +347,7 @@
     "execute": "执行",
     "server_not_running_message": "必须运行服务器'{{name}}'才能执行命令。\n\n当前状态：{{status}}",
     "execution_failed": "命令执行失败",
-    "rejected": "服务器拒绝了命令",
+    "rejected": "服务器已拒绝",
     "success": "成功",
     "command_executed": "命令'{{command}}'已执行",
     "show_more": "再显示 {{count}} 个",
@@ -357,7 +357,27 @@
     "no_history": "没有执行过的命令",
     "no_matching_hints": "没有匹配的命令。将按输入原样发送",
     "type_to_filter": "输入命令或从列表中选择",
-    "via_console": "控制台"
+    "via_console": "控制台",
+    "server_commands": "服务器命令",
+    "plugins": "插件",
+    "refresh": "刷新命令列表",
+    "mode": "输入方式",
+    "form": "命令表单",
+    "raw": "原始控制台",
+    "search": "搜索命令或别名",
+    "no_match": "没有匹配的命令",
+    "private_input": "请在命令表单中输入敏感信息。",
+    "unavailable": "当前不可用",
+    "in_game_only": "仅限游戏内使用",
+    "unsupported_version": "此服务器版本不支持",
+    "unsupported_settings": "当前服务器设置下不可用",
+    "confirmed": "已确认生效",
+    "sent": "已发送 · 未确认生效",
+    "unchanged": "无变化",
+    "pattern": "输入格式",
+    "disabled": "已停用",
+    "incompatible": "不兼容",
+    "unverified": "未确认启用状态"
   },
   "server_status": {
     "unresponsive": "正在运行但没有响应：{{reason}}",
@@ -493,7 +513,8 @@
     "restart_now": "立即重启",
     "restart_later": "稍后",
     "install_backup_failed": "安装前备份 {{file}} 失败，未安装。请检查磁盘空间和同一文件夹中的 .bak 文件。",
-    "install_kept_backups": "无法还原的文件已保留安装前的副本：{{files}}"
+    "install_kept_backups": "无法还原的文件已保留安装前的副本：{{files}}",
+    "idle_stop_waiting": "等待确认在线人数 · 暂停自动停服"
   },
   "discord_bot": {
     "start_failed_toast": "Discord 机器人启动失败：{{error}}",
@@ -1617,7 +1638,7 @@
     "err_autosave_not_resumed": "备份已创建，但服务器自动保存恢复失败。请重启服务器。",
     "err_backup_failed_autosave_off": "备份失败，服务器自动保存也恢复失败。请重启服务器。",
     "err_backup_save_rejected": "服务器不接受保存命令，未备份。请停止服务器后再备份。",
-    "err_backup_save_unconfirmed": "服务器没有返回保存完成，未备份。请稍后重试，或停止服务器后再备份。",
+    "err_backup_save_unconfirmed": "无法确认保存完成 · 请停服后备份",
     "err_backup_server_stopped": "备份期间服务器停止，该备份已删除。请检查服务器状态后重新备份。",
     "kind_snapshot": "保留的游戏备份",
     "kind_game-snapshot": "游戏自动备份",
@@ -1688,7 +1709,9 @@
     "command_search": "查找命令",
     "command_none": "没有可选的命令",
     "command_danger_chip": "危险",
-    "close": "关闭"
+    "close": "关闭",
+    "err_backup_offline_required": "请先停止服务器再备份。",
+    "err_sensitive_command": "无法为包含敏感信息的命令设置计划。"
   },
   "chatbot": {
     "nav": "会说话的 Saba-chan",
@@ -2343,7 +2366,7 @@
   },
   "players": {
     "title": "玩家名单",
-    "desc": "添加或移除名字后，会立即应用到运行中的服务器。",
+    "desc": "添加或移除名称时会向服务器发送请求。",
     "desc_offline": "当前名单。服务器运行时可以添加或移除名字。",
     "kinds": "名单类型",
     "use_list": "启用{{list}}",
@@ -2358,7 +2381,10 @@
     "load_failed": "名单读取失败：{{error}}",
     "failed": "更改失败：{{error}}",
     "setting_failed": "设置保存失败：{{error}}",
-    "restart_to_apply": "重启服务器后生效。"
+    "restart_to_apply": "重启服务器后生效。",
+    "names_unavailable": "{{count}} 人在线 · 无法确认姓名",
+    "refresh": "刷新",
+    "stopped": "启动服务器后会显示在线玩家。"
   },
   "controllers": {
     "desc": "名单中的人可以启动、停止此服务器并使用所有命令。不看 Discord 等级。",
@@ -2796,7 +2822,11 @@
     "range_max": "{{max}} 及以下",
     "not_option": "{{label}}请输入 {{options}} 之一。收到的值：{{value}}",
     "not_boolean": "{{label}}请输入 true 或 false。收到的值：{{value}}",
-    "too_many": "此命令后面不接受任何内容。多余部分：{{value}}"
+    "too_many": "此命令后面不接受任何内容。多余部分：{{value}}",
+    "not_integer": "请为“{{label}}”输入整数。",
+    "word": "含空格的值会自动加上引号。",
+    "quoted": "自动添加引号。",
+    "rest": "包含空格的剩余文本"
   },
   "guides": {
     "title": "指南",
@@ -2804,19 +2834,16 @@
     "closed_toast": "指南已关闭。可在指南卡片中重新打开。",
     "first_run": "快速开始",
     "welcome_title": "你好，我是 Saba-chan！",
-    "welcome_body": "请先连接 Discord。",
-    "later": "稍后",
+    "welcome_body": "想在这台电脑上使用哪个服务器？",
+    "discord_optional": "你可以稍后再连接 Discord。",
     "connect_discord": "连接 Discord",
     "discord_linked": "已连接 Discord",
-    "fork_title": "服务器准备",
-    "fork_body": "已经在运营游戏服务器吗？",
-    "import_title": "导入现有服务器",
-    "import_desc": "保留世界、插件、模组和设置，交给 Saba-chan 管理。文件可以留在原位置。",
-    "import_go": "选择服务器文件夹",
     "new_title": "创建新服务器",
-    "new_desc": "选择游戏后，Saba-chan 会下载并安装服务器文件。",
-    "new_go": "新建",
-    "fork_note": "有多个时请逐个导入。之后也可以在添加服务器时导入。",
+    "new_desc": "选择游戏后，Saba-chan 会安装所需的文件。",
+    "new_go": "选择游戏",
+    "import_title": "导入现有服务器",
+    "import_desc": "关联现有的服务器文件夹，继续使用原来的世界和设置。",
+    "import_go": "选择服务器文件夹",
     "modules_title": "获取游戏模块",
     "modules_body": "模块是一个小文件，包含 Saba-chan 安装、启动、设置游戏服务器的方法。",
     "modules_load_failed": "模块列表获取失败。请在 Saba 存储中重试。",

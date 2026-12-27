@@ -70,6 +70,10 @@ const getCachedLanguage = () => {
     return 'en';
 };
 
+i18n.on('languageChanged', (language) => {
+    document.documentElement.lang = language;
+});
+
 // react-i18next 플러그인을 동기적으로 등록하고 초기화해야
 // React 렌더링 시점에 useTranslation 훅이 정상 동작함.
 // 캐시된 언어 파일을 다 읽으면 끝나는 약속을 내보내, 첫 렌더를 그 뒤로 미룬다(영어 깜빡임 방지)

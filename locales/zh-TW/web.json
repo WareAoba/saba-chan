@@ -1,4 +1,5 @@
 {
+  "startup_failed": "無法載入頁面。",
   "app_name": "Saba-chan 網頁版",
   "common_loading": "載入中…",
   "confirm": "確定",
@@ -81,6 +82,10 @@
     "agree": "同意{{name}}",
     "read_agreement": "查看原文",
     "empty": "尚無伺服器",
+    "empty_hint": "在這台電腦上建立你的第一個遊戲伺服器。",
+    "load_failed": "無法載入伺服器清單",
+    "load_failed_hint": "請稍後再試。\n若問題持續發生，請確認電腦上的 Saba-chan 是否正在執行。",
+    "refresh_failed": "無法更新伺服器清單。目前顯示上次取得的清單。",
     "back": "伺服器",
     "start": "啟動",
     "stop": "停止",

@@ -33,6 +33,8 @@
     "agreement_required": "{{names}}에 동의해야 서버를 시작할 수 있습니다. PC의 사바쨩에서 동의해 주세요.",
     "memory_limit_at_start": "시작 중 메모리 상한({{limit}} MiB)에 걸려 서버가 종료됐습니다. 상한을 램 설정보다 높이거나 비워 주세요.",
     "runner_missing": "saba-runner가 없어 관리형 시작을 할 수 없습니다. 이 서버의 관리형 시작을 끄거나 사바쨩을 다시 설치해 주세요.",
+    "backup_offline_required": "저장 완료를 확인할 수 없습니다. 서버를 정지한 뒤 백업해 주세요.",
+    "command_unavailable": "이 서버에서는 이 명령을 사용할 수 없습니다.",
     "backup_save_rejected": "서버가 저장 명령을 거절함",
     "backup_save_unconfirmed": "서버의 저장 완료 응답 없음",
     "backup_server_stopped": "백업 중 서버가 종료됨",

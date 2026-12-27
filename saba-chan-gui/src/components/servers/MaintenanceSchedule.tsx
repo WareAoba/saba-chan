@@ -5,6 +5,9 @@ import { useTranslation } from 'react-i18next';
 import { useInstanceCommands } from '../../hooks/useInstanceCommands';
 import type { Server } from '../../stores/useServerStore';
 import type { ApiBody, CommandInput as CommandInputDef } from '../../types/daemon';
+import { schedulingBlock } from '../../utils/commandReply';
+import { matchesCommand, schedulable, sensitiveCommand } from '../../utils/commandRisk';
+import { commandInputProps } from '../../utils/commandSyntax';
 import { subscribeDaemonEvents } from '../../utils/daemonEvents';
 import { safeShowToast } from '../../utils/helpers';
 import {
@@ -28,7 +31,7 @@ import {
     WEEKDAYS,
     weekdayLabel,
 } from '../../utils/schedule';
-import { commandText } from '../../utils/serverView';
+import { localizeCommands } from '../../utils/serverView';
 import CustomDropdown from '../CustomDropdown/CustomDropdown';
 import { Icon } from '../Icon';
 import { DateField, TimeField } from '../ui/DateTimePicker';
@@ -42,7 +45,7 @@ import { auditReason } from '../../utils/audit';
 import { errorText } from './maintenanceText';
 
 /** 모듈·익스텐션 명령 한 개 (입력 정의만 좁혀 읽는다) */
-type LocalCommand = ApiBody & { inputs?: CommandInputDef[] };
+type LocalCommand = ReturnType<typeof localizeCommands>[number];
 
 /** 예약 작업이 한 번 돈 기록 (데몬 `history`의 한 건) */
 interface TaskRun {
@@ -423,7 +426,7 @@ export function ScheduleCard({
                                             />
                                         </label>
                                     )}
-                                    {command?.inputs?.map((input) => (
+                                    {command && !sensitiveCommand(command) && command.inputs?.map((input) => (
                                         <CommandInput
                                             key={input.name}
                                             input={input}
@@ -432,6 +435,9 @@ export function ScheduleCard({
                                         />
                                     ))}
                                 </div>
+                                {command && !schedulable(command) && (
+                                    <p className="dc-field-error">{schedulingBlock(command, t)}</p>
+                                )}
                                 {command?.risk === 'danger' && (
                                     <p className="dc-field-error">
                                         <Icon name="alertTriangle" size="xs" /> {t('maintenance.command_danger')}
@@ -555,22 +561,6 @@ export function ScheduleCard({
     );
 }
 
-/** 명령과 입력에 모듈 locales 문구를 입힌다 (`mod_<모듈>:commands.<이름>`) */
-function localizeCommands(t: TFunction, moduleName: string, list: ApiBody[]): LocalCommand[] {
-    return list.map((c) => {
-        const ns = `mod_${moduleName}:commands.${c.name}.inputs`;
-        return {
-            ...c,
-            ...commandText(t, moduleName, c as Parameters<typeof commandText>[2]),
-            inputs: c.inputs?.map((input: CommandInputDef) => ({
-                ...input,
-                label: t(`${ns}.${input.name}.label`, { defaultValue: input.label || input.name }),
-                placeholder: t(`${ns}.${input.name}.placeholder`, { defaultValue: input.placeholder || '' }),
-            })),
-        };
-    });
-}
-
 /** 게임 명령 입력 하나 (module.toml `[[commands.fields.inputs]]`) */
 function CommandInput({
     input,
@@ -602,10 +592,8 @@ function CommandInput({
         <label className="mt-field">
             <span>{label}</span>
             <input
-                className={clsx('input', input.type === 'number' && 'mt-num')}
-                type={input.type === 'number' ? 'number' : 'text'}
-                min={input.min}
-                max={input.max}
+                className={clsx('input', (input.type === 'number' || input.type === 'integer') && 'mt-num')}
+                {...commandInputProps(input)}
                 value={value}
                 placeholder={input.placeholder || ''}
                 onChange={(e) => onChange(e.target.value)}
@@ -629,14 +617,7 @@ function CommandPicker({
     const { t } = useTranslation('gui');
     const [filter, setFilter] = useState('');
     const q = filter.trim().toLowerCase();
-    const list = commands.filter(
-        (c) =>
-            !q ||
-            c.name.toLowerCase().includes(q) ||
-            String(c.label || '')
-                .toLowerCase()
-                .includes(q),
-    );
+    const list = commands.filter((cmd) => matchesCommand(cmd, q));
     return (
         <Dialog
             open
@@ -667,13 +648,18 @@ function CommandPicker({
                                 <button
                                     type="button"
                                     className={clsx('saba-pick-item', { selected: c.name === current })}
+                                    disabled={!schedulable(c)}
                                     onClick={() => onPick(c)}
                                 >
                                     <span className="mt-picker-name">
                                         {c.label || c.name}
                                         {c.label && c.label !== c.name && <code>{c.name}</code>}
                                     </span>
-                                    {c.description && <span className="muted">{c.description}</span>}
+                                    {!schedulable(c) ? (
+                                        <span className="muted">{schedulingBlock(c, t)}</span>
+                                    ) : (
+                                        c.description && <span className="muted">{c.description}</span>
+                                    )}
                                     {c.risk === 'danger' && (
                                         <StatusChip tone="stop" label={t('maintenance.command_danger_chip')} />
                                     )}

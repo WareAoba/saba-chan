@@ -98,19 +98,50 @@ pub async fn get_schedule(Path(id): Path<String>, State(state): State<IPCServer>
             // 작업 시각(`at`·`date`)은 데몬 PC의 벽시계다: 다른 시간대에서 보는 화면이 그 차이를 알린다
             "utc_offset_minutes": local_now().offset().seconds() / 60,
         });
-        (body, supervisor.instance_store.instance_dir(&id), instance.schedule.clone())
+        (
+            body,
+            supervisor.instance_store.instance_dir(&id),
+            instance.schedule.clone(),
+        )
     };
     // 작업마다 최근 실행 기록 (새것부터, `scheduler::HISTORY_KEEP`건까지). 돈 적이 없으면 빈 배열. 파일은 잠금 밖에서 읽는다
-    let history = tokio::task::spawn_blocking(move || history_of(&dir, &id, &schedule)).await.unwrap_or_default();
+    let history = tokio::task::spawn_blocking(move || history_of(&dir, &id, &schedule))
+        .await
+        .unwrap_or_default();
     body["history"] = json!(history);
     Json(body).into_response()
 }
 
-pub async fn put_schedule(Path(id): Path<String>, State(state): State<IPCServer>, Json(mut body): Json<ScheduleBody>) -> Response {
+pub async fn put_schedule(
+    Path(id): Path<String>,
+    State(state): State<IPCServer>,
+    Json(mut body): Json<ScheduleBody>,
+) -> Response {
     // N일마다는 세기 시작할 날이 있어야 같은 날에 돈다: 없으면 오늘부터
     let today = local_now().date().to_string();
-    for task in body.schedule.iter_mut().filter(|t| t.every_days.is_some() && t.start_date.is_none()) {
+    for task in body
+        .schedule
+        .iter_mut()
+        .filter(|t| t.every_days.is_some() && t.start_date.is_none())
+    {
         task.start_date = Some(today.clone());
+    }
+    // 인스턴스 명령을 찾을 때는 훅을 부를 수 있다. 쓰기 잠금을 잡기 전에 명령마다 한 번만 조회한다.
+    let mut definitions = std::collections::HashMap::new();
+    for name in body
+        .schedule
+        .iter()
+        .filter(|t| t.action == TaskAction::Command)
+        .filter_map(|t| t.command.as_deref())
+    {
+        if definitions.contains_key(name) || name.is_empty() || name.contains(char::is_whitespace) {
+            continue;
+        }
+        let mut list = match crate::service::command::catalog(&state, &id, Some(name), false).await {
+            Ok(list) => list,
+            Err(err) => return err.into_response(),
+        };
+        definitions.insert(name, list["commands"].as_array_mut().and_then(|items| items.pop()));
     }
     let mut supervisor = state.supervisor.write().await;
     let Some(mut instance) = supervisor.instance_store.get(&id).cloned() else {
@@ -125,6 +156,28 @@ pub async fn put_schedule(Path(id): Path<String>, State(state): State<IPCServer>
     let mut problems = Vec::new();
     for (i, task) in body.schedule.iter().enumerate() {
         let mut p = task.problems();
+        if task.action == TaskAction::Command && !instance.schedule.contains(task) {
+            // 별명은 언어가 바뀌면 다른 명령이 될 수 있으므로 예약에는 목록이 준 이름만 저장한다.
+            match task
+                .command
+                .as_deref()
+                .and_then(|name| definitions.get(name))
+                .and_then(Option::as_ref)
+            {
+                None => p.push("schedule needs a registered command name".into()),
+                Some(cmd) if cmd["sensitive"] == true => p.push("credentials cannot be stored in a schedule".into()),
+                Some(cmd) if cmd["method"] == "in_game" => p.push("this command needs a game client".into()),
+                Some(cmd) if task.enabled => {
+                    let inputs =
+                        serde_json::from_value::<Vec<crate::module_loader::CommandInput>>(cmd["inputs"].clone());
+                    let args = crate::commands::Args::Named(task.args.clone().unwrap_or_default());
+                    if !inputs.is_ok_and(|inputs| crate::commands::bind(&inputs, &args).is_ok()) {
+                        p.push("invalid command arguments".into());
+                    }
+                }
+                _ => {}
+            }
+        }
         if task.action == TaskAction::Backup && !can_backup {
             p.push("this module does not support backups".into());
         }
@@ -322,7 +375,7 @@ mod tests {
     #[tokio::test]
     async fn new_schedule_actions_are_checked_against_the_module_and_discord() {
         let module = format!(
-            "{NO_BACKUP}\n[[commands.fields]]\nname = \"say\"\nrisk = \"safe\"\n\n[[commands.fields]]\nname = \"wipe\"\nrisk = \"danger\"\n\n[[commands.fields]]\nname = \"op\"\nrisk = \"safe\"\nremote = false\n"
+            "{NO_BACKUP}\n[[commands.fields]]\nname = \"say\"\nrisk = \"safe\"\n\n[[commands.fields]]\nname = \"wipe\"\nrisk = \"danger\"\n\n[[commands.fields]]\nname = \"account\"\ninputs = [{{name = \"code\",type = \"password\"}}]\n\n[[commands.fields]]\nname = \"op\"\nrisk = \"safe\"\nremote = false\n"
         );
         let (state, id, _tmp) = server_with(&module, None).await;
         let put = |body: Value| {
@@ -336,15 +389,45 @@ mod tests {
         let remote = |body: Value| crate::audit::with_origin(crate::audit::Origin::new("discord"), put(body));
         let cmd = |name: &str| json!({ "action": "command", "at": "04:00", "weekdays": ["mon"], "command": name });
 
+        let mut secret = cmd("account");
+        secret["args"] = json!({"code":"synthetic"});
+        assert_eq!(put(json!({"schedule":[secret]})).await, StatusCode::BAD_REQUEST);
+        assert!(state
+            .supervisor
+            .read()
+            .await
+            .instance_store
+            .get(&id)
+            .unwrap()
+            .schedule
+            .is_empty());
+
         // 저장 명령이 없는 모듈은 저장 작업을 받지 않는다
-        assert_eq!(put(json!({ "schedule": [{ "action": "save", "at": "04:00" }] })).await, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            put(json!({ "schedule": [{ "action": "save", "at": "04:00" }] })).await,
+            StatusCode::BAD_REQUEST
+        );
         // 위험하거나 모르는 명령은 이 PC에서만
         assert_eq!(remote(json!({ "schedule": [cmd("say")] })).await, StatusCode::OK);
-        assert_eq!(remote(json!({ "schedule": [cmd("wipe")] })).await, StatusCode::BAD_REQUEST);
-        assert_eq!(remote(json!({ "schedule": [cmd("nope")] })).await, StatusCode::BAD_REQUEST);
-        assert_eq!(remote(json!({ "schedule": [cmd("op")] })).await, StatusCode::BAD_REQUEST, "not for Discord");
+        assert_eq!(
+            remote(json!({ "schedule": [cmd("wipe")] })).await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            remote(json!({ "schedule": [cmd("nope")] })).await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            remote(json!({ "schedule": [cmd("op")] })).await,
+            StatusCode::BAD_REQUEST,
+            "not for Discord"
+        );
         assert_eq!(put(json!({ "schedule": [cmd("wipe")] })).await, StatusCode::OK);
-        assert_eq!(remote(json!({ "schedule": [cmd("wipe")] })).await, StatusCode::OK, "resending what this PC set");
+        assert_eq!(
+            remote(json!({ "schedule": [cmd("wipe")] })).await,
+            StatusCode::OK,
+            "resending what this PC set"
+        );
 
         // 공지·저장이 돌릴 명령도 같은 규칙이다: 디스코드에 내보내지 않는 명령이면 원격에서 예약하지 못한다
         let hidden = format!(

@@ -112,6 +112,9 @@ SINCE = {
     "COMPACT_OBJECT_HEADERS": "0.1.14-beta.4",
     "safe_name": "0.1.14-beta.4",
     "load_extension": "0.1.14-beta.4",
+    "module_manifest": "0.1.14-rc.2",
+    "setting_fields": "0.1.14-rc.2",
+    "version_matches": "0.1.14-rc.2",
 }
 
 
@@ -634,7 +637,7 @@ def load_setting_types(module_dir):
 
     type이 없으면 데몬과 같게 "text"로 본다. 파일이 없거나 파싱할 수 없으면 {}.
     """
-    fields = _module_toml(module_dir).get("settings", {}).get("fields", [])
+    fields = module_manifest(module_dir).get("settings", {}).get("fields", [])
     return {f["name"]: f.get("type", "text") for f in fields if isinstance(f, dict) and "name" in f}
 
 
@@ -670,7 +673,7 @@ def coerce_setting(value, field_type):
 _MODULE_TOML = {}
 
 
-def _module_toml(module_dir):
+def module_manifest(module_dir):
     """모듈의 module.toml (dict). 없거나 읽지 못하면 {}. 한 호출 안에서 여러 번 물어도 파일이 그대로면 한 번만 읽는다"""
     path = Path(module_dir) / "module.toml"
     try:
@@ -684,15 +687,40 @@ def _module_toml(module_dir):
         return {}
 
 
-def _setting_fields(module_dir):
-    fields = _module_toml(module_dir).get("settings", {}).get("fields", [])
-    return [f for f in fields if isinstance(f, dict) and isinstance(f.get("name"), str)]
+def setting_fields(module_dir, *, version=None):
+    """이 버전에 적용되는 설정 선언을 반환한다."""
+    fields = module_manifest(module_dir).get("settings", {}).get("fields", [])
+    return [f for f in fields if isinstance(f, dict) and isinstance(f.get("name"), str)
+            and version_matches(f.get("versions"), version)]
 
 
-def setting_file_keys(module_dir):
+def version_matches(versions, version):
+    """데몬의 versions 비교와 같은 규칙. 미확인 버전이면 기존 키를 보존한다."""
+    if not versions or not version:
+        return True
+    head = re.split(r"[-+_ ]", str(version).strip(), maxsplit=1)[0]
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", head):
+        return True
+    installed = tuple(map(int, head.split(".")))
+    for part in str(versions).replace(",", " ").split():
+        match = re.fullmatch(r"(<=|>=|<|>|=)([0-9]+(?:\.[0-9]+)*)", part)
+        if not match:
+            raise ValueError(f"invalid versions: {versions!r}")
+        op, number = match.groups()
+        target = tuple(map(int, number.split(".")))
+        width = max(len(installed), len(target))
+        left = installed + (0,) * (width - len(installed))
+        right = target + (0,) * (width - len(target))
+        if not {"<": left < right, "<=": left <= right, "=": left == right, ">=": left >= right, ">": left > right}[op]:
+            return False
+    return True
+
+
+def setting_file_keys(module_dir, *, version=None):
     """module.toml `[[settings.fields]] file_key`: {설정 이름: 게임 설정 파일의 키}.
     이름과 파일 키를 한 곳(module.toml)에만 적는다. file_key가 없는 설정은 파일에 쓰지 않는다"""
-    return {f["name"]: f["file_key"] for f in _setting_fields(module_dir) if isinstance(f.get("file_key"), str) and f["file_key"]}
+    return {f["name"]: f["file_key"] for f in setting_fields(module_dir, version=version)
+            if isinstance(f.get("file_key"), str) and f["file_key"]}
 
 
 def format_setting(value, *, true="true", false="false", name=""):
@@ -707,30 +735,30 @@ def format_setting(value, *, true="true", false="false", name=""):
     return text
 
 
-def settings_to_file(module_dir, settings, *, true="true", false="false"):
+def settings_to_file(module_dir, settings, *, true="true", false="false", version=None):
     """설정 화면 값 {이름: 값} → {파일 키: 문자열}. file_key가 없는 설정과 None 값은 뺀다"""
-    keys = setting_file_keys(module_dir)
+    keys = setting_file_keys(module_dir, version=version)
     return {keys[name]: format_setting(value, true=true, false=false, name=name)
             for name, value in (settings or {}).items() if name in keys and value is not None}
 
 
-def setting_defaults_to_file(module_dir, *, true="true", false="false"):
+def setting_defaults_to_file(module_dir, *, true="true", false="false", version=None):
     """새 서버의 설정 파일 값: module.toml 설정 기본값 {파일 키: 문자열} (0.1.14). 기본값을 module.toml 한 곳에만 둔다"""
-    return settings_to_file(module_dir, {f["name"]: f["default"] for f in _setting_fields(module_dir) if "default" in f},
-                            true=true, false=false)
+    return settings_to_file(module_dir, {f["name"]: f["default"] for f in setting_fields(module_dir) if "default" in f},
+                            true=true, false=false, version=version)
 
 
 def setting_default(module_dir, name):
     """설정 칸의 기본값: module.toml `[[settings.fields]] default` (0.1.14-beta.4). 없으면 None. 기본값을 module.toml 한 곳에만 둔다"""
-    return next((f.get("default") for f in _setting_fields(module_dir) if f["name"] == name), None)
+    return next((f.get("default") for f in setting_fields(module_dir) if f["name"] == name), None)
 
 
-def settings_from_file(module_dir, values, *, true="true", false="false", case_insensitive=False):
+def settings_from_file(module_dir, values, *, true="true", false="false", case_insensitive=False, version=None):
     """게임 설정 파일 값 {파일 키: 문자열} → {설정 이름: 화면 형식}. 타입은 module.toml을 따른다.
     boolean은 true/false 표기가 맞을 때만 넣는다(모르는 표기는 짐작하지 않고 뺀다)"""
-    fields = {f["name"]: f.get("type", "text") for f in _setting_fields(module_dir)}
+    fields = {f["name"]: f.get("type", "text") for f in setting_fields(module_dir)}
     fold = (lambda k: k.lower()) if case_insensitive else (lambda k: k)
-    by_key = {fold(key): name for name, key in setting_file_keys(module_dir).items()}
+    by_key = {fold(key): name for name, key in setting_file_keys(module_dir, version=version).items()}
     out = {}
     for key, raw in (values or {}).items():
         name = by_key.get(fold(key))
@@ -879,7 +907,7 @@ def remote_access_values(module_dir, config=None):
     """사바쨩이 정하는 원격 접속 값 {게임 설정 파일 키: 값} (0.1.14-beta.2). module.toml `[remote_access]`에만 적는다:
     `forced`는 늘 그 값, `[remote_access.rcon]`은 `rcon_access(config)`가 있으면 `on` 값과 `port`·`password` 키에
     데몬이 준 값, 없으면 `off` 값. 설정 저장(configure)·첫 설치·실행 전이 모두 이 값을 쓴다"""
-    declared = _module_toml(module_dir).get("remote_access")
+    declared = module_manifest(module_dir).get("remote_access")
     if not isinstance(declared, dict):
         return {}
     values = dict(declared.get("forced") or {})
@@ -974,7 +1002,7 @@ def stop_timeout(config, module_dir=None, default=30):
     상한은 데몬의 호출 제한(stop_call_limit)보다 30초 앞이다"""
     value = config.get("stop_timeout")
     if value in (None, "") and module_dir:
-        value = _module_toml(module_dir).get("config", {}).get("stop_timeout")
+        value = module_manifest(module_dir).get("config", {}).get("stop_timeout")
     try:
         value = int(value)
     except (TypeError, ValueError):
@@ -1004,7 +1032,7 @@ def request_console(config, command, *, timeout=10):
 
 def stop_command(module_dir):
     """콘솔 정지 명령: module.toml `[config] stop_command`, 없으면 데몬과 같은 `stop` (0.1.14)"""
-    value = _module_toml(module_dir).get("config", {}).get("stop_command")
+    value = module_manifest(module_dir).get("config", {}).get("stop_command")
     return value if isinstance(value, str) and value else "stop"
 
 
@@ -1132,7 +1160,7 @@ def load_diagnose_rules(module_dir):
     """module.toml `[[diagnose]]` (code, severity, patterns) → 컴파일한 규칙 목록. 정규식은 대소문자를 가리지 않는다.
     틀린 정규식이 든 규칙은 그 규칙만 빼고 stderr에 알린다"""
     rules = []
-    for entry in _module_toml(module_dir).get("diagnose", []):
+    for entry in module_manifest(module_dir).get("diagnose", []):
         if not isinstance(entry, dict) or not isinstance(entry.get("code"), str):
             continue
         try:
@@ -1176,7 +1204,7 @@ def diagnose_log(config, module_dir, i18n, *, files=None):
     if not lines:
         candidates = list(files or [])
         if config.get("working_dir"):
-            declared = _module_toml(module_dir).get("launch", {}).get("diagnose_files") or []
+            declared = module_manifest(module_dir).get("launch", {}).get("diagnose_files") or []
             candidates += [safe_join(config["working_dir"], *name.split("/")) for name in declared]
         for path in candidates:
             lines = tail_lines(path)

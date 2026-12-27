@@ -26,6 +26,7 @@ export function ExtensionPageTabs({ page, onNavigate }: { page: string; onNaviga
                     key={p.id}
                     type="button"
                     className={clsx('appbar-tab', { active: page === p.id })}
+                    data-tooltip={p.label}
                     aria-current={page === p.id ? 'page' : undefined}
                     onClick={() => onNavigate(p.id)}
                 >
@@ -37,6 +38,7 @@ export function ExtensionPageTabs({ page, onNavigate }: { page: string; onNaviga
                 <button
                     type="button"
                     className={clsx('appbar-tab', { active: !!shownMore })}
+                    data-tooltip={shownMore ? shownMore.label : t('shell.nav_more')}
                     aria-current={shownMore ? 'page' : undefined}
                     aria-haspopup="menu"
                     onClick={(e) =>

@@ -364,7 +364,7 @@
     "attach_help": "已連接到 {{name}}。輸入指令，:help 查看說明，:q 離開（伺服器會繼續運作）。",
     "empty": "（無主控台輸出）",
     "following": "正在追蹤 {{name}}。按 Ctrl+C 停止。",
-    "meta_help": ":q 離開 · :commands 列出遊戲指令 · :start / :stop 啟動或停止伺服器 · 其他內容會當作遊戲指令送出",
+    "meta_help": ":q 離開 · :commands 列出遊戲指令 · :start / :stop 啟動或停止伺服器 · 其他內容會當作遊戲指令送出 · :raw 原樣傳送",
     "not_running": "{{name}} 已停止。顯示最近記錄，啟動後顯示新行。",
     "started": "── 伺服器已啟動 ──",
     "reattached": "── 常駐程式已重新連線（顯示最近的行） ──",
@@ -482,7 +482,8 @@
       "autosave_not_resumed": "備份已完成，但伺服器自動儲存重新開啟失敗。請重新啟動伺服器：saba-chan-cli restart <name>",
       "backup_failed_autosave_off": "備份失敗，伺服器自動儲存也重新開啟失敗。請重新啟動伺服器：saba-chan-cli restart <name>",
       "backup_save_rejected": "伺服器拒絕儲存指令，未備份。請停止伺服器後重新備份：saba-chan-cli stop <name>",
-      "backup_save_unconfirmed": "伺服器沒有儲存完成的回應，未備份。請稍後再試，或停止伺服器後備份：saba-chan-cli stop <name>",
+      "backup_save_unconfirmed": "無法確認儲存完成 · 請停服後備份",
+      "backup_offline_required": "請先停止伺服器再備份。",
       "backup_server_stopped": "備份期間伺服器已停止，該備份已刪除。請確認伺服器狀態後重新備份：saba-chan-cli backup <name>",
       "snapshot_not_found": "沒有遊戲建立的自動備份",
       "invalid_relay_url": "Server-chan 位址只能使用 https://（僅在這台電腦測試時，允許 localhost·127.0.0.1·[::1] 使用 http）",
@@ -698,9 +699,33 @@
     "out_of_range": "{{label}} 必須介於 {{min}} 到 {{max}} 之間。",
     "pick": "{{name}} 的指令",
     "raw_ok": "不在清單中的行會原樣送到主控台。",
-    "rejected": "伺服器拒絕了該指令",
-    "sent": "完成。",
-    "too_many_args": "參數過多。用法：{{usage}}"
+    "rejected": "伺服器已拒絕",
+    "sent": "已傳送 · 尚未確認套用",
+    "too_many_args": "參數過多。用法：{{usage}}",
+    "confirmed": "已確認套用",
+    "unchanged": "沒有變更",
+    "failed": "指令執行失敗",
+    "must_be_integer": "請為 {{label}} 輸入整數。",
+    "invalid_format": "請檢查 {{label}} 的格式。",
+    "server_commands": "伺服器指令",
+    "plugins": "外掛程式",
+    "risk_label": "風險",
+    "risk": {
+      "safe": "安全",
+      "caution": "注意",
+      "danger": "危險"
+    },
+    "unavailable": "無法使用",
+    "reason": {
+      "in_game_only": "僅限遊戲內使用",
+      "unsupported_version": "目前版本不支援",
+      "unsupported_settings": "目前設定不支援",
+      "server_not_running": "伺服器已停止",
+      "no_command_path": "沒有可傳送伺服器指令的連線。"
+    },
+    "console_mode": "原始主控台",
+    "form_mode": "指令表單 ▾",
+    "search": "搜尋指令或別名"
   },
   "server": {
     "checking_update": "正在檢查 {{name}} 的更新...",
@@ -1128,6 +1153,7 @@
       "notice.clear": "刪除所有通知"
     },
     "arg": {
+      "server.commands.search": "搜尋指令或別名",
       "module.maker.game": "第一個請求中的遊戲名稱",
       "perm.level.add.above": "放在此等級正上方（預設：所有者正下方）",
       "perm.level.move.above": "移到此等級正上方",
@@ -1734,7 +1760,7 @@
       "port": "常駐程式連接埠",
       "language": "語言"
     },
-    "keys_console": "Enter 送到伺服器 · ↑↓ 歷史 · Tab 補全指令 · PgUp/PgDn 捲動 · Esc 返回",
+    "keys_console": "Enter 送到伺服器 · ↑↓ 歷史 · Tab 補全指令 · PgUp/PgDn 捲動 · Esc 返回 · Ctrl+R 切換表單與原始輸入",
     "keys_running": "指令執行中 · Ctrl+C 停止 · F2 輸出 · 可繼續查看其他頁面",
     "choose": "選擇",
     "enter_text": "輸入",
@@ -1984,7 +2010,9 @@
   },
   "players": {
     "title": "{{server}}：{{count}} 人在線",
-    "none": "沒有玩家在線"
+    "none": "沒有玩家在線",
+    "missing": "{{count}} 人在線 · 無法確認所有玩家名稱",
+    "waiting": "正在確認線上人數"
   },
   "lists": {
     "title": "{{list}}：{{count}} 人",

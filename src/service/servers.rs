@@ -50,11 +50,16 @@ fn snapshot(
     (running, pid, start_time): (bool, Option<u32>, Option<u64>),
 ) -> InstanceSnapshot {
     let chat_patterns = module.as_ref().is_some_and(|m| !m.metadata.chat_patterns.is_empty());
-    let kick_on_join = module.as_ref().is_some_and(|m| m.metadata.kick_command.is_some() && !m.metadata.player_join_patterns.is_empty());
+    let kick_on_join = module
+        .as_ref()
+        .is_some_and(|m| m.metadata.kick_command.is_some() && !m.metadata.player_join_patterns.is_empty());
     let managed = supervisor.uses_managed_start(instance);
     let counts_players = module.as_ref().is_some_and(|m| {
-        m.metadata.players_function.is_some() || (managed && !m.metadata.player_join_patterns.is_empty() && !m.metadata.player_leave_patterns.is_empty())
+        m.metadata.players_function.is_some()
+            || (managed && !m.metadata.player_join_patterns.is_empty() && !m.metadata.player_leave_patterns.is_empty())
     });
+    let waiting =
+        counts_players && running && crate::supervisor::players::for_stop(&supervisor.runtime, &instance.id).is_none();
     InstanceSnapshot {
         info: ServerInfo {
             id: instance.id.clone(),
@@ -99,7 +104,8 @@ fn snapshot(
             kick_players: instance.kick_players.clone(),
             game_chat_supported: chat_patterns && managed,
             controllers_only_supported: kick_on_join && managed,
-            idle_stop_supported: counts_players,
+            idle_stop_supported: counts_players && !waiting,
+            idle_stop_waiting: waiting,
             idle_stopped: if running { None } else { crate::supervisor::idle::stopped(&instance.id) },
             revision: instance.settings_revision(),
             port_conflicts: vec![],
@@ -325,15 +331,17 @@ pub(crate) async fn players(state: &IPCServer, id: &str) -> Outcome {
         }
         sup.instance_call(id, &function)
     };
-    let mut call = match call {
+    let call = match call {
         Ok(c) => c,
         Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, "players_failed", e.to_string()),
     };
-    if let serde_json::Value::Object(cfg) = call.config_mut() {
-        cfg.insert("players_detail".to_string(), json!(true));
-    }
-    match call.timeout(crate::supervisor::players::CALL_TIMEOUT_SECS).run().await {
-        Ok(result) => match crate::supervisor::players::parse(&result) {
+    match crate::supervisor::players::query(&state.supervisor, id, call, true, false).await {
+        Ok(None) => fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "players_failed",
+            "Player query unavailable".into(),
+        ),
+        Ok(Some(result)) => match crate::supervisor::players::parse(&result) {
             Some(count) => {
                 let names: Vec<serde_json::Value> = result
                     .get("players")
@@ -376,6 +384,22 @@ pub(crate) async fn players(state: &IPCServer, id: &str) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn contract_idle_stop_waits_for_a_reliable_count_after_reattach() {
+        let manifest = "[module]\nname='plain'\nversion='1.0'\nentry='lifecycle.py'\n[extensions.saba-core]\nplayer_join_patterns=['(?P<name>.+) joined']\nplayer_leave_patterns=['(?P<name>.+) left']\n";
+        let (state, id, _tmp) = crate::service::backup::tests::server_with(manifest, None).await;
+        let sup = state.supervisor.read().await;
+        let instance = sup.instance_store.get(&id).unwrap();
+        let module = sup.module_loader.get_module("plain").unwrap();
+        let info = |running| snapshot(&sup, instance, Some(&module), (running, Some(1), None)).info;
+        assert!(info(false).idle_stop_supported);
+        assert!(!info(true).idle_stop_supported);
+        let generation = crate::supervisor::players::roster_start(&sup.runtime, &id);
+        assert!(info(true).idle_stop_supported);
+        crate::supervisor::players::roster_end(&sup.runtime, &id, generation);
+        assert!(!info(true).idle_stop_supported);
+    }
 
     /// 고치는 중인 설정 초안의 포트를 데몬이 확인한다: 초안을 저장 값에 덮어 자기 자신을 뺀 다른 서버(꺼진 서버 포함)와 비교하고,
     /// 아무것도 저장하지 않는다. 없는 서버는 404

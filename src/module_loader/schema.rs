@@ -45,6 +45,8 @@ pub struct ModuleMetadata {
     /// 조작 가능한 사람만 접속(`crate::controllers`)이 쓴다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kick_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kick_id_prefix: Option<String>,
     /// [backup] 월드·세이브 백업 선언. 없으면 이 모듈은 백업을 지원하지 않는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<ModuleBackup>,
@@ -119,6 +121,8 @@ pub struct ModuleMetadata {
     /// [extensions.saba-core] ready_patterns — 서버가 접속을 받기 시작할 때 콘솔에 찍히는 문구 (정규식). `instance.ready`용
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ready_patterns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_pattern: Option<String>,
     /// [extensions.saba-core] progress_patterns — 갱신마다 새 줄로 찍히는 진행 표시 (정규식). 러너가 단계마다 첫·마지막 줄로 접는다
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub progress_patterns: Vec<String>,
@@ -159,6 +163,11 @@ pub struct ModuleMetadata {
     /// [status] players — 켜진 서버의 접속자 수를 돌려주는 lifecycle 함수 (`supervisor::players`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub players_function: Option<String>,
+    /// 명시적 명단 조회와 재연결 복구에만 쓰는, 인수가 없는 선언된 콘솔 명령.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub players_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_name_pattern: Option<String>,
     /// [[diagnose]] 로그 진단 규칙. 데몬은 검사만 하고, 모듈 `diagnose_log()`가 공용 도우미
     /// `daemon_rcon.load_diagnose_rules`·`diagnose_lines`로 쓴다 (saba-core 0.1.11)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -299,6 +308,9 @@ impl ModulePermissions {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct ModuleBackup {
+    /// 실행 중에는 저장 완료를 확인할 수 없어 정지 후에만 백업한다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub offline_only: bool,
     /// 백업할 폴더·파일 (서버 작업 폴더 기준, 절대 경로 가능). `{설정 이름}`은 인스턴스 설정 값으로 바뀌고
     /// 값이 비면 그 경로는 빠진다. 없는 경로도 빠진다. 예: ["{level_name}", "{level_name}_nether"]
     #[serde(default)]
@@ -341,6 +353,36 @@ pub struct CommandAliasInfo {
 }
 
 impl ModuleMetadata {
+    /// 원문을 되풀이하는 콘솔은 선언에서 유도한 명령 머리와 모듈의 출력 형식을 함께 가린다.
+    pub(crate) fn log_redactions(&self) -> Vec<String> {
+        let Some(commands) = &self.commands else {
+            return Vec::new();
+        };
+        let mut rules = commands.redact_patterns.clone();
+        let mut heads = std::collections::BTreeSet::new();
+        for field in commands.fields.iter().filter(|f| f.is_sensitive()) {
+            heads.insert(regex::escape(&field.name));
+            heads.extend(field.console_heads.iter().map(|s| regex::escape(s)));
+            if let Some(head) = field
+                .console_template
+                .as_deref()
+                .and_then(|t| t.split_whitespace().next())
+            {
+                heads.insert(regex::escape(head));
+            }
+            if let Some(info) = self.command_aliases.get(&field.name) {
+                heads.extend(info.aliases.iter().map(|word| regex::escape(word)));
+            }
+        }
+        if !heads.is_empty() {
+            rules.push(format!(
+                r"(?i)^\s*/?(?:{})\s+(?P<secret>.+)$",
+                heads.into_iter().collect::<Vec<_>>().join("|")
+            ));
+        }
+        rules
+    }
+
     /// `[protocols] supported`에 이 프로토콜(`rest`·`rcon`·`stdin`)이 있는가
     pub fn supports_protocol(&self, protocol: &str) -> bool {
         self.protocols_supported.as_deref().unwrap_or(&[]).iter().any(|p| p == protocol)
@@ -476,6 +518,13 @@ pub struct ModuleCommands {
     /// 콘솔 답이 이 정규식과 맞으면 명령이 실패한 것이다 (`reason` 그룹이 있으면 그것이 이유). 채팅 답이 쓴다
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failure_patterns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchanged_patterns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redact_patterns: Vec<String>,
+    /// 인스턴스별 명령을 다시 읽어야 하는 파일·폴더 (작업 폴더 기준).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watch_paths: Vec<String>,
 }
 
 /// 콘솔 구문 하이라이팅 — 모듈별로 정의되는 로그 하이라이팅 규칙
@@ -509,7 +558,7 @@ pub struct HighlightRule {
     pub priority: i32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CommandField {
     pub name: String,
     pub label: String,
@@ -522,6 +571,9 @@ pub struct CommandField {
     /// 콘솔에 보낼 줄 (예: "kick {userid}"). 예전 이름 `rcon_template`
     #[serde(alias = "rcon_template")]
     pub console_template: Option<String>,
+    /// 모듈이 입력을 한 줄로 만들고 데몬이 전송할 때 허용하는 첫 낱말.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub console_heads: Vec<String>,
     /// 위험도: "safe" | "caution" | "danger". 없으면 "caution"으로 본다.
     /// 모델이 추론한 명령의 확인 정책이 이 값을 쓴다 (roadmap §10)
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -534,13 +586,27 @@ pub struct CommandField {
     /// 콘솔 답에서 값을 뽑는 정규식 (이름 있는 그룹). 맞으면 채팅 답이 모듈 locales `commands.<이름>.done`에 그 값을 넣는다
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_pattern: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub versions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible_when: Option<VisibleWhen>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_when: Option<VisibleWhen>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sensitive: bool,
+}
+
+impl CommandField {
+    pub fn is_sensitive(&self) -> bool {
+        self.sensitive || self.inputs.iter().any(CommandInput::is_password)
+    }
 }
 
 fn yes() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CommandInput {
     pub name: String,
     pub label: Option<String>,
@@ -558,6 +624,16 @@ pub struct CommandInput {
     /// 고를 수 있는 값 목록 (있으면 이 중 하나여야 한다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub syntax: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+}
+
+impl CommandInput {
+    pub fn is_password(&self) -> bool {
+        self.input_type.as_deref() == Some("password")
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -671,7 +747,8 @@ pub const SETTING_TYPES_V2: &[&str] = &["list", "multiline"];
 /// `visible_when`이 가리킬 수 없는 설정 타입 (값을 하나로 비교할 수 없다)
 pub(crate) const NOT_A_CONDITION: &[&str] = &["list", "multiline", "password", "file"];
 /// 명령 입력 `inputs[].type`으로 받는 값
-pub const COMMAND_INPUT_TYPES: &[&str] = &["text", "password", "number", "select", "boolean"];
+pub const COMMAND_INPUT_TYPES: &[&str] = &["text", "password", "number", "integer", "select", "boolean"];
+pub const COMMAND_SYNTAXES: &[&str] = &["word", "quoted", "rest"];
 
 /// 인스턴스 필드로도 저장되는 포트 설정 이름 (`ServerInstance::port`)
 pub const CORE_PORT_FIELDS: &[&str] = &["port"];

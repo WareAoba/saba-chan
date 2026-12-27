@@ -130,7 +130,13 @@ pub(crate) async fn record(
         let instance = sup.instance_store.find(key);
         let module = instance.and_then(|i| sup.module_loader.get_module(&i.module_name).ok()).map(|m| m.metadata);
         // 비밀 인자·설정값은 가려서 남긴다
-        let (command, args) = crate::audit::redact(module.as_deref(), instance, command, args);
+        // 서버나 모듈이 이미 사라졌으면 명령 인자의 공개 여부를 판별할 수 없다.
+        let (command, args) = if module.is_none() && matches!(action, "command" | "stdin") {
+            let head = command.and_then(|line| line.split_whitespace().next());
+            crate::audit::redact(None, instance, head, None)
+        } else {
+            crate::audit::redact(module.as_deref(), instance, command, args)
+        };
         match instance {
             Some(i) => (i.id.clone(), Some(i.name.clone()), command, args),
             None => (key.to_string(), None, command, args),
@@ -149,6 +155,15 @@ pub(crate) async fn record(
         ok,
         status: status.as_u16(),
         code: code.as_deref(),
+        outcome: if matches!(action, "command" | "stdin") {
+            match body.and_then(|b| b["outcome"].as_str()) {
+                Some(o @ ("sent" | "confirmed" | "unchanged" | "rejected" | "failed")) => Some(o),
+                _ if !ok => Some("failed"),
+                _ => None,
+            }
+        } else {
+            None
+        },
     });
 }
 

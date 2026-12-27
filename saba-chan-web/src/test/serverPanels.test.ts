@@ -50,16 +50,22 @@ describe('사바쨩 설정', () => {
 });
 
 describe('게임 명령', () => {
-    it('카탈로그에 모듈 정의를 입히고, 익스텐션 명령은 데몬이 위험하다고 한 것만 믿는다', () => {
+    it('데몬이 준 위험도와 실행 조건이 정적 기본값보다 앞선다', () => {
         const catalog = [
-            { name: 'kick', risk: 'caution' },
+            { name: 'kick', risk: 'caution', ready: false, reason: 'unsupported_version' },
             { name: 'wipe', source: 'extension', risk: 'caution' },
             { name: 'nuke', source: 'extension', risk: 'danger' },
         ];
         const own = [{ name: 'kick', risk: 'danger', inputs: [{ name: 'player' }] }];
         expect(mergeCommands(catalog as never, own as never)).toEqual([
-            { name: 'kick', risk: 'danger', inputs: [{ name: 'player' }] },
-            { name: 'wipe', source: 'extension', risk: undefined },
+            {
+                name: 'kick',
+                risk: 'caution',
+                inputs: [{ name: 'player' }],
+                ready: false,
+                reason: 'unsupported_version',
+            },
+            { name: 'wipe', source: 'extension', risk: 'caution' },
             { name: 'nuke', source: 'extension', risk: 'danger' },
         ]);
         expect(mergeCommands(null, own as never)).toBe(own);

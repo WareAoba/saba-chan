@@ -1,4 +1,5 @@
 {
+  "startup_failed": "画面を読み込めませんでした。",
   "app_name": "サバちゃんウェブ",
   "common_loading": "読み込み中…",
   "confirm": "OK",
@@ -80,7 +81,11 @@
     "agreements": "規約への同意",
     "agree": "{{name}} に同意",
     "read_agreement": "原文を見る",
-    "empty": "サーバーなし",
+    "empty": "まだサーバーがありません",
+    "empty_hint": "このPCに最初のゲームサーバーを作成しましょう。",
+    "load_failed": "サーバー一覧を取得できませんでした",
+    "load_failed_hint": "しばらくしてからもう一度お試しください。\n解決しない場合は、PCでサバちゃんが起動しているか確認してください。",
+    "refresh_failed": "サーバー一覧を更新できませんでした。前回取得した一覧を表示しています。",
     "back": "サーバー",
     "start": "起動",
     "stop": "停止",

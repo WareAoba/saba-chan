@@ -347,7 +347,7 @@
     "execute": "Exécuter",
     "server_not_running_message": "Le serveur '{{name}}' doit être en cours d'exécution pour exécuter des commandes.\n\nÉtat actuel : {{status}}",
     "execution_failed": "Échec de l'exécution de la commande",
-    "rejected": "Le serveur a refusé la commande",
+    "rejected": "Commande refusée par le serveur",
     "success": "Succès",
     "command_executed": "Commande '{{command}}' exécutée",
     "show_more": "Afficher {{count}} de plus",
@@ -357,7 +357,27 @@
     "no_history": "Aucune commande exécutée",
     "no_matching_hints": "Aucune commande correspondante. Envoyée telle quelle",
     "type_to_filter": "Tapez une commande ou choisissez dans la liste",
-    "via_console": "Console"
+    "via_console": "Console",
+    "server_commands": "Commandes du serveur",
+    "plugins": "Commandes des plugins",
+    "refresh": "Actualiser les commandes",
+    "mode": "Mode de saisie",
+    "form": "Formulaire",
+    "raw": "Console directe",
+    "search": "Rechercher une commande ou un alias",
+    "no_match": "Aucune commande correspondante",
+    "private_input": "Saisissez les valeurs sensibles dans le formulaire.",
+    "unavailable": "Indisponible pour le moment",
+    "in_game_only": "En jeu uniquement",
+    "unsupported_version": "Non pris en charge par cette version du serveur",
+    "unsupported_settings": "Indisponible avec la configuration actuelle du serveur",
+    "confirmed": "Application confirmée",
+    "sent": "Envoyée · non confirmée",
+    "unchanged": "Aucun changement",
+    "pattern": "Format de saisie",
+    "disabled": "Désactivé",
+    "incompatible": "Non compatible",
+    "unverified": "Activation non confirmée"
   },
   "server_status": {
     "unresponsive": "En cours d'exécution mais sans réponse : {{reason}}",
@@ -493,7 +513,8 @@
     "restart_now": "Redémarrer maintenant",
     "restart_later": "Plus tard",
     "install_backup_failed": "Installation annulée : échec de la sauvegarde de {{file}}. Vérifiez l'espace disque et les fichiers .bak du même dossier.",
-    "install_kept_backups": "Fichiers non restaurés, copies d'avant l'installation conservées : {{files}}"
+    "install_kept_backups": "Fichiers non restaurés, copies d'avant l'installation conservées : {{files}}",
+    "idle_stop_waiting": "En attente du nombre de joueurs · arrêt automatique suspendu"
   },
   "discord_bot": {
     "start_failed_toast": "Échec du démarrage du bot Discord : {{error}}",
@@ -1617,7 +1638,7 @@
     "err_autosave_not_resumed": "Sauvegarde créée, mais échec de la reprise de la sauvegarde auto du serveur. Redémarrez le serveur.",
     "err_backup_failed_autosave_off": "Échec de la sauvegarde et de la reprise de la sauvegarde auto du serveur. Redémarrez le serveur.",
     "err_backup_save_rejected": "Sauvegarde non faite : commande de sauvegarde refusée par le serveur. Arrêtez le serveur puis réessayez.",
-    "err_backup_save_unconfirmed": "Sauvegarde non faite : pas de confirmation de fin d'enregistrement du serveur. Réessayez dans un instant ou arrêtez le serveur avant de sauvegarder.",
+    "err_backup_save_unconfirmed": "Enregistrement non confirmé · arrêtez le serveur avant la sauvegarde.",
     "err_backup_server_stopped": "Serveur arrêté pendant la sauvegarde : sauvegarde supprimée. Vérifiez l'état du serveur puis recommencez.",
     "kind_snapshot": "Sauvegarde du jeu conservée",
     "kind_game-snapshot": "Sauvegarde auto du jeu",
@@ -1688,7 +1709,9 @@
     "command_search": "Chercher une commande",
     "command_none": "Aucune commande disponible",
     "command_danger_chip": "Danger",
-    "close": "Fermer"
+    "close": "Fermer",
+    "err_backup_offline_required": "Arrêtez le serveur avant la sauvegarde.",
+    "err_sensitive_command": "Les commandes avec des données sensibles ne peuvent pas être planifiées."
   },
   "chatbot": {
     "nav": "Saba-chan qui parle",
@@ -2343,7 +2366,7 @@
   },
   "players": {
     "title": "Listes de joueurs",
-    "desc": "Les noms ajoutés ou retirés s'appliquent immédiatement au serveur en cours.",
+    "desc": "L’ajout ou le retrait d’un nom envoie une demande au serveur.",
     "desc_offline": "Liste actuelle. Ajout et retrait de noms possibles quand le serveur est en cours d'exécution.",
     "kinds": "Type de liste",
     "use_list": "Utiliser {{list}}",
@@ -2358,7 +2381,10 @@
     "load_failed": "Échec de la lecture des listes : {{error}}",
     "failed": "Échec de la modification : {{error}}",
     "setting_failed": "Échec de l'enregistrement du paramètre : {{error}}",
-    "restart_to_apply": "Redémarrez le serveur pour appliquer."
+    "restart_to_apply": "Redémarrez le serveur pour appliquer.",
+    "names_unavailable": "{{count}} en ligne · noms indisponibles",
+    "refresh": "Actualiser",
+    "stopped": "Démarrez le serveur pour voir les joueurs connectés."
   },
   "controllers": {
     "desc": "Les personnes de cette liste peuvent démarrer et arrêter ce serveur et utiliser toutes les commandes. Les niveaux Discord ne sont pas vérifiés.",
@@ -2796,7 +2822,11 @@
     "range_max": "{{max}} ou moins",
     "not_option": "{{label}} : une valeur parmi {{options}}. Reçu : {{value}}",
     "not_boolean": "{{label}} : true ou false attendu. Reçu : {{value}}",
-    "too_many": "Cette commande n'accepte rien après. En trop : {{value}}"
+    "too_many": "Cette commande n'accepte rien après. En trop : {{value}}",
+    "not_integer": "Saisissez un entier pour {{label}}.",
+    "word": "Les valeurs avec espaces sont automatiquement entre guillemets.",
+    "quoted": "Les guillemets sont ajoutés automatiquement.",
+    "rest": "Texte restant, espaces compris"
   },
   "guides": {
     "title": "Guides",
@@ -2804,19 +2834,16 @@
     "closed_toast": "Guide fermé. Réouvrable depuis la carte des guides.",
     "first_run": "Premiers pas",
     "welcome_title": "Bonjour, je suis Saba-chan !",
-    "welcome_body": "Commencez par connecter Discord.",
-    "later": "Plus tard",
+    "welcome_body": "Quel serveur souhaitez-vous utiliser sur ce PC ?",
+    "discord_optional": "Vous pourrez connecter Discord plus tard.",
     "connect_discord": "Connecter Discord",
     "discord_linked": "Discord connecté",
-    "fork_title": "Préparation du serveur",
-    "fork_body": "Un serveur de jeu existe déjà ?",
-    "import_title": "Importer un serveur existant",
-    "import_desc": "Mondes, plugins, mods et réglages conservés, gérés par Saba-chan. Les fichiers peuvent rester en place.",
-    "import_go": "Choisir le dossier du serveur",
     "new_title": "Créer un nouveau serveur",
-    "new_desc": "Choisissez un jeu : Saba-chan télécharge et installe les fichiers du serveur.",
-    "new_go": "Créer",
-    "fork_note": "Plusieurs serveurs ? Importez-les un par un. Possible aussi plus tard via Ajouter un serveur.",
+    "new_desc": "Choisissez un jeu et Saba-chan installera les fichiers nécessaires.",
+    "new_go": "Choisir un jeu",
+    "import_title": "Importer un serveur existant",
+    "import_desc": "Liez le dossier du serveur pour conserver vos mondes et réglages.",
+    "import_go": "Choisir le dossier du serveur",
     "modules_title": "Obtenir un module de jeu",
     "modules_body": "Un module est un petit fichier qui indique à Saba-chan comment installer, démarrer et configurer un serveur de jeu.",
     "modules_load_failed": "Échec du chargement de la liste des modules. Réessayez depuis Stockage Saba.",

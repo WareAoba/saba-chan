@@ -1,4 +1,5 @@
 {
+  "startup_failed": "화면을 불러오지 못했습니다.",
   "app_name": "사바쨩 웹",
   "common_loading": "불러오는 중…",
   "confirm": "확인",
@@ -43,7 +44,7 @@
   "session": {
     "remaining": "남은 시간",
     "extend": "연장",
-    "ending_soon": "곧 세션이 끝납니다. 계속하려면 연장을 눌러 주세요.",
+    "ending_soon": "웹 세션이 곧 끝나요. 계속하려면 연장하세요.",
     "reconnecting": "연결 끊김. 재연결 중…"
   },
   "status": {
@@ -80,7 +81,11 @@
     "agreements": "약관 동의",
     "agree": "{{name}}에 동의",
     "read_agreement": "원문 보기",
-    "empty": "아직 서버 없음",
+    "empty": "아직 서버가 없어요",
+    "empty_hint": "이 PC에 첫 게임 서버를 만들어 보세요.",
+    "load_failed": "서버 목록을 불러오지 못했어요",
+    "load_failed_hint": "잠시 후 다시 시도해 주세요.\n문제가 계속되면 PC에서 사바쨩이\n실행 중인지 확인해 주세요.",
+    "refresh_failed": "서버 목록을 갱신하지 못했어요. 마지막으로 확인한 목록을 표시합니다.",
     "back": "서버 목록",
     "start": "시작",
     "stop": "정지",
@@ -91,8 +96,8 @@
     "stopped": "“{{name}}” 서버 정지됨",
     "restarted": "“{{name}}” 서버 재시작됨",
     "deleted": "“{{name}}” 서버 삭제됨",
-    "stop_title": "“{{name}}” 서버를 정지할까요?",
-    "stop_message": "접속자의 연결이 끊깁니다.",
+    "stop_title": "“{{name}}” 정지할까요?",
+    "stop_message": "현재 접속 중인 플레이어의 연결이 끊깁니다.",
     "restart_title": "“{{name}}” 서버를 재시작할까요?",
     "restart_message": "접속자는 잠시 끊깁니다.",
     "delete_title": "“{{name}}” 서버를 삭제할까요?",

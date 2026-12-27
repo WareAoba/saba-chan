@@ -8,6 +8,7 @@ export type ToastTone = 'info' | 'ok' | 'warn' | 'error';
 export interface ConfirmRequest {
     title: string;
     message?: string;
+    icon?: string;
     confirmLabel?: string;
     danger?: boolean;
 }
@@ -32,10 +33,12 @@ interface AppState {
 interface DataState {
     servers: Server[];
     serversLoaded: boolean;
-    serversError: string | null;
+    serversError: boolean;
+    retryingServers: boolean;
+    retryServers: (() => void) | null;
     modules: Module[];
     modulesLoaded: boolean;
-    setServers: (servers: Server[], error?: string | null) => void;
+    setServers: (servers: Server[]) => void;
     setModules: (modules: Module[]) => void;
 }
 
@@ -62,12 +65,13 @@ export const useApp = create<AppState>()((set, get) => ({
     },
 
     /** GUI 와 같은 확인 창. 누른 버튼이 확인이면 true */
-    ask: ({ title, message, confirmLabel, danger = false }) =>
+    ask: ({ title, message, icon, confirmLabel, danger = false }) =>
         new Promise((resolve) => {
             set({
                 confirm: {
                     title,
                     message,
+                    icon,
                     confirmLabel,
                     danger,
                     done: (ok) => {
@@ -83,11 +87,18 @@ export const useApp = create<AppState>()((set, get) => ({
 export const useData = create<DataState>()((set) => ({
     servers: [],
     serversLoaded: false,
-    serversError: null,
+    serversError: false,
+    retryingServers: false,
+    retryServers: null,
     modules: [],
     modulesLoaded: false,
     // 내용이 그대로인 서버는 이전 객체를 쓴다: 4초마다 받아도 바뀐 게 없으면 화면을 다시 그리지 않는다
-    setServers: (servers, error = null) =>
-        set((state) => ({ servers: reuseUnchanged(state.servers, servers), serversError: error, serversLoaded: true })),
+    setServers: (servers) =>
+        set((state) => ({
+            servers: reuseUnchanged(state.servers, servers),
+            serversLoaded: true,
+            serversError: false,
+            retryingServers: false,
+        })),
     setModules: (modules) => set({ modules, modulesLoaded: true }),
 }));

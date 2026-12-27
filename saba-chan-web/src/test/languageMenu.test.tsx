@@ -29,7 +29,7 @@ describe('화면 언어 고르기', () => {
         const view = render(<App api={mockApi({})} session={relayOnly()} />);
         await flush();
         fireEvent.click(
-            within(view.container.querySelector('.topbar') as HTMLElement).getByRole('button', { name: 'Language' }),
+            within(view.container.querySelector('.topbar') as HTMLElement).getByRole('button', { name: 'Language EN' }),
         );
         fireEvent.click(screen.getByRole('menuitemradio', { name: '日本語' }));
         await waitFor(() => expect(i18n.language).toBe('ja'));
@@ -43,7 +43,7 @@ describe('화면 언어 고르기', () => {
             session: { phase: 'closed', reason: 'no_link', expiresAt: null, hostId: null, warning: false },
         });
         render(<App session={null} />);
-        fireEvent.click(screen.getByRole('button', { name: 'Language' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Language EN' }));
         const current = screen.getByRole('menuitemradio', { name: 'English' });
         expect(current.getAttribute('aria-checked')).toBe('true');
         fireEvent.click(screen.getByRole('menuitemradio', { name: '한국어' }));

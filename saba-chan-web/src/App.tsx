@@ -12,7 +12,7 @@ import { MoreTab } from './components/MoreTab';
 import { NeedsPc } from './components/NoPc';
 import { ServersTab } from './components/ServersTab';
 import { SessionBar } from './components/SessionBar';
-import { ConfirmHost, ToastHost, Wordmark } from './components/ui';
+import { ConfirmHost, failed, ToastHost, Wordmark } from './components/ui';
 import { registerModuleLocales } from './i18n';
 import { createRelay } from './relay';
 import { useApp, useData } from './store';
@@ -65,16 +65,28 @@ export function useLiveData(api: WebApi | undefined, ready: boolean) {
                 loadingModules = false;
             }
         };
+        let loadingServers = false;
         const stopPoll = startPoll(async () => {
             // 재연결 직후 resync가 이전 PC의 이벤트 구독 해제보다 먼저 올 수 있다.
             if (!current()) return;
             if (needModules || !useData.getState().modulesLoaded) void loadModules();
             const sent = revision;
-            const res = await api.serverList();
+            loadingServers = true;
+            const res = await api.serverList().catch(() => null);
+            loadingServers = false;
             if (!current() || sent !== revision) return;
-            if (res?.servers) setServers(res.servers);
-            else setServers(useData.getState().servers, res?.error || 'error');
+            if (!failed(res) && Array.isArray(res?.servers)) setServers(res.servers);
+            else useData.setState({ serversError: true, retryingServers: false });
         }, SERVER_REFRESH_MS);
+        useData.setState({
+            retryServers: () => {
+                const { serversError, retryingServers } = useData.getState();
+                if (!current() || !serversError || retryingServers) return;
+                useData.setState({ retryingServers: true });
+                // 자동 갱신이 진행 중이면 그 응답을 기다린다. 새 요청을 예약하지 않는다.
+                if (!loadingServers) stopPoll.refresh();
+            },
+        });
         const onHidden = () => {
             if (!document.hidden) return;
             revision++;
@@ -117,6 +129,7 @@ function Gate({ phase, reason }: Pick<SessionState, 'phase' | 'reason'>) {
         // Oops! 는 그 화면 몫이고, 여기서는 끝난 까닭을 한 단어로 크게 보인다
         <main className="gate">
             <LanguageMenu className="gate-lang" />
+            <ToastHost />
             <div className="gate-body">
                 <img
                     className={closed ? 'gate-art' : 'gate-art gate-art-float'}

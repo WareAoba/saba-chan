@@ -6,8 +6,8 @@
 //! 직접 붙지 못하거나 주소가 없는 PC(NAT 뒤)는 릴레이 터널로 붙는다 (`tunnel.rs`)
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use tokio_util::sync::CancellationToken;
@@ -450,7 +450,7 @@ impl Pool {
             return first;
         }
         let Some(relay) = relay else { return direct.await };
-        let tunnel = self.0.tunnels.sender(relay, host_id, &endpoint.cert_sha256);
+        let tunnel = self.0.tunnels.sender(relay, host_id, &endpoint.cert_sha256, Instant::now());
         tokio::pin!(tunnel);
         tokio::select! {
             d = &mut direct => d,
@@ -480,11 +480,11 @@ impl Pool {
         }
     }
 
-    async fn through_tunnel(&self, relay: Option<&Target>, host_id: &str, endpoint: &Endpoint, mut req: Request<Body>) -> Sent {
+    async fn through_tunnel(&self, relay: Option<&Target>, host_id: &str, endpoint: &Endpoint, mut req: Request<Body>, started: Instant) -> Sent {
         let Some(relay) = relay else { return Sent::NotConnected };
         // 열어 둔 터널이 그새 끊겼으면 요청은 나가지 않고 돌아온다: 새 터널로 한 번 더 보낸다
         for _ in 0..2 {
-            let Some(sender) = self.0.tunnels.sender(relay, host_id, &endpoint.cert_sha256).await else { return Sent::NotConnected };
+            let Some(sender) = self.0.tunnels.sender(relay, host_id, &endpoint.cert_sha256, started).await else { return Sent::NotConnected };
             match send_h2(sender, req).await {
                 Ok(sent) => return sent,
                 Err(Some(unsent)) => req = unsent,
@@ -560,7 +560,7 @@ impl Pool {
     /// 직접 붙어 보고, 주소가 없거나 붙지 못하면 릴레이 터널로 (릴레이는 연결될 때까지만 거든다).
     /// 직접 답을 받으면 열어 둔 터널을 놓는다 (그 위에서 받던 이벤트 스트림은 끝날 때까지 간다). 못 붙은 주소는 한동안 터널로만 보낸다(`try_direct`).
     /// 원격 데몬이 자리가 없어 끊은 것은 그 요청만 터널로 보내고 주소는 그대로 믿는다 (잇달아 `FULL_LIMIT`번이면 못 붙은 주소로 적는다). `request`는 보낼 때마다 새로 만든다
-    async fn send_to(&self, relay: Option<&Target>, host_id: &str, endpoint: &Endpoint, request: &(dyn Fn() -> Option<Request<Body>> + Sync)) -> Sent {
+    async fn send_to(&self, relay: Option<&Target>, host_id: &str, endpoint: &Endpoint, request: &(dyn Fn() -> Option<Request<Body>> + Sync), started: Instant) -> Sent {
         if !endpoint.address.is_empty() && self.try_direct(endpoint) {
             match self.send(relay, host_id, endpoint, request).await {
                 // 직접 붙지 못했다 (`send`가 적었다)
@@ -588,7 +588,7 @@ impl Pool {
             }
         }
         let Some(req) = request() else { return Sent::NotConnected };
-        self.through_tunnel(relay, host_id, endpoint, req).await
+        self.through_tunnel(relay, host_id, endpoint, req, started).await
     }
 
     /// `host_id` 원격 데몬과 짝을 맺고 저장한다
@@ -607,7 +607,7 @@ impl Pool {
                 .body(Body::from(body.clone()))
                 .ok()
         };
-        let Sent::Answered(res) = self.send_to(Some(&relay), host_id, &ticket.endpoint, &req).await else {
+        let Sent::Answered(res) = self.send_to(Some(&relay), host_id, &ticket.endpoint, &req, Instant::now()).await else {
             return Err(ConnectError::RemoteUnreachable);
         };
         if !res.status().is_success() {
@@ -745,13 +745,21 @@ impl Drop for AuditLine {
 
 /// 닿지 않는 원격 PC에 쉬는 동안: 요청마다 붙어 보지 않고 바로 닿지 않음으로 답한다 (꺼진 PC에 GUI 폴링마다 터널을 열고
 /// 경고를 남기지 않게). 릴레이가 꺼졌다고 하면 바로, 켜졌다는데 닿지 않으면 `UNREACHABLE_LIMIT`번 잇달아 실패한 뒤 쉰다.
-/// 때가 지나면 다음 요청이 뒤에서 릴레이 PC 목록을 한 번 읽어, 꺼져 있으면 `OFFLINE_RECHECK` 더 쉬고 아니면 푼다.
+/// 때가 지나면 다음 요청이 뒤에서 릴레이 PC 목록을 한 번 읽어, 켜진 것을 확인한 뒤에만 푼다.
 /// 다시 연결(`connect`)하면 바로 푼다
 const OFFLINE_RECHECK: Duration = if cfg!(test) { Duration::from_millis(200) } else { Duration::from_secs(60) };
 const UNREACHABLE_LIMIT: u32 = 3;
 
+/// 함께 붙는 요청끼리 터널 실패·주소 재조회·실패 횟수를 공유한다. 각 요청 본문은 각자 보낸다.
+struct Attempt {
+    started: Instant,
+    lookup: tokio::sync::OnceCell<(bool, Option<Endpoint>)>,
+}
+
 #[derive(Default)]
 struct Unreachable {
+    /// 대기하던 요청이 모두 취소돼도 다음 요청은 새로 시작한다.
+    attempt: Weak<Attempt>,
     /// 잇달아 닿지 않은 횟수 (닿으면 지운다)
     streak: u32,
     /// 쉬기 시작한 때와 쉴 시간. 뒤에서 릴레이에 묻는 중이면 `checking`
@@ -764,22 +772,31 @@ impl Pool {
         lock(&self.0.unreachable)
     }
 
-    /// 쉬는 중인가. 쉴 시간이 지났으면 뒤에서 릴레이에 그 PC가 켜졌는지 묻는다 (이번 요청은 기다리지 않는다)
-    fn resting(&self, relay: &Target, host_id: &str) -> bool {
+    /// 쉬는 중이면 None. 쉴 시간이 지났으면 뒤에서 릴레이에 그 PC가 켜졌는지 묻는다 (이번 요청은 기다리지 않는다)
+    fn begin_attempt(&self, relay: &Target, host_id: &str) -> Option<Arc<Attempt>> {
         let key = (relay.base.clone(), host_id.to_string());
         let mut all = self.unreachable();
-        let Some(u) = all.get_mut(&key) else { return false };
-        let Some((at, wait)) = u.paused else { return false };
+        let u = all.entry(key.clone()).or_default();
+        let Some((at, wait)) = u.paused else {
+            if let Some(running) = u.attempt.upgrade() {
+                return Some(running);
+            }
+            let attempt = Arc::new(Attempt { started: Instant::now(), lookup: tokio::sync::OnceCell::new() });
+            u.attempt = Arc::downgrade(&attempt);
+            return Some(attempt);
+        };
         if !u.checking && at.elapsed() >= wait {
             u.checking = true;
             let (pool, relay) = (self.clone(), relay.clone());
             tokio::spawn(async move {
-                let offline = matches!(relay::peers(&relay).await, Ok(peers) if peers.iter().any(|p| p.host_id == key.1 && p.status == "offline"));
+                let online = matches!(relay::peers(&relay).await, Ok(peers) if peers.iter()
+                    .any(|p| p.host_id == key.1 && (p.status == "online" || p.status.is_empty())));
                 let mut all = pool.unreachable();
-                let Some(u) = all.get_mut(&key) else { return };
+                let Some(u) = all.get_mut(&key).filter(|u| u.paused == Some((at, wait))) else { return };
                 u.checking = false;
-                if offline {
-                    u.paused = Some((std::time::Instant::now(), OFFLINE_RECHECK));
+                if !online {
+                    // 429·일시 오류도 복귀 신호가 아니다. 실패한 조회가 재접속과 재조회를 연달아 부르지 않게 한다.
+                    u.paused = Some((Instant::now(), wait.max(OFFLINE_RECHECK)));
                 } else {
                     // 다음 요청이 다시 붙어 본다. 또 닿지 않으면 잇달은 횟수가 이어져 더 오래 쉰다
                     u.paused = None;
@@ -787,13 +804,17 @@ impl Pool {
                 }
             });
         }
-        true
+        None
     }
 
     /// 닿지 않았다. 릴레이가 꺼졌다고 했으면 바로, 아니면 잇달아 `UNREACHABLE_LIMIT`번째부터 쉰다 (`DIRECT_RETRY`부터 두 배씩)
-    fn note_unreachable(&self, relay: &Target, host_id: &str, offline: bool) {
+    fn note_unreachable(&self, relay: &Target, host_id: &str, attempt: &Arc<Attempt>, offline: bool) {
         let mut all = self.unreachable();
-        let u = all.entry((relay.base.clone(), host_id.to_string())).or_default();
+        let Some(u) = all.get_mut(&(relay.base.clone(), host_id.to_string())) else { return };
+        if !u.attempt.ptr_eq(&Arc::downgrade(attempt)) {
+            return;
+        }
+        u.attempt = Weak::new();
         u.streak += 1;
         let wait = if offline {
             OFFLINE_RECHECK
@@ -824,28 +845,40 @@ impl Pool {
         if request().is_none() {
             return error(StatusCode::BAD_REQUEST, "bad_request");
         }
-        if relay.as_ref().is_some_and(|r| self.resting(r, host_id)) {
-            return error(StatusCode::BAD_GATEWAY, "remote_unreachable");
-        }
         // 판은 답을 받아야 보이므로, 낮다고 본 PC에는 읽기만 보내 판을 다시 본다
         let read = matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
         if !read && lock(&self.0.too_old).contains(host_id) {
             return too_old();
         }
+        let attempt = if let Some(relay) = relay.as_ref() {
+            let Some(running) = self.begin_attempt(relay, host_id) else {
+                return error(StatusCode::BAD_GATEWAY, "remote_unreachable");
+            };
+            Some((relay, running))
+        } else {
+            None
+        };
         let endpoint = endpoint_of(daemon);
-        let mut res = self.send_to(relay.as_ref(), host_id, &endpoint, &request).await;
-        if let (Sent::NotConnected, Some(relay)) = (&res, relay.as_ref()) {
+        let started = attempt.as_ref().map_or_else(Instant::now, |(_, a)| a.started);
+        let mut res = self.send_to(relay.as_ref(), host_id, &endpoint, &request, started).await;
+        if let Some((relay, running)) = attempt.filter(|_| matches!(res, Sent::NotConnected)) {
             // 주소가 바뀌었거나 원격 데몬이 인증서를 새로 만들었을 수 있다: 릴레이가 아는 지금 값으로 한 번 더
-            let peer = relay::peers(relay).await.ok().and_then(|peers| peers.into_iter().find(|p| p.host_id == host_id));
-            let offline = peer.as_ref().is_some_and(|p| p.status == "offline");
-            if let Some(fresh) = peer.and_then(|p| p.endpoint).filter(|e| !offline && *e != endpoint) {
-                if let Err(e) = config::update_endpoint_in(file, host_id, &fresh.address, fresh.port, &fresh.cert_sha256) {
-                    tracing::warn!("Failed to save the new address of remote PC {}: {}", host_id, e);
+            let (offline, fresh) = running.lookup.get_or_init(|| async {
+                let peer = relay::peers(relay).await.ok().and_then(|peers| peers.into_iter().find(|p| p.host_id == host_id));
+                let offline = peer.as_ref().is_some_and(|p| p.status == "offline");
+                let fresh = peer.and_then(|p| p.endpoint).filter(|e| !offline && *e != endpoint);
+                if let Some(fresh) = &fresh {
+                    if let Err(e) = config::update_endpoint_in(file, host_id, &fresh.address, fresh.port, &fresh.cert_sha256) {
+                        tracing::warn!("Failed to save the new address of remote PC {}: {}", host_id, e);
+                    }
                 }
-                res = self.send_to(Some(relay), host_id, &fresh, &request).await;
+                (offline, fresh)
+            }).await;
+            if let Some(fresh) = fresh {
+                res = self.send_to(Some(relay), host_id, fresh, &request, started).await;
             }
             if matches!(res, Sent::NotConnected) {
-                self.note_unreachable(relay, host_id, offline);
+                self.note_unreachable(relay, host_id, &running, *offline);
             }
         }
         if let (Sent::Answered(_), Some(relay)) = (&res, relay.as_ref()) {
@@ -888,6 +921,9 @@ mod tests {
         base: Arc<Mutex<String>>,
         waiting: Arc<Mutex<std::collections::HashMap<String, axum::extract::ws::WebSocket>>>,
         tunnels: Arc<std::sync::atomic::AtomicUsize>,
+        peer_reads: Arc<std::sync::atomic::AtomicUsize>,
+        peer_lookup: Arc<tokio::sync::Notify>,
+        peer_error: Arc<Mutex<Option<StatusCode>>>,
         /// `proxy` 앞의 연결을 끊는 표시: 취소하면 그때 이어 둔 연결이 모두 끊긴다 (`/api/cut-once`)
         cut: Arc<Mutex<CancellationToken>>,
         /// 켜 두면 끊긴 연결을 닫지 않고 말없이 버린다 (원격 PC의 전원·망이 조용히 끊긴 것)
@@ -1004,8 +1040,13 @@ mod tests {
             .route(
                 "/api/remote/peers",
                 get(|State(r): State<Relay>| async move {
+                    r.peer_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    r.peer_lookup.notify_one();
+                    if let Some(status) = *r.peer_error.lock().unwrap() {
+                        return status.into_response();
+                    }
                     let endpoint = r.endpoint.lock().unwrap().clone();
-                    Json(json!({ "peers": [{ "hostId": "host-b", "name": "원격 PC", "status": r.status(), "endpoint": endpoint }] }))
+                    Json(json!({ "peers": [{ "hostId": "host-b", "name": "원격 PC", "status": r.status(), "endpoint": endpoint }] })).into_response()
                 }),
             )
             .route("/node/tunnel", get(tunnel_ws))
@@ -1571,11 +1612,26 @@ mod tests {
         *state.status.lock().unwrap() = "offline".into();
         let dials = || state.tunnels.load(std::sync::atomic::Ordering::SeqCst);
         let before = dials();
-        for _ in 0..5 {
-            let res = peers.forward(&file, Some(relay.clone()), "host-b", "/api/echo", get_req(&[]), CancellationToken::new()).await;
+        let reads = || state.peer_reads.load(std::sync::atomic::Ordering::SeqCst);
+        let before_reads = reads();
+        let request = || peers.forward(&file, Some(relay.clone()), "host-b", "/api/echo", get_req(&[]), CancellationToken::new());
+        let first = futures_util::future::join_all((0..5).map(|_| request()));
+        tokio::pin!(first);
+        tokio::select! {
+            biased;
+            () = state.peer_lookup.notified() => {}
+            _ = &mut first => panic!("expected an endpoint lookup"),
+        }
+        // 터널 실패 뒤 목록을 기다리는 사이에 들어온 요청도 같은 실패를 받는다.
+        let (late, earlier) = tokio::join!(biased; request(), first);
+        for res in earlier.into_iter().chain([late]) {
             assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
         }
+        for _ in 0..5 {
+            assert_eq!(request().await.status(), StatusCode::BAD_GATEWAY);
+        }
         assert_eq!(dials(), before + 1, "only the first request opens a tunnel");
+        assert_eq!(reads(), before_reads + 1, "concurrent failures share the endpoint lookup");
 
         *state.status.lock().unwrap() = "online".into();
         tokio::time::sleep(OFFLINE_RECHECK * 2).await;
@@ -1584,6 +1640,51 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         let (status, body) = json_of(peers.forward(&file, Some(relay), "host-b", "/api/echo", get_req(&[]), CancellationToken::new()).await).await;
         assert_eq!(status, 200, "{body}");
+    }
+
+    /// 목록 조회가 거절되거나 실패해도 오프라인 PC에 다시 붙지 않는다. 온라인을 확인한 뒤에는 바로 복구한다.
+    #[tokio::test]
+    async fn an_offline_peer_stays_paused_while_the_relay_cannot_confirm_it_is_back() {
+        let state = Relay::default();
+        let relay = fake_relay(state.clone()).await;
+        let (_b, _stop) = remote_daemon(&relay, &state, None).await;
+        state.endpoint.lock().unwrap()["address"] = Value::Null;
+        let dir = tempfile::tempdir().unwrap();
+        let file = ConfigFile::at(dir.path());
+        let peers = Pool::default();
+        peers.connect(&file, Some(relay.clone()), "host-b").await.unwrap();
+        peers.tunnels().release(&relay, "host-b");
+        *state.status.lock().unwrap() = "offline".into();
+        let request = || peers.forward(&file, Some(relay.clone()), "host-b", "/api/echo", get_req(&[]), CancellationToken::new());
+        assert_eq!(request().await.status(), StatusCode::BAD_GATEWAY);
+        let dials = || state.tunnels.load(std::sync::atomic::Ordering::SeqCst);
+        let before = dials();
+        *state.status.lock().unwrap() = "online".into();
+        for error in [Some(StatusCode::TOO_MANY_REQUESTS), Some(StatusCode::SERVICE_UNAVAILABLE), None] {
+            *state.peer_error.lock().unwrap() = error;
+            tokio::time::sleep(OFFLINE_RECHECK * 2).await;
+            assert_eq!(request().await.status(), StatusCode::BAD_GATEWAY);
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while peers.unreachable().values().any(|u| u.checking) {
+                    tokio::task::yield_now().await;
+                }
+            }).await.unwrap();
+            if error.is_some() {
+                assert_eq!(request().await.status(), StatusCode::BAD_GATEWAY);
+                assert_eq!(dials(), before);
+            }
+        }
+        assert_eq!(request().await.status(), StatusCode::OK);
+        assert_eq!(dials(), before + 1);
+
+        // 사용자가 다시 짝을 맺으면 목록 확인 기한을 기다리지 않는다.
+        peers.tunnels().release(&relay, "host-b");
+        *state.status.lock().unwrap() = "offline".into();
+        assert_eq!(request().await.status(), StatusCode::BAD_GATEWAY);
+        *state.status.lock().unwrap() = "online".into();
+        peers.connect(&file, Some(relay.clone()), "host-b").await.unwrap();
+        assert_eq!(request().await.status(), StatusCode::OK);
+        assert_eq!(dials(), before + 3);
     }
 
     /// 릴레이는 켜졌다는데 터널이 잇달아 닿지 않으면 간격을 늘려 가며 쉰다
@@ -1601,6 +1702,10 @@ mod tests {
         state.refuse.store(true, std::sync::atomic::Ordering::SeqCst);
         let dials = || state.tunnels.load(std::sync::atomic::Ordering::SeqCst);
         let before = dials();
+        let requests = (0..5).map(|_| peers.forward(&file, Some(relay.clone()), "host-b", "/api/echo", get_req(&[]), CancellationToken::new()));
+        for response in futures_util::future::join_all(requests).await {
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        }
         for _ in 0..8 {
             let res = peers.forward(&file, Some(relay.clone()), "host-b", "/api/echo", get_req(&[]), CancellationToken::new()).await;
             assert_eq!(res.status(), StatusCode::BAD_GATEWAY);

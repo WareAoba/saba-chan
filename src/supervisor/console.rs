@@ -10,12 +10,13 @@ impl Supervisor {
         module_name: &str,
         command: &str,
         args: Value,
-    ) -> Result<String> {
+        prepare_only: bool,
+    ) -> Result<Value> {
         let call = {
             let s = sup.read().await;
             tracing::info!(
                 "Supervisor executing command '{}' for instance '{}' (module: {})",
-                command,
+                command.split_whitespace().next().unwrap_or_default(),
                 instance_id,
                 module_name
             );
@@ -36,6 +37,7 @@ impl Supervisor {
             let config = json!({
                 "command": command,
                 "args": args,
+                "prepare_only": prepare_only,
                 "protocol_mode": &instance.protocol_mode,
                 "working_dir": &working_dir,
                 "rest_host": module.metadata.rest_host(instance),
@@ -54,11 +56,7 @@ impl Supervisor {
         // 결과 처리
         if let Some(success) = result.get("success").and_then(|s| s.as_bool()) {
             if success {
-                let message = result
-                    .get("message")
-                    .and_then(|m| m.as_str())
-                    .unwrap_or_default();
-                Ok(message.to_string())
+                Ok(result)
             } else {
                 Err(module_failure(&result, module_name, "command"))
             }

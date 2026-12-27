@@ -583,13 +583,14 @@ fn send(ctx: &Ctx, app: &mut App, server: String, text: String, id: u64, tx: Unb
         return None;
     }
     let name = app.selected_server().map(|v| data::s(v, "name").to_string()).unwrap_or_default();
-    app.begin_command(&format!("{name}› {text}"));
+    let shown = app.console_mask(&text).unwrap_or_else(|| text.clone());
+    app.begin_command(&format!("{name}› {shown}"));
     let ctx = ctx.clone();
     Some(spawn_job(id, tx, async move {
         let r = async {
             let sv = crate::resolve::server(&ctx, Some(&server)).await?;
-            let cat = crate::cmd::server::catalog_for_server(&ctx, &sv).await.unwrap_or_default();
-            crate::cmd::server::exec_line(&ctx, &sv, &cat, &text).await
+            let mut cat = crate::cmd::server::catalog_for_server(&ctx, &sv).await?;
+            crate::cmd::server::exec_line(&ctx, &sv, &mut cat, &text).await
         };
         if let Err(e) = r.await {
             ctx.out.error(&classify(&e));

@@ -30,9 +30,9 @@ interface ServerRowProps {
     onSelect: (id: string) => void;
     onStart: (id: string) => void;
     onStop: (id: string) => void;
-    rowRef: (el: HTMLDivElement | null) => void;
+    rowRef: (el: HTMLLIElement | null) => void;
     dragging: boolean;
-    onPointerDown: (e: PointerEvent<HTMLDivElement>, index: number) => void;
+    onPointerDown: (e: PointerEvent<HTMLLIElement>, index: number) => void;
     skipNextClick: MutableRefObject<boolean>;
     onRestart?: (id: string) => void;
     onDelete?: (server: Server) => void;
@@ -79,6 +79,7 @@ export function ServerRow({
     const action = primaryAction(status);
     const gameName = gameNameOf(t, server.module, moduleData);
     const statusLabel = t(`shell.status_${status}`);
+    const actionLabel = action === 'stop' ? t('shell.stop') : action === 'start' ? t('shell.start') : statusLabel;
     const players = playersText(server);
     const openMenu = useContextMenu();
     // 좁은 창에서는 목록만 보이므로 상세도 드러낸다 (바깥에서 서버를 여는 길과 같다)
@@ -129,7 +130,8 @@ export function ServerRow({
     ];
 
     return (
-        <div
+        // biome-ignore lint/a11y/useKeyWithClickEvents: 여백 클릭도 상세를 연다. 키보드는 아래 서버 이름 버튼이 받는다.
+        <li
             ref={rowRef}
             className={clsx('server-row', { selected, dragging, branch })}
             onPointerDown={(e) => onPointerDown(e, index)}
@@ -138,15 +140,6 @@ export function ServerRow({
                 onSelect(server.id);
             }}
             onContextMenu={(e) => openMenu(e, menuItems())}
-            onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    onSelect(server.id);
-                }
-            }}
-            role="option"
-            aria-selected={selected}
-            tabIndex={0}
             data-status={status}
         >
             {branches > 0 && (
@@ -171,8 +164,13 @@ export function ServerRow({
                 />
                 <ExtensionSlot slotId="ServerCard.badge" server={server} />
             </div>
-            <div className="server-row-text">
-                <div className="server-row-name">
+            <button
+                type="button"
+                className="server-row-text"
+                data-drag-handle
+                aria-current={selected ? 'true' : undefined}
+            >
+                <span className="server-row-name">
                     {branches > 0 && branchesCollapsed ? (
                         // 접어 둔 상위 서버: 이름이 길어도 브랜치 수는 잘리지 않는다 (좁은 목록이라 아이콘과 수만 보인다)
                         <>
@@ -191,8 +189,8 @@ export function ServerRow({
                         server.name
                     )}
                     <DataBadges server={server} />
-                </div>
-                <div className="server-row-sub">
+                </span>
+                <span className="server-row-sub">
                     <span>{gameName}</span>
                     <span className="sep">·</span>
                     {/* 접속자 수는 실행 중일 때만 있다: 좁은 목록에서는 "실행 중" 대신 접속자 수를 보여 준다 (초록 점·끄기 버튼이 실행 중을 알린다) */}
@@ -214,8 +212,8 @@ export function ServerRow({
                             className="bare"
                         />
                     )}
-                </div>
-            </div>
+                </span>
+            </button>
             {unsaved && (
                 <span
                     className="server-row-flag tone-warn"
@@ -267,8 +265,8 @@ export function ServerRow({
                     if (action === 'stop') onStop(server.id);
                     else if (action === 'start') onStart(server.id);
                 }}
-                data-tooltip={action === 'stop' ? t('shell.stop') : action === 'start' ? t('shell.start') : statusLabel}
-                aria-label={`${server.name} ${action === 'stop' ? t('shell.stop') : t('shell.start')}`}
+                data-tooltip={actionLabel}
+                aria-label={`${server.name} ${actionLabel}`}
             >
                 {action === 'busy' ? (
                     <span className="spinner" aria-hidden="true" />
@@ -276,6 +274,6 @@ export function ServerRow({
                     <Icon name={action === 'stop' ? 'stop' : 'play'} size="sm" />
                 )}
             </button>
-        </div>
+        </li>
     );
 }

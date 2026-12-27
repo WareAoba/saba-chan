@@ -13,6 +13,7 @@ export const optional = (i: CommandInput) => !i.required || i.default != null;
 
 /** 입력 칸 후보 (고르는 칸만) */
 export function inputChoices(i: CommandInput, t: Translate) {
+    if (i.type === 'password') return null;
     if (i.type === 'boolean') {
         return [
             { value: 'true', label: t('palette.bool_on') },

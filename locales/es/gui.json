@@ -357,7 +357,27 @@
     "no_history": "Sin comandos ejecutados",
     "no_matching_hints": "Sin comandos coincidentes. Se envía tal como se escribió",
     "type_to_filter": "Escribe un comando o elige uno de la lista",
-    "via_console": "Consola"
+    "via_console": "Consola",
+    "server_commands": "Comandos del servidor",
+    "plugins": "Complementos",
+    "refresh": "Actualizar comandos",
+    "mode": "Modo de entrada",
+    "form": "Formulario",
+    "raw": "Consola directa",
+    "search": "Buscar un comando o alias",
+    "no_match": "No hay comandos coincidentes",
+    "private_input": "Introduce los datos sensibles en el formulario.",
+    "unavailable": "No disponible ahora",
+    "in_game_only": "Solo en el juego",
+    "unsupported_version": "Esta versión del servidor no lo admite",
+    "unsupported_settings": "No disponible con la configuración actual del servidor",
+    "confirmed": "Aplicación confirmada",
+    "sent": "Enviado · sin confirmar",
+    "unchanged": "Sin cambios",
+    "pattern": "Formato de entrada",
+    "disabled": "Desactivado",
+    "incompatible": "No compatible",
+    "unverified": "Activación sin confirmar"
   },
   "server_status": {
     "unresponsive": "En ejecución pero sin respuesta: {{reason}}",
@@ -493,7 +513,8 @@
     "restart_now": "Reiniciar ahora",
     "restart_later": "Más tarde",
     "install_backup_failed": "Instalación cancelada: error al respaldar {{file}} antes de instalar. Revisa el espacio en disco y los archivos .bak de la misma carpeta.",
-    "install_kept_backups": "De los archivos que no se pudieron restaurar se conservó la copia previa a la instalación: {{files}}"
+    "install_kept_backups": "De los archivos que no se pudieron restaurar se conservó la copia previa a la instalación: {{files}}",
+    "idle_stop_waiting": "Esperando el número de jugadores · parada automática en pausa"
   },
   "discord_bot": {
     "start_failed_toast": "Error al iniciar el bot de Discord: {{error}}",
@@ -1617,7 +1638,7 @@
     "err_autosave_not_resumed": "Copia creada, pero error al reanudar el autoguardado del servidor. Reinicia el servidor.",
     "err_backup_failed_autosave_off": "Error en la copia y error al reanudar el autoguardado del servidor. Reinicia el servidor.",
     "err_backup_save_rejected": "Copia no realizada: el servidor no aceptó el comando de guardado. Detén el servidor y vuelve a copiar.",
-    "err_backup_save_unconfirmed": "Copia no realizada: el servidor no confirmó el guardado. Inténtalo de nuevo en un momento o detén el servidor antes de copiar.",
+    "err_backup_save_unconfirmed": "Guardado sin confirmar · detén el servidor antes de hacer la copia.",
     "err_backup_server_stopped": "El servidor se cerró durante la copia y esta se eliminó. Revisa el estado del servidor y vuelve a copiar.",
     "kind_snapshot": "Copia del juego guardada",
     "kind_game-snapshot": "Copia automática del juego",
@@ -1688,7 +1709,9 @@
     "command_search": "Buscar un comando",
     "command_none": "Sin comandos para elegir",
     "command_danger_chip": "Peligro",
-    "close": "Cerrar"
+    "close": "Cerrar",
+    "err_backup_offline_required": "Detén el servidor antes de hacer la copia de seguridad.",
+    "err_sensitive_command": "No se pueden programar comandos con datos sensibles."
   },
   "chatbot": {
     "nav": "Saba-chan parlante",
@@ -2343,7 +2366,7 @@
   },
   "players": {
     "title": "Listas de jugadores",
-    "desc": "Añadir o quitar un nombre se aplica de inmediato en el servidor en ejecución.",
+    "desc": "Al añadir o quitar un nombre, se envía una solicitud al servidor.",
     "desc_offline": "Lista actual. Se pueden añadir o quitar nombres con el servidor en ejecución.",
     "kinds": "Tipo de lista",
     "use_list": "Usar {{list}}",
@@ -2358,7 +2381,10 @@
     "load_failed": "Error al leer la lista: {{error}}",
     "failed": "Error al cambiar: {{error}}",
     "setting_failed": "Error al guardar el ajuste: {{error}}",
-    "restart_to_apply": "Se aplica al reiniciar el servidor."
+    "restart_to_apply": "Se aplica al reiniciar el servidor.",
+    "names_unavailable": "{{count}} en línea · nombres no disponibles",
+    "refresh": "Actualizar",
+    "stopped": "Al iniciar el servidor aparecen los jugadores conectados."
   },
   "controllers": {
     "desc": "Las personas de esta lista pueden iniciar y detener este servidor y usar todos los comandos. No se consultan los niveles de Discord.",
@@ -2796,7 +2822,11 @@
     "range_max": "{{max}} o menos",
     "not_option": "{{label}}: escribe uno de {{options}}. Recibido: {{value}}",
     "not_boolean": "{{label}}: escribe true o false. Recibido: {{value}}",
-    "too_many": "Este comando no admite nada más. Sobra: {{value}}"
+    "too_many": "Este comando no admite nada más. Sobra: {{value}}",
+    "not_integer": "Introduce un número entero en {{label}}.",
+    "word": "Los valores con espacios se entrecomillan automáticamente.",
+    "quoted": "Las comillas se añaden automáticamente.",
+    "rest": "Texto restante, incluidos los espacios"
   },
   "guides": {
     "title": "Guías",
@@ -2804,19 +2834,16 @@
     "closed_toast": "Guía cerrada. Se puede volver a abrir desde la tarjeta de guías.",
     "first_run": "Primeros pasos",
     "welcome_title": "¡Hola, soy Saba-chan!",
-    "welcome_body": "Primero, conecta Discord.",
-    "later": "Más tarde",
+    "welcome_body": "¿Con qué servidor quieres empezar en este PC?",
+    "discord_optional": "Puedes conectar Discord más tarde.",
     "connect_discord": "Conectar Discord",
     "discord_linked": "Discord conectado",
-    "fork_title": "Preparar el servidor",
-    "fork_body": "¿Ya tienes un servidor de juego en funcionamiento?",
-    "import_title": "Importar un servidor existente",
-    "import_desc": "Mundos, plugins, mods y ajustes se conservan y se gestionan con Saba-chan. Los archivos pueden quedarse donde están.",
-    "import_go": "Elegir carpeta del servidor",
     "new_title": "Crear un servidor nuevo",
-    "new_desc": "Elige un juego y Saba-chan descarga e instala los archivos del servidor.",
-    "new_go": "Crear nuevo",
-    "fork_note": "Si tienes varios, impórtalos uno a uno. También se puede hacer luego desde Añadir servidor.",
+    "new_desc": "Elige un juego y Saba-chan instalará los archivos necesarios.",
+    "new_go": "Elegir juego",
+    "import_title": "Importar un servidor existente",
+    "import_desc": "Vincula la carpeta del servidor para conservar tus mundos y ajustes.",
+    "import_go": "Elegir carpeta del servidor",
     "modules_title": "Obtener un módulo de juego",
     "modules_body": "Un módulo es un archivo pequeño que indica a Saba-chan cómo instalar, iniciar y configurar el servidor de un juego.",
     "modules_load_failed": "Error al obtener la lista de módulos. Inténtalo de nuevo desde Almacén Saba.",

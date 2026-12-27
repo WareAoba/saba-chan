@@ -57,6 +57,7 @@ function Palette({ onClose, busyRef }: { onClose: () => void; busyRef: MutableRe
         groups,
         flat,
         input,
+        secret,
         choices,
         shownChoices,
         picked,
@@ -236,8 +237,8 @@ function Palette({ onClose, busyRef }: { onClose: () => void; busyRef: MutableRe
                             aria-controls="palette-list"
                             aria-activedescendant={rowCount && !stage ? `palette-opt-${cur}` : undefined}
                             spellCheck={false}
-                            autoComplete="off"
-                            type={input?.type === 'password' ? 'password' : 'text'}
+                            autoComplete={secret ? 'new-password' : 'off'}
+                            type={secret ? 'password' : 'text'}
                         />
                         {showGo && (
                             <button

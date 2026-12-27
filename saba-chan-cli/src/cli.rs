@@ -5,6 +5,8 @@
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
 
+mod index;
+
 #[derive(Parser, Debug)]
 #[command(
     name = "saba-chan-cli",
@@ -632,7 +634,12 @@ pub enum ServerCmd {
     #[command(visible_alias = "exec")]
     Run(RunArgs),
     /// Game commands this server understands
-    Commands { server: Option<String> },
+    Commands {
+        server: Option<String>,
+        /// Search commands or aliases
+        #[arg(long)]
+        search: Option<String>,
+    },
     /// Who is online
     Players { server: Option<String> },
     /// Player lists the game keeps (who may join, who is an admin, who is banned)
@@ -1651,7 +1658,7 @@ pub fn localized() -> clap::Command {
     if let Some(after) = crate::i18n::try_t("help.after") {
         cmd = cmd.after_help(after);
     }
-    cmd
+    index::with_help(cmd)
 }
 
 /// 인자를 읽는다. 맨 위 `help`는 우리 명령이라 clap의 하위 `help`가 꺼진다:
@@ -2036,6 +2043,9 @@ mod tests {
             for s in cmd.get_subcommands() {
                 let p = if path.is_empty() { s.get_name().to_string() } else { format!("{}.{}", path, s.get_name()) };
                 used.insert(format!("help.cmd.{}", p));
+                if path.is_empty() {
+                    used.insert(format!("help.brief.{}", p));
+                }
                 walk(s, &p, used);
             }
         }
@@ -2081,5 +2091,10 @@ mod tests {
             }
         }
         assert!(problems.is_empty(), "{} help lines not translated: {:?}", problems.len(), problems);
+    }
+    #[test]
+    fn instance_contract_accepts_command_or_alias_search_on_a_server() {
+        let args = ["saba-chan-cli", "server", "commands", "testing", "--search", "invite"];
+        assert!(super::parse(args.into_iter().map(Into::into).collect()).is_ok());
     }
 }

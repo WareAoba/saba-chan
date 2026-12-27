@@ -139,6 +139,8 @@ pub struct Event<'a> {
     pub status: u16,
     /// 실패 이유 코드 (응답의 `error_code`, `failure_code`로 거른 것). 화면이 번역해 보인다
     pub code: Option<&'a str>,
+    /// 명령의 전송·적용 판정. 예전 기록과 그 밖의 작업에는 없다.
+    pub outcome: Option<&'a str>,
 }
 
 /// 응답 본문의 `error_code` → 기록할 실패 이유 코드. 영문 소문자·숫자·`_.-`만, 64자까지 (자유 문장은 남기지 않는다)
@@ -253,6 +255,7 @@ impl AuditLog {
             ("command", event.command),
             ("daemon", event.daemon),
             ("code", event.code),
+            ("outcome", event.outcome),
         ];
         for (key, value) in fields {
             if let Some(v) = value {
@@ -399,6 +402,45 @@ pub(crate) fn sensitive(name: &str) -> bool {
 
 const MASK: &str = "***";
 
+/// 콘솔과 같은 줄 단위 규칙을 여러 줄짜리 원격 응답에도 적용한다. 줄바꿈은 보존한다.
+pub(crate) fn redact_output(module: Option<&crate::module_loader::ModuleMetadata>, text: &mut String) {
+    let rules: Vec<_> = module
+        .and_then(|m| m.commands.as_ref())
+        .into_iter()
+        .flat_map(|c| &c.redact_patterns)
+        .filter_map(|p| crate::commands::compiled(p))
+        .collect();
+    if rules.is_empty() {
+        return;
+    }
+    let mut result = String::new();
+    let mut offset = 0;
+    let mut copied = 0;
+    for part in text.split_inclusive(['\r', '\n']) {
+        let line = part.trim_end_matches(['\r', '\n']);
+        if let std::borrow::Cow::Owned(masked) = saba_runner::redact_line(line, rules.iter().map(|r| r.as_ref())) {
+            result.push_str(&text[copied..offset]);
+            result.push_str(&masked);
+            copied = offset + line.len();
+        }
+        offset += part.len();
+    }
+    if copied > 0 {
+        result.push_str(&text[copied..]);
+        *text = result;
+    }
+}
+
+/// 원문과 공백만 다른 경우에는 원문을 보존한다.
+pub(crate) fn redacted_line(
+    module: Option<&crate::module_loader::ModuleMetadata>,
+    instance: Option<&crate::instance::ServerInstance>,
+    line: &str,
+) -> Option<String> {
+    let masked = redact(module, instance, Some(line), None).0?;
+    (masked.split_whitespace().ne(line.split_whitespace())).then_some(masked)
+}
+
 /// 기록하기 전에 비밀을 가린다. `text`는 명령 원문이나 stdin 줄, `args`는 따로 받은 인자.
 /// - 모듈이 `password`로 선언한 명령 인자, 이름에 pass·token·secret 같은 낱말이 든 인자는 값을 가린다
 /// - 그런 인자를 받는 명령(이름·별명이나 `console_template`의 첫 낱말이 같은 줄)과 이름부터 비밀스러운
@@ -412,15 +454,27 @@ pub fn redact(
 ) -> (Option<String>, Option<Value>) {
     use crate::module_loader::CommandInput;
     let secret_input = |i: &CommandInput| i.input_type.as_deref() == Some("password") || sensitive(&i.name);
-    let fields = module.and_then(|m| m.commands.as_ref()).map(|c| c.fields.as_slice()).unwrap_or(&[]);
-    let word = text.and_then(|t| t.split_whitespace().next()).unwrap_or("");
-    let field = module.filter(|_| !word.is_empty()).and_then(|m| crate::commands::find(m, word));
+    let fields = module
+        .and_then(|m| m.commands.as_ref())
+        .map(|c| c.fields.as_slice())
+        .unwrap_or(&[]);
+    let word = text
+        .and_then(|t| t.split_whitespace().next())
+        .unwrap_or("")
+        .trim_start_matches('/');
+    let field = module
+        .filter(|_| !word.is_empty())
+        .and_then(|m| crate::commands::find(m, word));
     // 이 줄이 비밀 인자를 받는 명령의 콘솔 줄이면 인자 자리를 모른다: 첫 낱말 뒤를 모두 가린다
     let whole = !word.is_empty()
         && (sensitive(word)
+            || field.is_some_and(|f| f.sensitive && !f.inputs.iter().any(secret_input))
             || fields.iter().any(|f| {
-                f.inputs.iter().any(secret_input)
-                    && f.console_template.as_deref().and_then(|t| t.split_whitespace().next()).is_some_and(|t| t.eq_ignore_ascii_case(word))
+                (f.sensitive || f.inputs.iter().any(secret_input))
+                    && f.console_template
+                        .as_deref()
+                        .and_then(|t| t.split_whitespace().next())
+                        .is_some_and(|t| t.eq_ignore_ascii_case(word))
             }));
     let inputs = field.map(|f| f.inputs.as_slice()).unwrap_or(&[]);
     // 이름이 비밀스럽거나 모듈이 password로 선언한 설정 이름 (액션 입력의 module_settings처럼 중첩돼도)
@@ -429,14 +483,15 @@ pub fn redact(
         .map(|s| s.fields.iter().filter(|f| f.field_type == "password").map(|f| f.name.as_str()).collect())
         .unwrap_or_default();
     let secret_key = |k: &str| sensitive(k) || password_settings.contains(&k);
-    let secret_at = |i: usize| whole || inputs.get(i).is_some_and(secret_input);
+    let protected = field.is_some_and(|f| f.is_sensitive()) || inputs.iter().any(secret_input);
+    let secret_at = |i: usize| whole || inputs.get(i).map_or(protected, secret_input);
 
     let text = text.map(|t| {
         let mut words = t.split_whitespace();
         let first = words.next().unwrap_or("").to_string();
         let rest: Vec<String> =
             words.enumerate().map(|(i, w)| if secret_at(i) { MASK.to_string() } else { w.to_string() }).collect();
-        if whole && !rest.is_empty() {
+        if (whole || (protected && t.contains('"'))) && !rest.is_empty() {
             format!("{} {}", first, MASK)
         } else {
             std::iter::once(first).chain(rest).collect::<Vec<_>>().join(" ")
@@ -444,34 +499,58 @@ pub fn redact(
     });
     let args = args.map(|a| match a {
         Value::Array(items) => Value::Array(
-            items.iter().enumerate().map(|(i, v)| if secret_at(i) { json!(MASK) } else { v.clone() }).collect(),
+            items
+                .iter()
+                .enumerate()
+                .map(|(i, v)| if secret_at(i) { json!(MASK) } else { v.clone() })
+                .collect(),
         ),
         Value::Object(map) => Value::Object(
             map.iter()
                 .map(|(k, v)| {
-                    let secret = whole || inputs.iter().any(|i| i.name == *k && secret_input(i)) || secret_key(k);
+                    let secret =
+                        whole || inputs.iter().find(|i| i.name == *k).map_or(protected, secret_input) || secret_key(k);
                     (k.clone(), if secret { json!(MASK) } else { mask_keys(v, &secret_key) })
                 })
                 .collect(),
         ),
+        other if (whole || protected) && !other.is_null() => json!(MASK),
         other => other.clone(),
     });
 
     // 설정해 둔 비밀값이 그대로 나오면 가린다 (짧은 값은 흔한 낱말과 겹치므로 뺀다)
-    let mut values: Vec<String> = instance.into_iter().flat_map(|inst| {
-        let settings = module.and_then(|m| m.settings.as_ref()).map(|s| s.fields.as_slice()).unwrap_or(&[]);
-        settings
-            .iter()
-            .filter(|f| f.field_type == "password" || sensitive(&f.name))
-            .filter_map(|f| inst.module_settings.get(&f.name).and_then(Value::as_str).map(str::to_string))
-            .chain(inst.legacy_rest.rest_password.clone())
-            .collect::<Vec<_>>()
-    })
-    .filter(|v| v.chars().count() >= 4)
-    .collect();
+    let mut values: Vec<String> = instance
+        .into_iter()
+        .flat_map(|inst| {
+            let settings = module
+                .and_then(|m| m.settings.as_ref())
+                .map(|s| s.fields.as_slice())
+                .unwrap_or(&[]);
+            settings
+                .iter()
+                .filter(|f| f.field_type == "password" || sensitive(&f.name))
+                .filter_map(|f| {
+                    inst.module_settings
+                        .get(&f.name)
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .chain(inst.legacy_rest.rest_password.clone())
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| v.chars().count() >= 4)
+        .collect();
     values.sort_by_key(|v| std::cmp::Reverse(v.len()));
-    let scrub = |s: &str| values.iter().fold(s.to_string(), |acc, v| acc.replace(v.as_str(), MASK));
-    let text = text.map(|t| scrub(&t));
+    let scrub = |s: &str| {
+        values
+            .iter()
+            .fold(s.to_string(), |acc, v| acc.replace(v.as_str(), MASK))
+    };
+    let text = text.map(|t| {
+        let mut scrubbed = scrub(&t);
+        redact_output(module, &mut scrubbed);
+        scrubbed
+    });
     // 직렬화한 글자가 아니라 값 하나하나에서 가린다 (따옴표가 든 비밀번호는 직렬화하면 모양이 바뀐다)
     fn scrub_value(v: Value, scrub: &dyn Fn(&str) -> String) -> Value {
         match v {
@@ -610,6 +689,35 @@ mod tests {
     }
 
     #[test]
+    fn contract_no_secret_suffix_or_unknown_values_in_history() {
+        let m = crate::module_loader::parse_module_toml(
+            r#"[module]
+name = "plain"
+version = "1.0.0"
+entry = "lifecycle.py"
+[[commands.fields]]
+name = "auth"
+method = "console"
+console_template = "register {user} {code}"
+inputs = [{ name = "user" }, { name = "code", type = "password" }]
+[[commands.fields]]
+name = "private"
+sensitive = true
+"#,
+        )
+        .unwrap();
+        for line in [
+            r#"auth "A B" SYNTHETIC more"#,
+            "auth A SYNTHETIC more",
+            "register User SYNTHETIC",
+            "private SYNTHETIC",
+        ] {
+            let (text, args) = redact(Some(&m), None, Some(line), Some(&json!({"typo":"SYNTHETIC"})));
+            assert!(!json!([text, args]).to_string().contains("SYNTHETIC"));
+        }
+    }
+
+    #[test]
     fn secrets_are_masked_before_they_reach_the_log() {
         let module = crate::module_loader::parse_module_toml(
             r#"
@@ -621,6 +729,9 @@ entry = "lifecycle.py"
 [[settings.fields]]
 name = "admin_password"
 type = "password"
+
+[commands]
+redact_patterns = ['^Private=(?P<secret>.+)$']
 
 [[commands.fields]]
 name = "setadmin"
@@ -638,6 +749,9 @@ inputs = [{ name = "message", type = "text" }]
 "#,
         )
         .expect("module.toml");
+        let mut response = "Header\r\nPrivate=Trial\r\nPublic=visible\nPrivate=Other\n".to_string();
+        redact_output(Some(&module), &mut response);
+        assert_eq!(response, "Header\r\nPrivate=***\r\nPublic=visible\nPrivate=***\n");
         let mut inst = crate::instance::ServerInstance::new("srv", "game");
         inst.module_settings.insert("admin_password".into(), json!("hunter22"));
 

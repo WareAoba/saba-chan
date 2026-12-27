@@ -179,6 +179,9 @@ pub struct CommandRequest {
     pub command: String,
     #[serde(default)]
     pub args: Value,
+    /// console은 게임 원문 한 줄, form은 등록된 명령만 허용한다. 생략하면 기존 자동 해석.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -275,6 +278,8 @@ pub struct ServerInfo {
     /// 또는 접속·퇴장 문구와 데몬이 콘솔을 읽는 시작)
     #[serde(default)]
     pub idle_stop_supported: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub idle_stop_waiting: bool,
     /// 꺼져 있고 마지막 정지가 접속자 없음 자동 정지였을 때 `{at, minutes}` (`supervisor::idle`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_stopped: Option<crate::supervisor::idle::Stopped>,
@@ -1491,17 +1496,26 @@ mod tests {
                 default: None,
                 min: None,
                 max: None,
-                options: None,
+                ..Default::default()
             }],
             remote: true,
-            reply_pattern: None,
+            ..Default::default()
         };
-        let commands = crate::module_loader::ModuleCommands { fields: vec![announce], hook: false, failure_patterns: Vec::new() };
-        let response = ModuleListResponse { failed: Vec::new(), modules: vec![module_info(Some(commands))] };
+        let commands = crate::module_loader::ModuleCommands {
+            fields: vec![announce],
+            ..Default::default()
+        };
+        let response = ModuleListResponse {
+            failed: Vec::new(),
+            modules: vec![module_info(Some(commands))],
+        };
 
         let json = serde_json::to_value(&response).unwrap();
         let field = &json["modules"][0]["commands"]["fields"][0];
-        assert_eq!((field["name"].as_str(), field["http_method"].as_str()), (Some("announce"), Some("POST")));
+        assert_eq!(
+            (field["name"].as_str(), field["http_method"].as_str()),
+            (Some("announce"), Some("POST"))
+        );
         assert_eq!(
             field["inputs"][0],
             json!({"name": "message", "label": "메시지", "type": "string", "required": true, "placeholder": "공지 내용", "default": null}),

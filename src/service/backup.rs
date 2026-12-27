@@ -40,7 +40,7 @@ pub(crate) async fn run_command(state: &IPCServer, id: &str, name: &str, args: V
 /// 백업이 안에서 보내는 저장 명령: 작업 기록에는 백업 한 줄만 남긴다.
 /// `rcon_wait`는 RCON으로 갈 때 답을 기다리는 시간이다 (없으면 보통 명령과 같다)
 async fn save_reply(state: &IPCServer, id: &str, name: &str, rcon_wait: Option<std::time::Duration>) -> Option<String> {
-    let reply = crate::audit::quietly(command_reply(state, id, name, json!({})));
+    let reply = crate::audit::quietly(command_reply(state, id, name));
     match rcon_wait {
         Some(wait) => crate::protocol::rcon::waiting_up_to(wait, reply).await,
         None => reply.await,
@@ -48,13 +48,29 @@ async fn save_reply(state: &IPCServer, id: &str, name: &str, rcon_wait: Option<s
 }
 
 /// 이름 하나로 게임 명령 실행. 성공하면 서버의 콘솔 답(없으면 빈 글자). 거절 여부는 부르는 쪽이 답으로 가린다
-async fn command_reply(state: &IPCServer, id: &str, name: &str, args: Value) -> Option<String> {
-    let resp = command_response(state, id, name, args).await;
-    answered(&resp).then(|| resp.body.pointer("/data/response").and_then(Value::as_str).unwrap_or_default().to_string())
+async fn command_reply(state: &IPCServer, id: &str, name: &str) -> Option<String> {
+    let resp =
+        crate::ipc::internal::InternalResponse::from(Box::pin(super::command::backup_reply(state, id, name)).await);
+    answered(&resp).then(|| {
+        resp.body
+            .pointer("/data/response")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    })
 }
 
-async fn command_response(state: &IPCServer, id: &str, name: &str, args: Value) -> crate::ipc::internal::InternalResponse {
-    let req = CommandRequest { command: name.to_string(), args };
+async fn command_response(
+    state: &IPCServer,
+    id: &str,
+    name: &str,
+    args: Value,
+) -> crate::ipc::internal::InternalResponse {
+    let req = CommandRequest {
+        command: name.to_string(),
+        args,
+        mode: None,
+    };
     // 명령 실행 future는 크다: 백업 안에서 겹겹이 품지 않게 힙에 둔다 (디버그 빌드 스택 넘침)
     crate::ipc::internal::InternalResponse::from(Box::pin(super::command::execute(state, id, req)).await)
 }
@@ -94,32 +110,91 @@ fn rejected(reply: &str, failures: &[String]) -> Option<String> {
     crate::commands::rejected(reply, failures).map(|reason| reason.unwrap_or_else(|| "rejected".to_string()))
 }
 
+/// 응답을 선언한 자동 저장 제어는 성공 또는 이미 같은 상태인 경우에만 확인된 것으로 본다.
+fn control_confirmed(meta: &crate::module_loader::ModuleMetadata, name: &str, reply: &str) -> bool {
+    let Some(field) = crate::commands::find(meta, name) else {
+        return false;
+    };
+    let Some(spec) = &meta.commands else { return false };
+    if crate::commands::rejected(reply, &spec.unchanged_patterns).is_some() {
+        return true;
+    }
+    if rejected(
+        reply.lines().find(|s| !s.trim().is_empty()).unwrap_or_default(),
+        &spec.failure_patterns,
+    )
+    .is_some()
+    {
+        return false;
+    }
+    field
+        .reply_pattern
+        .as_deref()
+        .is_none_or(|p| crate::commands::compiled(p).is_some_and(|re| re.is_match(reply)))
+}
+
 /// 켜진 서버의 자동 저장을 멈추고 저장한다. 서버가 명령을 거절하면(명령 답이 실패 모양) 백업을 만들지 않는다.
 /// 저장 완료 줄이 선언돼 있으면 저장 명령을 보낸 뒤의 콘솔에 그 줄이 나올 때까지 기다리고, 나오지 않으면 백업을 만들지 않는다.
-/// 선언이 없으면 예전처럼 3초 기다린다
+/// 완료 문구를 확인할 수 없는 모듈은 실행 중에 백업하지 않는다.
 async fn save_for_backup(
     state: &IPCServer,
     id: &str,
     spec: &crate::module_loader::ModuleBackup,
-    failures: &[String],
+    meta: &crate::module_loader::ModuleMetadata,
     proc: Option<&ManagedProcess>,
+    resume: &mut Option<String>,
 ) -> Result<(), SaveNotDone> {
-    let done = spec.save_done_pattern.as_deref().and_then(|p| match regex::Regex::new(p) {
-        Ok(re) => Some(re),
-        Err(e) => {
-            tracing::warn!("backup.save_done_pattern of '{}' is not a valid regex ({}); waiting a fixed time instead", id, e);
-            None
-        }
-    });
+    let done = spec.save_done_pattern.as_deref().and_then(crate::commands::compiled);
+    let failures = meta
+        .commands
+        .as_ref()
+        .map(|c| c.failure_patterns.as_slice())
+        .unwrap_or_default();
     let mut confirmed = false;
-    for cmd in [spec.pause_command.as_deref(), spec.save_command.as_deref()].into_iter().flatten() {
+    for cmd in [spec.pause_command.as_deref(), spec.save_command.as_deref()]
+        .into_iter()
+        .flatten()
+    {
         let is_save = Some(cmd) == spec.save_command.as_deref();
+        // 이전 요청의 마지막 줄이 버퍼에 들어온 뒤에만 관찰을 시작한다.
+        // 느린 저장은 일반 명령의 짧은 수집 구간이 끝나도 완료 줄까지 순서를 지킨다.
+        let console = if let Some(proc) = proc
+            && let Some(field) = crate::commands::find(meta, cmd)
+            && crate::commands::method(field) == "console"
+            && state
+                .supervisor
+                .read()
+                .await
+                .stdin_process(id)
+                .await
+                .is_some_and(|now| std::ptr::eq(now.as_ref(), proc))
+        {
+            let Ok(crate::commands::Plan::Console { line }) =
+                crate::commands::plan_field(field, &crate::commands::Args::Named(Default::default()))
+            else {
+                return Err(SaveNotDone::Unconfirmed {
+                    command: cmd.to_string(),
+                });
+            };
+            Some((super::command::ConsoleTurn::begin(proc).await, line))
+        } else {
+            None
+        };
         let cursor = match proc {
             Some(p) => Some(p.console_cursor().await),
             None => None,
         };
         // 콘솔이 없는 서버는 RCON으로 보낸다. 서버는 저장을 마친 뒤에야 답하므로 콘솔의 저장 완료 줄만큼 기다린다
-        let Some(reply) = save_reply(state, id, cmd, is_save.then_some(SAVE_WAIT)).await else {
+        let reply = match console.as_ref() {
+            Some((turn, line)) => turn.send(line, line, None, None).await.ok().map(|body| {
+                body.pointer("/data/response")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned()
+            }),
+            None => save_reply(state, id, cmd, is_save.then_some(SAVE_WAIT)).await,
+        };
+        let Some(reply) = reply else {
             tracing::warn!("Command '{}' failed before backing up '{}'", cmd, id);
             // 자동 저장 중지나 저장을 보내지도 못했다: 저장 안 된(또는 쓰는 중인) 월드를 묶지 않는다
             return Err(SaveNotDone::Unconfirmed { command: cmd.to_string() });
@@ -131,13 +206,35 @@ async fn save_for_backup(
         }
         // 답에는 보낸 뒤 잠깐 찍힌 줄이 다 섞인다(다른 명령의 답 포함). 서버가 바로 찍는 첫 줄로만 거절을 가린다
         let first = reply.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
+        if !is_save
+            && meta
+                .commands
+                .as_ref()
+                .is_some_and(|c| crate::commands::rejected(&reply, &c.unchanged_patterns).is_some())
+        {
+            *resume = None;
+            continue;
+        }
         if let Some(reason) = rejected(first, failures) {
-            return Err(SaveNotDone::Rejected { command: cmd.to_string(), reason });
+            if !is_save {
+                *resume = None;
+            }
+            return Err(SaveNotDone::Rejected {
+                command: cmd.to_string(),
+                reason,
+            });
+        }
+        if !is_save && !control_confirmed(meta, cmd, &reply) {
+            return Err(SaveNotDone::Unconfirmed {
+                command: cmd.to_string(),
+            });
         }
         let Some(done) = done_here else { continue };
         let (Some(p), Some(mut next)) = (proc, cursor) else {
             // 콘솔을 볼 수 없는 서버(RCON 등): 답에 없으면 확인할 길이 없다
-            return Err(SaveNotDone::Unconfirmed { command: cmd.to_string() });
+            return Err(SaveNotDone::Unconfirmed {
+                command: cmd.to_string(),
+            });
         };
         // 거절은 명령 답(위)으로만 가린다. 기다리는 동안 다른 명령·플러그인이 찍는 줄로 저장을 버리지 않는다
         let deadline = tokio::time::Instant::now() + SAVE_WAIT;
@@ -158,8 +255,9 @@ async fn save_for_backup(
         }
     }
     if !confirmed {
-        // 저장 명령은 대개 응답 뒤에도 디스크에 쓴다
-        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        return Err(SaveNotDone::Unconfirmed {
+            command: spec.save_command.clone().unwrap_or_default(),
+        });
     }
     Ok(())
 }
@@ -435,14 +533,57 @@ async fn make_backup(state: &IPCServer, id: &str, kind: BackupKind, protect: Opt
         return Err(backup_limit());
     }
     // 켜진 서버: 자동 저장을 멈추고(pause) 저장한 뒤 묶고, 끝나면(실패해도) 자동 저장을 되돌린다(resume)
-    let live = (plan.spec.save_command.is_some() || plan.spec.pause_command.is_some()) && is_running(state, id).await;
-    let resume = if live { plan.spec.resume_command.clone() } else { None };
-    let failures = if live {
-        state.supervisor.read().await.module_loader.get_module(&plan.module_name).ok()
-            .and_then(|m| m.metadata.commands.as_ref().map(|c| c.failure_patterns.clone()))
-            .unwrap_or_default()
+    let live = (plan.spec.offline_only || plan.spec.save_command.is_some() || plan.spec.pause_command.is_some())
+        && is_running(state, id).await;
+    let mut resume = if live { plan.spec.resume_command.clone() } else { None };
+    let live_meta = if live {
+        let offline = || {
+            Failure::coded(
+                StatusCode::CONFLICT,
+                "backup_offline_required",
+                "Stop the server before backing up",
+            )
+        };
+        if plan.spec.offline_only
+            || plan.spec.save_command.is_none()
+            || plan
+                .spec
+                .save_done_pattern
+                .as_deref()
+                .and_then(crate::commands::compiled)
+                .is_none()
+        {
+            return Err(offline());
+        }
+        let sup = state.supervisor.read().await;
+        let meta = sup
+            .module_loader
+            .get_module(&plan.module_name)
+            .map_err(|_| offline())?
+            .metadata;
+        let instance = sup.instance_store.get(id).ok_or_else(offline)?;
+        let scope = crate::commands::Scope::new(instance, &meta);
+        let console = sup.routes_commands_to_stdin(id).await;
+        let rcon = !console && sup.rcon_route(id).is_some();
+        let observes_log = sup.managed_store.get(id).await.is_some_and(|proc| proc.is_running());
+        for name in [&plan.spec.pause_command, &plan.spec.save_command, &resume]
+            .into_iter()
+            .flatten()
+        {
+            let field = crate::commands::find(&meta, name).ok_or_else(offline)?;
+            let method = crate::commands::method(field);
+            if field.is_sensitive()
+                || scope.unavailable(field).is_some()
+                || !super::command::command_ready(Some(method), true, console, rcon)
+                || !(observes_log || method == "console" && rcon)
+                || crate::commands::plan_field(field, &crate::commands::Args::Named(Default::default())).is_err()
+            {
+                return Err(offline());
+            }
+        }
+        Some(meta)
     } else {
-        Vec::new()
+        None
     };
     // 정지·재시작은 작업 잠금을 기다리지 않는다: 묶는 사이 꺼지거나 다시 켜졌는지 프로세스를 추적하기 시작한 시각으로 가린다.
     // 실행 세대는 정지를 요청하는 순간 오르므로(정지가 실패해도) 쓰지 않는다. PID는 런처가 끝나고 진짜 서버로 넘어갈 때
@@ -461,8 +602,8 @@ async fn make_backup(state: &IPCServer, id: &str, kind: BackupKind, protect: Opt
     } else {
         None
     };
-    let saved = if live {
-        save_for_backup(state, id, &plan.spec, &failures, proc.as_deref()).await
+    let saved = if let Some(meta) = &live_meta {
+        save_for_backup(state, id, &plan.spec, meta, proc.as_deref(), &mut resume).await
     } else {
         Ok(())
     };
@@ -500,7 +641,8 @@ async fn make_backup(state: &IPCServer, id: &str, kind: BackupKind, protect: Opt
     // 오래된 백업 정리는 자동 저장이 다시 켜진 뒤에 한다. 그사이 꺼지거나 바뀐 서버에는 재개를 보내지 않는다.
     let mut not_resumed = None;
     if let Some(cmd) = resume.as_deref().filter(|_| !stopped)
-        && !autosave::resume(state, id, cmd, &failures).await
+        && let Some(meta) = &live_meta
+        && !autosave::resume(state, id, cmd, meta).await
     {
         not_resumed = Some(cmd);
     } else if let Some(path) = pending {
@@ -2590,7 +2732,7 @@ data_roots = ['{{storage}}']
 
     /// 켜진 서버로 백업하는 시험용 모듈: 콘솔 명령 세 개와 `[backup]`. `save_done`이 있으면 저장 완료 줄로 선언한다
     pub(crate) fn live_module(save_done: Option<&str>) -> String {
-        let done = save_done.map(|p| format!("save_done_pattern = '{p}'\n")).unwrap_or_default();
+        let done = format!("save_done_pattern = '{}'\n", save_done.unwrap_or("^ok save-all$"));
         format!(
             "{NO_BACKUP}\n[protocols]\nsupported = [\"stdin\"]\n\n[commands]\nfailure_patterns = ['(?m)^Unknown command']\n\n\
              [[commands.fields]]\nname = \"save-all\"\nmethod = \"console\"\nconsole_template = \"save-all\"\n\n\
@@ -2644,13 +2786,23 @@ data_roots = ['{{storage}}']
         assert!(!resp.status().is_success());
         let entries = crate::audit::log().recent(10, Some(&id));
         let restore = &entries[0];
-        assert_eq!((restore["action"].as_str(), restore["ok"].as_bool()), (Some("restore"), Some(false)), "{entries:?}");
+        assert_eq!(
+            (restore["action"].as_str(), restore["ok"].as_bool()),
+            (Some("restore"), Some(false)),
+            "{entries:?}"
+        );
         assert!(restore["code"].as_str().is_some_and(|c| !c.is_empty()), "{restore}");
         let backup = &entries[1];
-        assert_eq!((backup["action"].as_str(), backup["code"].as_str()), (Some("backup"), Some("backup_unsupported")), "{entries:?}");
+        assert_eq!(
+            (backup["action"].as_str(), backup["code"].as_str()),
+            (Some("backup"), Some("backup_unsupported")),
+            "{entries:?}"
+        );
     }
 
-    async fn rcon_backup_server(module: &str) -> (IPCServer, String, tempfile::TempDir, crate::protocol::rcon::Access) {
+    pub(crate) async fn rcon_backup_server(
+        module: &str,
+    ) -> (IPCServer, String, tempfile::TempDir, crate::protocol::rcon::Access) {
         let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = probe.local_addr().unwrap().port();
         drop(probe);
@@ -2672,6 +2824,108 @@ data_roots = ['{{storage}}']
             crate::protocol::rcon::load(&sup.instance_store.instance_dir(&id)).unwrap()
         };
         (state, id, tmp, access)
+    }
+
+    #[tokio::test]
+    async fn a_backup_does_not_accept_the_previous_commands_save_or_let_other_requests_interleave() {
+        use crate::supervisor::managed_process::run_dir;
+        use std::io::Write;
+        use tokio::time::{timeout, Duration};
+        let manifest = live_module(Some("^Saved$"));
+        let (state, id, tmp) = server_with(&manifest, None).await;
+        let run = run_dir(tmp.path());
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("token"), "test").unwrap();
+        let log = tmp.path().join("session.log");
+        // 러너와 데몬의 입력 기록이 같은 파일에 덧붙는다.
+        let mut writer = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let pid = std::process::id();
+        let info = saba_runner::RunnerInfo {
+            runner_pid: pid,
+            pid,
+            port,
+            log,
+            started_at: saba_runner::now(),
+            cwd: None,
+            format: saba_runner::RUNNER_FORMAT,
+        };
+        saba_runner::write_json(&saba_runner::runner_file(&run), &info).unwrap();
+        let proc = ManagedProcess::attach_runner(tmp.path(), None).await.unwrap();
+        let (proc, meta) = {
+            let sup = state.supervisor.read().await;
+            sup.tracker.track(&id, pid);
+            sup.managed_store.insert(&id, proc).await;
+            (
+                sup.managed_store.get(&id).await.unwrap(),
+                sup.module_loader.get_module("plain").unwrap().metadata,
+            )
+        };
+        let mut spec = meta.backup.clone().unwrap();
+        spec.pause_command = None;
+        spec.resume_command = None;
+        let mut resume = None;
+        let previous = proc.reply_gate.lock().await;
+        let mut saving = Box::pin(save_for_backup(&state, &id, &spec, &meta, Some(&proc), &mut resume));
+        assert!(timeout(Duration::from_millis(150), &mut saving).await.is_err());
+        writeln!(writer, "Saved").unwrap();
+        timeout(Duration::from_secs(5), async {
+            while !proc.get_recent_console(3).await.iter().any(|l| l.content == "Saved") {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(previous);
+        // 앞선 명령의 완료 줄은 이미 버퍼에 있다. 이번 저장의 완료 줄이 나타나기 전에는 다음 명령도 대기한다.
+        assert!(timeout(Duration::from_millis(2100), &mut saving).await.is_err());
+        assert!(proc.reply_gate.try_lock().is_err());
+        writeln!(writer, "Saved").unwrap();
+        timeout(Duration::from_secs(5), saving).await.unwrap().unwrap();
+        assert!(proc.reply_gate.try_lock().is_ok());
+    }
+
+    #[tokio::test]
+    async fn contract_live_backup_preflights_before_pausing_or_copying() {
+        let base = live_module(Some("^ran: save-all$"));
+        for toml in [
+            base.replace("[backup]", "[backup]\noffline_only = true"),
+            base.replace(
+                "[commands]",
+                "[[settings.fields]]\nname = 'mode'\ntype = 'text'\ndefault = 'limited'\n[commands]",
+            )
+            .replace(
+                "name = \"save-all\"",
+                "name = 'save-all'\ndisabled_when = {field='mode',equals='limited'}",
+            ),
+        ] {
+            let (state, id, _tmp, access) = rcon_backup_server(&toml).await;
+            let seen = crate::protocol::rcon::fake_server_on(access.port, &access.password).await;
+            let result = take_backup(&state, &id, BackupKind::Manual).await;
+            assert!(
+                seen.lock().unwrap().is_empty(),
+                "an unsupported save must not toggle autosave"
+            );
+            assert_eq!(
+                code(result.expect_err("expected a stopped-server requirement")).await,
+                "backup_offline_required"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn contract_live_backup_leaves_an_already_paused_world_paused() {
+        let toml = live_module(Some("^ran: save-all$"))
+            .replace("[commands]", "[commands]\nunchanged_patterns = ['^ran: save-off$']");
+        let (state, id, _tmp, access) = rcon_backup_server(&toml).await;
+        let seen = crate::protocol::rcon::fake_server_on(access.port, &access.password).await;
+        assert!(take_backup(&state, &id, BackupKind::Manual).await.unwrap().is_some());
+        assert_eq!(seen.lock().unwrap().as_slice(), ["save-off", "save-all"]);
     }
 
     /// 콘솔이 없는(관리형 시작을 끈) 서버는 저장 명령이 RCON으로 간다. 서버는 저장을 마친 뒤에야 답하므로,

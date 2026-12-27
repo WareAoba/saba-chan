@@ -3,6 +3,7 @@ import clsx from 'clsx';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { setLanguage } from '../i18n';
+import { useApp } from '../store';
 import { Icon } from './icons';
 
 /** "한국어 (Korean)" → "한국어": 메뉴에는 그 언어로 쓴 이름만 둔다 */
@@ -31,14 +32,14 @@ export function LanguageMenu({ className }: { className?: string }) {
     }, [open]);
     const pick = (value: string) => {
         setOpen(false);
-        setLanguage(value);
+        void setLanguage(value).catch(() => useApp.getState().toast(t('errors.generic'), 'error'));
     };
     return (
         <div className={clsx('lang-menu', className)} ref={box}>
             <button
                 type="button"
                 className="lang-btn"
-                aria-label={t('more.language')}
+                aria-label={`${t('more.language')} ${shortCode(i18n.language)}`}
                 aria-haspopup="menu"
                 aria-expanded={open}
                 onClick={() => setOpen((v) => !v)}

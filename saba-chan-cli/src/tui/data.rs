@@ -253,12 +253,14 @@ pub async fn fetch_pane(ctx: &Ctx, want: &PaneWant) -> PaneData {
         },
         PaneWant::Players(id) => match ctx.api.players(id).await {
             Ok(r) => {
-                let players = rows(&r, "players");
-                match r.get("online").and_then(Value::as_u64) {
-                    Some(count) if count > 0 && players.is_empty() => {
-                        PaneData::Text(vec![t!("tui.list.players", count = count)])
-                    }
-                    _ => PaneData::Rows(players),
+                let (names, note) = crate::output::player_names(&r);
+                match note {
+                    Some(message) => PaneData::Text(
+                        std::iter::once(message)
+                            .chain(names.into_iter().map(str::to_owned))
+                            .collect(),
+                    ),
+                    None => PaneData::Rows(rows(&r, "players")),
                 }
             }
             Err(e) if matches!(e.downcast_ref::<crate::error::CliError>(), Some(crate::error::CliError::Api { status: 409, .. })) => {
@@ -276,7 +278,10 @@ pub async fn fetch_pane(ctx: &Ctx, want: &PaneWant) -> PaneData {
             Err(e) => failed(&e),
         },
         PaneWant::Catalog(id) => match crate::resolve::server(ctx, Some(id)).await {
-            Ok(sv) => PaneData::Catalog(id.clone(), crate::cmd::server::catalog_for_server(ctx, &sv).await.unwrap_or_default()),
+            Ok(sv) => match crate::cmd::server::catalog_for_server(ctx, &sv).await {
+                Ok(cat) => PaneData::Catalog(id.clone(), cat),
+                Err(e) => failed(&e),
+            },
             Err(e) => failed(&e),
         },
         PaneWant::Perm(guild) => {
@@ -443,7 +448,7 @@ mod tests {
         use crate::cmd::server::tests::{fake_daemon, quiet_ctx};
         let (port, _) = fake_daemon(|_, _| (200, json!({"success": true, "online": 2, "players": []}))).await;
         let pane = fetch_pane(&quiet_ctx(port), &PaneWant::Players("test".into())).await;
-        assert!(matches!(pane, PaneData::Text(lines) if lines == [t!("tui.list.players", count = 2)]));
+        assert!(matches!(pane, PaneData::Text(lines) if lines == [t!("players.missing", count = 2)]));
     }
 
     /// 데몬이 꺼지면 데몬에 딸린 값(사용량·디스코드·전환 가능 여부)을 지운다. 이번에 읽지 않은 목록은 남긴다
@@ -535,5 +540,21 @@ mod tests {
         assert!(snap.apply(status(json!("0.1.14"))));
         assert!(snap.apply(status(Value::Null)));
         assert!(!snap.apply(Fetched { health: Some(json!({})), updates: Some(json!({ "success": true })), ..Fetched::default() }));
+    }
+    #[tokio::test]
+    async fn instance_contract_does_not_offer_partial_or_blank_player_rows() {
+        use crate::cmd::server::tests::{fake_daemon, quiet_ctx};
+        crate::i18n::init("ko");
+        let (port, _) = fake_daemon(|_, _| {
+            (
+                200,
+                serde_json::json!({
+                    "success":true,"online":3,"players":[{"name":"Alice"},{"name":" "}]
+                }),
+            )
+        })
+        .await;
+        let pane = fetch_pane(&quiet_ctx(port), &PaneWant::Players("test".into())).await;
+        assert!(matches!(pane, PaneData::Text(lines) if lines.iter().any(|s| s.contains('3'))));
     }
 }

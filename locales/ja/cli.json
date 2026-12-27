@@ -364,7 +364,7 @@
     "attach_help": "{{name}} のコンソールに接続済み。コマンドを入力してください。ヘルプは :help、終了は :q (サーバーは動作を続けます)。",
     "empty": "(コンソール出力なし)",
     "following": "{{name}} を表示中です。Ctrl+C で停止します。",
-    "meta_help": ":q 終了 · :commands ゲームコマンド一覧 · :start / :stop サーバーの起動・停止 · それ以外の行はゲームコマンドとして送信",
+    "meta_help": ":q 終了 · :commands ゲームコマンド一覧 · :start / :stop サーバーの起動・停止 · それ以外の行はゲームコマンドとして送信 · :raw そのまま送信",
     "not_running": "{{name}} は停止中。最後のログを表示し、起動すると新しい行を表示します。",
     "started": "── サーバー起動 ──",
     "reattached": "── デーモン再接続 (最近の行から) ──",
@@ -482,7 +482,8 @@
       "autosave_not_resumed": "バックアップは完了したが、サーバーの自動保存を再開できませんでした。サーバーを再起動してください: saba-chan-cli restart <name>",
       "backup_failed_autosave_off": "バックアップ失敗。サーバーの自動保存も再開できませんでした。サーバーを再起動してください: saba-chan-cli restart <name>",
       "backup_save_rejected": "サーバーが保存コマンドを拒否したためバックアップしませんでした。サーバーを停止してから再度バックアップしてください: saba-chan-cli stop <name>",
-      "backup_save_unconfirmed": "サーバーから保存完了の応答がなくバックアップしませんでした。しばらくしてから再試行するか、サーバーを停止してからバックアップしてください: saba-chan-cli stop <name>",
+      "backup_save_unconfirmed": "保存完了を確認できません · 停止後にバックアップしてください",
+      "backup_offline_required": "サーバーを停止してからバックアップしてください。",
       "backup_server_stopped": "バックアップ中にサーバーが停止したため、そのバックアップを削除しました。サーバーの状態を確認してから再度バックアップしてください: saba-chan-cli backup <name>",
       "snapshot_not_found": "ゲームが作成した自動バックアップなし",
       "invalid_relay_url": "サーバーちゃん のアドレスは https:// のみ使用可 (この PC でのテスト時のみ localhost・127.0.0.1・[::1] の http を許可)",
@@ -698,9 +699,33 @@
     "out_of_range": "{{label}} は {{min}} から {{max}} の間にしてください。",
     "pick": "{{name}} のコマンド",
     "raw_ok": "一覧にない行はそのままコンソールに送信されます。",
-    "rejected": "サーバーがコマンドを拒否しました",
-    "sent": "完了しました。",
-    "too_many_args": "引数が多すぎます。使い方: {{usage}}"
+    "rejected": "サーバーが拒否",
+    "sent": "送信済み · 適用未確認",
+    "too_many_args": "引数が多すぎます。使い方: {{usage}}",
+    "confirmed": "適用を確認",
+    "unchanged": "変更なし",
+    "failed": "コマンドの実行に失敗",
+    "must_be_integer": "{{label}} に整数を入力してください。",
+    "invalid_format": "{{label}} の形式を確認してください。",
+    "server_commands": "サーバーコマンド",
+    "plugins": "プラグイン",
+    "risk_label": "危険度",
+    "risk": {
+      "safe": "安全",
+      "caution": "注意",
+      "danger": "危険"
+    },
+    "unavailable": "利用不可",
+    "reason": {
+      "in_game_only": "ゲーム内専用",
+      "unsupported_version": "現在のバージョンでは利用不可",
+      "unsupported_settings": "現在の設定では利用不可",
+      "server_not_running": "サーバー停止中",
+      "no_command_path": "サーバーにコマンドを送る接続がありません。"
+    },
+    "console_mode": "直接入力",
+    "form_mode": "コマンド入力 ▾",
+    "search": "コマンド・別名を検索"
   },
   "server": {
     "checking_update": "{{name}} のアップデートを確認しています...",
@@ -1128,6 +1153,7 @@
       "notice.clear": "通知をすべて削除"
     },
     "arg": {
+      "server.commands.search": "コマンド・別名を検索",
       "module.maker.game": "最初の依頼に入れるゲーム名",
       "perm.level.add.above": "この段階のすぐ上に入れる (省略時はオーナーのすぐ下)",
       "perm.level.move.above": "この段階のすぐ上へ移動",
@@ -1689,7 +1715,7 @@
       "addons": "モジュール・拡張機能",
       "settings": "アプリ設定"
     },
-    "keys_console": "Enter サーバーへ送信 · ↑↓ 履歴 · Tab コマンド補完 · PgUp/PgDn スクロール · Esc 戻る",
+    "keys_console": "Enter サーバーへ送信 · ↑↓ 履歴 · Tab コマンド補完 · PgUp/PgDn スクロール · Esc 戻る · Ctrl+R フォーム・直接入力を切り替え",
     "keys_running": "コマンド実行中 · Ctrl+C 停止 · F2 出力 · 他のページは引き続き表示可",
     "busy": "別のコマンドを実行中です。完了を待つか Ctrl+C で停止してから再試行してください。",
     "pick_first": "先にリストから選んでください。",
@@ -1984,7 +2010,9 @@
   },
   "players": {
     "title": "{{server}}: {{count}} 人接続中",
-    "none": "接続者なし"
+    "none": "接続者なし",
+    "missing": "{{count}} 人接続中 · 全員の名前を確認できません",
+    "waiting": "接続人数を確認中"
   },
   "lists": {
     "title": "{{list}} {{count}}人",

@@ -17,8 +17,8 @@ describe('데몬 명령 목록의 위험도', () => {
         }) as never;
         const { result } = renderHook(() => useInstanceCommands({ id: 'a' } as Server, [{ name: 'say', risk: 'safe' }]));
         await waitFor(() => expect(result.current).toHaveLength(2));
-        expect(result.current.find((c) => c.name === 'chunky-cancel').risk).toBe('danger');
-        // module.toml에 적힌 명령은 module.toml 값을 따른다
-        expect(result.current.find((c) => c.name === 'say').risk).toBe('safe');
+        expect(result.current.find((c) => c.name === 'chunky-cancel')?.risk).toBe('danger');
+        // 서버에서 계산한 위험도가 모듈의 기본값에 덮이지 않는다
+        expect(result.current.find((c) => c.name === 'say')?.risk).toBe('caution');
     });
 });

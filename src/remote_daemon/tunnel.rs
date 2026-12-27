@@ -6,7 +6,7 @@
 //! 릴레이는 두 데몬의 TLS 암호문만 넘긴다. 원격 포트의 인증(짝 맺은 PC 토큰)은 직접 연결과 같다
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -244,14 +244,20 @@ async fn dial(relay: &Target, host_id: &str, pin: &str) -> Option<Sender> {
     };
     let sender = tokio::time::timeout(DIAL_TIMEOUT, connect).await.ok().flatten();
     if sender.is_none() {
-        tracing::warn!("Could not open a relay tunnel to remote daemon {}", host_id);
+        tracing::debug!("Could not open a relay tunnel to remote daemon {}", host_id);
     }
     sender
 }
 
 /// 붙는 쪽이 열어 둔 터널: 릴레이·원격 PC마다 연결 하나 (`peer::Pool`이 쥔다)
 #[derive(Default)]
-pub struct Tunnels(h2::Connections<(String, String)>);
+pub struct Tunnels(h2::Connections<(String, String), Dial>);
+
+/// 같은 지문으로 연결을 기다리던 요청은 실패도 함께 받는다. 그 뒤에 시작한 요청만 새로 연다.
+struct Dial {
+    pin: String,
+    result: Result<Sender, Instant>,
+}
 
 fn key(relay: &Target, host_id: &str) -> (String, String) {
     (relay.base.clone(), host_id.to_string())
@@ -262,7 +268,8 @@ impl Tunnels {
     #[cfg(test)]
     pub async fn is_open(&self, relay: Option<&Target>, host_id: &str) -> bool {
         match relay {
-            Some(r) => h2::live(&self.0.hold(key(r, host_id)).await).is_some(),
+            Some(r) => self.0.hold(key(r, host_id)).await.as_ref()
+                .is_some_and(|d| d.result.as_ref().is_ok_and(|s| !s.is_closed())),
             None => false,
         }
     }
@@ -279,16 +286,21 @@ impl Tunnels {
     }
 
     /// 열린 터널을 쓰고, 없거나 끊겼으면 새로 연다
-    pub async fn sender(&self, relay: &Target, host_id: &str, pin: &str) -> Option<Sender> {
+    pub async fn sender(&self, relay: &Target, host_id: &str, pin: &str, started: Instant) -> Option<Sender> {
         let mut open = self.0.hold(key(relay, host_id)).await;
-        if let Some(s) = h2::live(&open) {
-            return Some(s);
+        if let Some(d) = open.as_ref().filter(|d| d.pin == pin) {
+            match &d.result {
+                Ok(s) if !s.is_closed() => return Some(s.clone()),
+                Err(failed) if *failed >= started => return None,
+                _ => {}
+            }
         }
-        *open = dial(relay, host_id, pin).await;
-        if open.is_some() {
+        let sender = dial(relay, host_id, pin).await;
+        *open = Some(Dial { pin: pin.to_string(), result: sender.clone().ok_or_else(Instant::now) });
+        if sender.is_some() {
             tracing::info!("Opened a relay tunnel to remote daemon {}", host_id);
         }
-        open.clone()
+        sender
     }
 }
 

@@ -31,10 +31,39 @@ pub fn check(rule: &Rule, label: &str, value: Value) -> Result<Value, Invalid> {
     let invalid = |name: &'static str, message: String, params: Value| {
         let mut params = params;
         params["value"] = json!(shown);
-        Invalid { rule: name, message, params }
+        Invalid {
+            rule: name,
+            message,
+            params,
+        }
     };
 
-    let value = if rule.kind == Some("number") {
+    if has_line_break(&shown) {
+        return Err(invalid(
+            "line_break",
+            format!("'{}' must not contain line breaks", label),
+            json!({}),
+        ));
+    }
+    let value = if rule.kind == Some("integer") {
+        // 식별자를 부동소수점으로 왕복시키지 않는다.
+        let n = match &value {
+            Value::Number(n) => n.as_i64(),
+            Value::String(s) => s.trim().parse::<i64>().ok(),
+            _ => None,
+        }
+        .ok_or_else(|| invalid("not_integer", format!("'{}' must be an integer", label), json!({})))?;
+        if rule.min.is_some_and(|v| i128::from(n) < v.ceil() as i128)
+            || rule.max.is_some_and(|v| i128::from(n) > v.floor() as i128)
+        {
+            return Err(invalid(
+                "out_of_range",
+                format!("'{}' is out of range", label),
+                json!({ "min": rule.min, "max": rule.max }),
+            ));
+        }
+        Value::from(n)
+    } else if rule.kind == Some("number") {
         let n = match &value {
             Value::Number(n) => n.as_f64(),
             Value::String(s) => s.trim().parse::<f64>().ok(),
@@ -77,11 +106,6 @@ pub fn check(rule: &Rule, label: &str, value: Value) -> Result<Value, Invalid> {
             other => Value::String(other.to_string()),
         }
     };
-
-    // 값 안의 줄바꿈은 콘솔에서 두 번째 명령이 된다
-    if value.as_str().is_some_and(has_line_break) {
-        return Err(invalid("line_break", format!("'{}' must not contain line breaks", label), json!({})));
-    }
 
     if let Some(options) = rule.options {
         let text = value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string());

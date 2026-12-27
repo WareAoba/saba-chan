@@ -27,16 +27,14 @@ impl ExtensionManager {
             .collect()
     }
 
-    /// 익스텐션 명령 `name`을 부를 계획. 이 인스턴스에서 그 명령을 가진 익스텐션이 없으면 None.
-    /// `context`에는 extension_data가 들어 있어야 한다
-    /// 익스텐션 명령 실행 계획. 인자는 명령의 `inputs`로 검사해 `context.args`(이름 → 값)에 넣는다.
-    /// 그런 명령이 없으면 None, 인자가 틀리면 Some(Err).
+    /// 명령을 제공하는 익스텐션이 있으면 비밀값 여부와 실행 계획을 돌려준다.
+    /// 입력이 틀려도 감사 기록에서 가릴 수 있도록 두 값을 분리한다.
     pub fn plan_command(
         &self,
         name: &str,
         args: &crate::commands::Args,
         mut context: Value,
-    ) -> Option<Result<HookPlan, crate::commands::PlanError>> {
+    ) -> Option<(bool, Result<HookPlan, crate::commands::PlanError>)> {
         let ext_data: HashMap<String, Value> = context
             .get("extension_data")
             .and_then(|v| serde_json::from_value(v.clone()).ok())
@@ -46,9 +44,10 @@ impl ExtensionManager {
             .into_iter()
             .find(|(_, c)| c.name.eq_ignore_ascii_case(name))?;
         let ext = self.discovered.get(ext_id)?;
+        let sensitive = cmd.inputs.iter().any(|input| input.is_password());
         let bound = match crate::commands::bind(&cmd.inputs, args) {
             Ok(bound) => bound,
-            Err(e) => return Some(Err(e)),
+            Err(e) => return Some((sensitive, Err(e))),
         };
         if let Some(obj) = context.as_object_mut() {
             obj.insert("args".into(), Value::Object(bound));
@@ -59,19 +58,35 @@ impl ExtensionManager {
             .get(&cmd.module)
             .map(|rel| (ext.dir.join(rel).to_string_lossy().to_string(), cmd.function.clone()))
             .ok_or_else(|| format!("Unknown python module: {}", cmd.module));
-        Some(Ok(HookPlan {
-            hook: format!("command.{}", cmd.name),
-            calls: vec![HookCall { ext_id: ext_id.to_string(), target, context: self.context_for(ext_id, &context) }],
-        }))
+        Some((
+            sensitive,
+            Ok(HookPlan {
+                hook: format!("command.{}", cmd.name),
+                calls: vec![HookCall {
+                    ext_id: ext_id.to_string(),
+                    target,
+                    context: self.context_for(ext_id, &context),
+                }],
+            }),
+        ))
     }
 
     /// 켜진 익스텐션이 서버를 만들 때 묻는 칸 (`AddServer.options`의 선언 그대로, `field`가 있는 것만), priority·id 순
     pub fn create_options(&self) -> Vec<Value> {
-        let mut exts: Vec<&DiscoveredExtension> = self.discovered.values().filter(|e| self.enabled.contains(&e.manifest.id)).collect();
+        let mut exts: Vec<&DiscoveredExtension> = self
+            .discovered
+            .values()
+            .filter(|e| self.enabled.contains(&e.manifest.id))
+            .collect();
         exts.sort_by(|a, b| (a.manifest.priority, &a.manifest.id).cmp(&(b.manifest.priority, &b.manifest.id)));
         exts.iter()
             .filter_map(|e| e.manifest.cli.as_ref())
-            .flat_map(|cli| normalized_slots(cli).remove(SLOT_OPTIONS).and_then(|v| v.as_array().cloned()).unwrap_or_default())
+            .flat_map(|cli| {
+                normalized_slots(cli)
+                    .remove(SLOT_OPTIONS)
+                    .and_then(|v| v.as_array().cloned())
+                    .unwrap_or_default()
+            })
             .filter(|f| f.get("field").and_then(Value::as_str).is_some())
             .collect()
     }

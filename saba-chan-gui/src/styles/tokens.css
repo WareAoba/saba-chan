@@ -288,14 +288,14 @@
     --tok-string: #a6e3a1;
     --tok-number: #fab387;
     --tok-keyword: #cba6f7;
-    --tok-timestamp: #7f849c;
+    --tok-timestamp: #a6b3ce;
     --tok-player: #89dceb;
     --tok-command: #f5c2e7;
     --tok-selector: #f9e2af;
     --tok-ip: #74c7ec;
     --tok-uuid: #74c7ec;
     --tok-path: #94e2d5;
-    --tok-dim: #6c7086;
+    --tok-dim: #adb3ce;
     /* 모듈 아이콘은 칸의 이만큼 크기로 가운데에, 자르지 않고 그린다 (모든 모듈 똑같이 살짝 축소) */
     --module-icon-size: 80%;
 
@@ -356,6 +356,10 @@
 
     --text-on-primary: var(--brand-text);
     --text-on-dark: #ffffff;
+    /* 작은 상태 글자는 점·링의 색을 본문색과 섞어 바탕과 더 구별한다. */
+    --ok-ink: color-mix(in oklab, var(--ok) 57%, var(--text-1));
+    --warn-ink: color-mix(in oklab, var(--warn) 66%, var(--text-1));
+    --stop-ink: color-mix(in oklab, var(--stop) 58%, var(--text-1));
 
 
     --shadow-xs: rgba(0, 0, 0, 0.15);
@@ -454,7 +458,7 @@
     --tok-ip: #0e7490;
     --tok-uuid: #0e7490;
     --tok-path: #0f766e;
-    --tok-dim: #7c7f93;
+    --tok-dim: #585f77;
 }
 
 /* 로딩 표시: 3:2 리사주 곡선을 도는 별똥별. SVG 안 SMIL로 움직이고 mask로 칠한다.

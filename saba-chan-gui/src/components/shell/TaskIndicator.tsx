@@ -25,6 +25,7 @@ export function TaskIndicator() {
             visible={!!current}
             className={clsx('appbar-task', { done })}
             aria-live="polite"
+            data-tooltip={task.message}
             changeKey={done}
             icon={
                 done ? (
@@ -35,7 +36,7 @@ export function TaskIndicator() {
             }
             label={
                 <>
-                    {task.message}
+                    <span className="appbar-preflight-name">{task.message}</span>
                     {known && !done && <span className="appbar-preflight-pct"> {Math.round(percent)}%</span>}
                 </>
             }

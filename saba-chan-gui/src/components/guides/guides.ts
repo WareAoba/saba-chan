@@ -16,12 +16,12 @@ import { parseScreen } from '../../utils/screenAddress';
  * 완료·new!·보던 단계. 서버 목록 아래 가이드 카드(GuideCard)가 안 끝낸 것을 보이고, 고르면 화면 강조(Spotlight)가 단계를 짚는다.
  *
  * 서버가 없을 때의 처음 시작하기 화면(FirstRunGuide)과 빈 화면 체크리스트는 따로 그린다. ✕로 닫으면 GUI 설정 `closedGuides`에 남는다.
- *   firstRun   서버가 없을 때 서버 화면: 디스코드 연결 → 쓰던 서버 불러오기 / 새로 만들기 (→ 모듈이 없으면 모듈 받기)
+ *   firstRun   서버가 없을 때 새 서버·기존 서버 중 선택 (모듈이 없으면 먼저 받기). 디스코드는 선택 사항
  *   checklist  서버가 없는 빈 화면의 처음 시작하기 체크리스트 (데몬 `GET /api/onboarding`)
  */
 export type GuideId = 'firstRun' | 'checklist';
 /** 가이드 화면 안의 단계. modules는 게임 모듈 받기 (불러오기·새로 만들기 어느 쪽이든 모듈이 없으면 먼저) */
-export type GuideStep = 'welcome' | 'fork' | 'modules';
+export type GuideStep = 'welcome' | 'modules';
 export type AddServerMode = 'new' | 'migrate';
 
 /** 데몬 가이드의 단계 하나 */
@@ -63,7 +63,7 @@ export interface OnboardingState {
 }
 
 interface GuideState {
-    /** 지금 보이는 가이드 단계 (null이면 서버가 없을 때만 저절로 welcome·fork) */
+    /** 따로 연 가이드 단계. null이면 서버가 없을 때만 인사와 서버 선택지를 보인다 */
     step: GuideStep | null;
     /** 모듈을 받은 뒤 이어 갈 곳 */
     after: AddServerMode | null;

@@ -1,4 +1,7 @@
 import type { TFunction } from 'i18next';
+import type { CommandOutcome } from '../types/daemon';
+import { commandOutcome, outcomeText, outcomeTone } from './commandReply';
+import { HIDDEN } from './commandRisk';
 
 // 활동 기록(데몬 GET /api/audit) 한 건을 문구로 바꾸는 순수 함수. 앱과 웹이 같이 쓴다 (문구는 gui 네임스페이스 audit.*)
 
@@ -7,6 +10,8 @@ export interface AuditEntry {
     action: string;
     command?: string;
     args?: string;
+    outcome?: CommandOutcome;
+    sensitive?: boolean;
     daemon?: string;
     ok?: boolean;
     status?: number;
@@ -92,7 +97,7 @@ const actionText = (action: string, t: TFunction) => {
 /** 한 건 → "무엇을" 한 줄 (명령이면 명령 이름과 인자, 원격 데몬에 중계한 조작이면 그 데몬과 요청) */
 export function auditWhat(e: AuditEntry, t: TFunction) {
     const action = actionText(e.action, t);
-    const detail = [e.command, argsText(e.args)].filter(Boolean).join(' ');
+    const detail = e.sensitive ? HIDDEN : [e.command, argsText(e.args)].filter(Boolean).join(' ');
     return [action, e.daemon, detail].filter(Boolean).join(' · ');
 }
 
@@ -123,7 +128,14 @@ export function auditMatches(e: AuditEntry, filters: readonly string[]) {
 }
 
 /** 한 건 → 결과 칩. 예약 백업은 서버가 꺼져 있으면 409로 건너뛴다. 크래시는 데몬이 남긴 종료 판정이다 */
+export const auditCommandOutcome = (e: AuditEntry) =>
+    commandOutcome({ ok: e.ok, outcome: e.outcome, error_code: e.code });
+
 export function auditResult(e: AuditEntry, t: TFunction) {
+    if (e.action === 'stdin' || e.action === 'command') {
+        const outcome = auditCommandOutcome(e);
+        if (outcome !== 'failed') return { tone: outcomeTone(outcome), label: outcomeText(outcome, t) };
+    }
     if (e.action === 'crash') return { tone: 'stop', label: t('audit.crashed') };
     if (e.ok) return { tone: 'ok', label: t('audit.ok') };
     if (e.action === 'backup' && e.status === 409 && !e.code)
@@ -202,8 +214,8 @@ export function auditDetails(
         [t('audit.detail_server'), [e.instance, e.instanceId].filter(Boolean).join(' · ')],
         [t('audit.detail_action'), actionText(e.action, t)],
         [t('audit.detail_daemon'), e.daemon || ''],
-        [t('audit.detail_command'), e.command || ''],
-        ...argLines(e.args).map((line): [string, string] => [t('audit.detail_args'), line]),
+        [t('audit.detail_command'), e.sensitive ? HIDDEN : e.command || ''],
+        ...argLines(e.sensitive ? undefined : e.args).map((line): [string, string] => [t('audit.detail_args'), line]),
         [t('audit.detail_source'), SOURCES.includes(e.source) ? t(`audit.source_${e.source}`) : e.source],
         [
             t('audit.detail_user'),

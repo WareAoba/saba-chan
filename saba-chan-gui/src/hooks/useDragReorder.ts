@@ -51,7 +51,7 @@ export function useDragReorder(servers: Server[], setServers: (updater: (prev: S
 
     const handleCardPointerDown = (e: React.PointerEvent<HTMLElement>, index: number) => {
         if (e.button !== 0) return;
-        if ((e.target as HTMLElement).closest('button') || (e.target as HTMLElement).closest('.action-icon')) return;
+        if ((e.target as HTMLElement).closest('button:not([data-drag-handle]), .action-icon')) return;
 
         const id = servers[index].id;
         const card = cardRefs.current[id];

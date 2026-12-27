@@ -93,6 +93,29 @@ class ModuleDirTest(unittest.TestCase):
 
 
 class SettingKeyTests(ModuleDirTest):
+    def test_versioned_settings_round_trip_only_when_supported(self):
+        (self.dir / "module.toml").write_text("""
+[[settings.fields]]
+name = "old"
+file_key = "old_key"
+versions = "<2"
+default = 1
+[[settings.fields]]
+name = "new"
+file_key = "new_key"
+versions = ">=2.0.0, <3"
+default = 2
+""", encoding="utf-8")
+        self.assertEqual(daemon_rcon.module_manifest(self.dir)["settings"]["fields"][0]["name"], "old")
+        self.assertEqual(daemon_rcon.setting_defaults_to_file(self.dir, version="2.0-pre1"), {"new_key": "2"})
+        values = {"old": 1, "new": 2}
+        self.assertEqual(daemon_rcon.settings_to_file(self.dir, values, version="1.9"), {"old_key": "1"})
+        self.assertEqual(daemon_rcon.settings_from_file(self.dir, {"old_key": "v", "new_key": "w"}, version="2.9"), {"new": "w"})
+        self.assertEqual(daemon_rcon.setting_file_keys(self.dir, version="3"), {})
+        self.assertEqual(daemon_rcon.setting_fields(self.dir, version="3"), [])
+        for version in [None, "snapshot", "public"]:
+            self.assertEqual(set(daemon_rcon.setting_file_keys(self.dir, version=version)), set(values))
+
     def test_file_keys_come_from_module_toml_only(self):
         self.assertEqual(daemon_rcon.setting_file_keys(self.dir), {"max_players": "max-players", "pvp": "pvp", "motd": "MOTD"})
 

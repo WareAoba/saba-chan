@@ -17,6 +17,10 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    pub(crate) fn supervisor(&self) -> Weak<RwLock<Supervisor>> {
+        self.supervisor.clone()
+    }
+
     pub fn new(supervisor: &Arc<RwLock<Supervisor>>, credentials: CredentialsCache) -> Self {
         Self {
             supervisor: Arc::downgrade(supervisor),

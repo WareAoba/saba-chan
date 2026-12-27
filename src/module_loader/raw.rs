@@ -82,6 +82,12 @@ struct StatusSection {
     /// `validate`와 같은 config를 받고 `{"success": true, "online": <정수>, "max": <정수>?}`를 돌려준다
     #[serde(default)]
     players: Option<String>,
+    /// 명단 조회용 명령. 입력이 필요하지 않고 reply_pattern이 있어야 한다.
+    #[serde(default)]
+    players_command: Option<String>,
+    /// 명령 응답에서 이름 하나를 name 그룹으로 읽는 정규식.
+    #[serde(default)]
+    player_name_pattern: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -290,6 +296,9 @@ struct ConfigSection {
     /// 플레이어를 내보내는 `[commands.fields]` 이름 (첫 입력 닉네임, 둘째 입력이 있으면 이유)
     #[serde(default)]
     kick_command: Option<String>,
+    /// 접속 로그의 id를 강퇴 명령에 전달할 때 앞에 붙이는 글자.
+    #[serde(default)]
+    kick_id_prefix: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -398,6 +407,18 @@ struct VisibleWhenToml {
     any_of: Option<Vec<toml::Value>>,
 }
 
+impl From<VisibleWhenToml> for VisibleWhen {
+    fn from(v: VisibleWhenToml) -> Self {
+        Self {
+            field: v.field,
+            equals: v.equals.and_then(|e| serde_json::to_value(e).ok()),
+            any_of: v
+                .any_of
+                .map(|list| list.into_iter().filter_map(|e| serde_json::to_value(e).ok()).collect()),
+        }
+    }
+}
+
 impl SettingFieldToml {
     /// 스키마 2에서 더한 키 중 이 필드에 있는 것
     fn v2_keys(&self) -> Vec<&'static str> {
@@ -503,6 +524,15 @@ struct CommandsSection {
     /// 콘솔 답이 맞으면 실패로 보는 정규식 (`reason` 그룹이 이유)
     #[serde(default)]
     failure_patterns: Vec<String>,
+    /// 명령이 이미 적용돼 있음을 알리는 답.
+    #[serde(default)]
+    unchanged_patterns: Vec<String>,
+    /// 기록에서 가릴 정규식. secret 그룹을 지정하면 그 부분만 가린다.
+    #[serde(default)]
+    redact_patterns: Vec<String>,
+    /// 변경 시 인스턴스별 명령을 다시 읽을 파일·폴더의 상대 경로.
+    #[serde(default)]
+    watch_paths: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -522,6 +552,9 @@ struct CommandFieldToml {
     /// 콘솔에 보낼 줄. 예전 이름 `rcon_template`도 받는다
     #[serde(default, alias = "rcon_template")]
     console_template: Option<String>,
+    /// module 방식의 명령을 전송 전에 조립만 하게 한다. 이 목록에 든 첫 낱말만 허용한다.
+    #[serde(default)]
+    console_heads: Vec<String>,
     /// "safe" | "caution" | "danger" (없으면 caution)
     #[serde(default)]
     #[schemars(schema_with = "risk_schema")]
@@ -534,6 +567,17 @@ struct CommandFieldToml {
     /// 콘솔 답에서 값을 뽑는 정규식 (이름 있는 그룹 → locales `commands.<이름>.done`의 자리)
     #[serde(default)]
     reply_pattern: Option<String>,
+    #[serde(default)]
+    versions: Option<String>,
+    #[serde(default)]
+    #[schemars(with = "Option<VisibleWhen>")]
+    visible_when: Option<VisibleWhenToml>,
+    #[serde(default)]
+    #[schemars(with = "Option<VisibleWhen>")]
+    disabled_when: Option<VisibleWhenToml>,
+    /// 값을 이력과 응답에 남기지 않는다. password 입력이 있으면 자동 적용한다.
+    #[serde(default)]
+    sensitive: bool,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -557,6 +601,12 @@ struct CommandInputToml {
     max: Option<f64>,
     #[serde(default)]
     options: Option<Vec<String>>,
+    /// word는 공백이 있을 때, quoted는 항상 큰따옴표로 묶는다. rest는 마지막에 남은 원문이다.
+    #[serde(default)]
+    syntax: Option<String>,
+    /// 값 전체와 비교할 정규식.
+    #[serde(default)]
+    pattern: Option<String>,
 }
 
 impl From<CommandInputToml> for CommandInput {
@@ -571,6 +621,8 @@ impl From<CommandInputToml> for CommandInput {
             min: i.min,
             max: i.max,
             options: i.options,
+            syntax: i.syntax,
+            pattern: i.pattern,
         }
     }
 }
@@ -624,58 +676,87 @@ impl ModuleToml {
     /// ModuleToml → ModuleMetadata 변환
     fn into_metadata(self) -> ModuleMetadata {
         let settings = if let Some(s) = self.settings {
-            let fields: Vec<SettingField> = s.fields.into_iter().map(|f| SettingField {
-                runtime: setting_runtime(&f.name, f.runtime.as_deref()).map(str::to_string),
-                name: f.name.clone(),
-                field_type: f.field_type,
-                label: f.label.unwrap_or(f.name),
-                description: f.description,
-                required: f.required,
-                default: f.default,
-                min: f.min,
-                max: f.max,
-                step: f.step,
-                options: f.options,
-                group: f.group,
-                port: f.port,
-                public: f.public,
-                install: f.install,
-                install_options: f.install_options,
-                arg: f.arg.map(OneOrMany::into_vec).unwrap_or_default(),
-                format: f.format,
-                pattern: f.pattern,
-                min_items: f.min_items,
-                max_items: f.max_items,
-                max_length: f.max_length,
-                restart_required: f.restart_required.unwrap_or(false),
-                visible_when: f.visible_when.map(|v| VisibleWhen {
-                    field: v.field,
-                    equals: v.equals.and_then(|e| serde_json::to_value(e).ok()),
-                    any_of: v.any_of.map(|list| list.into_iter().filter_map(|e| serde_json::to_value(e).ok()).collect()),
-                }),
-                file_key: f.file_key,
-                versions: f.versions,
-            }).collect();
-            if fields.is_empty() { None } else { Some(ModuleSettings { fields }) }
+            let fields: Vec<SettingField> = s
+                .fields
+                .into_iter()
+                .map(|f| SettingField {
+                    runtime: setting_runtime(&f.name, f.runtime.as_deref()).map(str::to_string),
+                    name: f.name.clone(),
+                    field_type: f.field_type,
+                    label: f.label.unwrap_or(f.name),
+                    description: f.description,
+                    required: f.required,
+                    default: f.default,
+                    min: f.min,
+                    max: f.max,
+                    step: f.step,
+                    options: f.options,
+                    group: f.group,
+                    port: f.port,
+                    public: f.public,
+                    install: f.install,
+                    install_options: f.install_options,
+                    arg: f.arg.map(OneOrMany::into_vec).unwrap_or_default(),
+                    format: f.format,
+                    pattern: f.pattern,
+                    min_items: f.min_items,
+                    max_items: f.max_items,
+                    max_length: f.max_length,
+                    restart_required: f.restart_required.unwrap_or(false),
+                    visible_when: f.visible_when.map(Into::into),
+                    file_key: f.file_key,
+                    versions: f.versions,
+                })
+                .collect();
+            if fields.is_empty() {
+                None
+            } else {
+                Some(ModuleSettings { fields })
+            }
         } else {
             None
         };
 
         let commands = if let Some(c) = self.commands {
-            let fields: Vec<CommandField> = c.fields.into_iter().map(|f| CommandField {
-                name: f.name.clone(),
-                label: f.label.unwrap_or(f.name),
-                description: f.description,
-                method: f.method.map(|m| if m == "rcon" { "console".to_string() } else { m }),
-                http_method: f.http_method,
-                endpoint_template: f.endpoint_template,
-                console_template: f.console_template,
-                risk: f.risk,
-                inputs: f.inputs.into_iter().map(CommandInput::from).collect(),
-                remote: f.remote.unwrap_or(true),
-                reply_pattern: f.reply_pattern,
-            }).collect();
-            if fields.is_empty() && !c.hook && c.failure_patterns.is_empty() { None } else { Some(ModuleCommands { fields, hook: c.hook, failure_patterns: c.failure_patterns }) }
+            let fields: Vec<CommandField> = c
+                .fields
+                .into_iter()
+                .map(|f| CommandField {
+                    name: f.name.clone(),
+                    label: f.label.unwrap_or(f.name),
+                    description: f.description,
+                    method: Some(crate::commands::canonical_method(f.method.as_deref()).to_owned()),
+                    http_method: f.http_method,
+                    endpoint_template: f.endpoint_template,
+                    console_template: f.console_template,
+                    console_heads: f.console_heads,
+                    risk: f.risk,
+                    inputs: f.inputs.into_iter().map(CommandInput::from).collect(),
+                    remote: f.remote.unwrap_or(true),
+                    reply_pattern: f.reply_pattern,
+                    sensitive: f.sensitive,
+                    versions: f.versions,
+                    visible_when: f.visible_when.map(Into::into),
+                    disabled_when: f.disabled_when.map(Into::into),
+                })
+                .collect();
+            if fields.is_empty()
+                && !c.hook
+                && c.failure_patterns.is_empty()
+                && c.unchanged_patterns.is_empty()
+                && c.redact_patterns.is_empty()
+            {
+                None
+            } else {
+                Some(ModuleCommands {
+                    fields,
+                    hook: c.hook,
+                    failure_patterns: c.failure_patterns,
+                    unchanged_patterns: c.unchanged_patterns,
+                    watch_paths: c.watch_paths,
+                    redact_patterns: c.redact_patterns,
+                })
+            }
         } else {
             None
         };
@@ -724,6 +805,7 @@ impl ModuleToml {
             stop_signal: self.config.as_ref().and_then(|c| c.stop_signal),
             announce_command: self.config.as_ref().and_then(|c| c.announce_command.clone()),
             kick_command: self.config.as_ref().and_then(|c| c.kick_command.clone()),
+            kick_id_prefix: self.config.as_ref().and_then(|c| c.kick_id_prefix.clone()),
             backup: self.backup,
             permissions: self.permissions,
             interaction_mode: self.protocols.as_ref().and_then(|p| p.interaction_mode.clone()),
@@ -769,6 +851,7 @@ impl ModuleToml {
             architectures: None,
             ready_timeout: None,
             player_join_patterns: Vec::new(),
+            version_pattern: None,
             chat_patterns: Vec::new(),
             chat_send_function: None,
             player_leave_patterns: Vec::new(),
@@ -796,7 +879,9 @@ impl ModuleToml {
             }).collect(),
             agreements: self.agreements,
             lists: self.lists,
-            players_function: self.status.and_then(|s| s.players),
+            players_function: self.status.as_ref().and_then(|s| s.players.clone()),
+            players_command: self.status.as_ref().and_then(|s| s.players_command.clone()),
+            player_name_pattern: self.status.and_then(|s| s.player_name_pattern),
             diagnose: self.diagnose,
             warnings: Vec::new(),
         }
@@ -912,13 +997,30 @@ pub(crate) fn parse_module_toml(content: &str) -> Result<ModuleMetadata> {
 /// 그래서 이 이름의 익스텐션은 만들 수 없다 (`extension::is_valid_extension_id`)
 pub const DAEMON_TABLE: &str = CORE_COMPONENT;
 /// 이 데몬이 읽는 `[extensions.saba-core]` 키
-const DAEMON_TABLE_KEYS: &[&str] =
-    &["ready_patterns", "ready_timeout", "player_join_patterns", "player_leave_patterns", "chat_patterns", "chat_send", "data_roots", "progress_patterns", "platforms", "architectures"];
+const DAEMON_TABLE_KEYS: &[&str] = &[
+    "ready_patterns",
+    "ready_timeout",
+    "version_pattern",
+    "player_join_patterns",
+    "player_leave_patterns",
+    "chat_patterns",
+    "chat_send",
+    "data_roots",
+    "progress_patterns",
+    "platforms",
+    "architectures",
+];
 /// 이 데몬의 OS·CPU에서 돌아가지 않는 모듈의 서버를 만들거나 켜지 않는 응답. 돌아가면 None
 pub fn host_unsupported_body(module: &str, meta: &ModuleMetadata) -> Option<serde_json::Value> {
     match meta.unsupported_on(std::env::consts::OS, std::env::consts::ARCH)? {
-        "os" => Some(platform_unsupported_body(module, meta.platforms.as_deref().unwrap_or_default())),
-        _ => Some(arch_unsupported_body(module, meta.architectures.as_deref().unwrap_or_default())),
+        "os" => Some(platform_unsupported_body(
+            module,
+            meta.platforms.as_deref().unwrap_or_default(),
+        )),
+        _ => Some(arch_unsupported_body(
+            module,
+            meta.architectures.as_deref().unwrap_or_default(),
+        )),
     }
 }
 
@@ -1082,6 +1184,9 @@ impl ModuleToml {
         if let Some(detection) = self.detection.as_mut() {
             regexes.extend(detection.graceful_exit_patterns.iter_mut());
         }
+        if let Some(status) = self.status.as_mut() {
+            regexes.extend(status.player_name_pattern.as_mut());
+        }
         if let Some(backup) = self.backup.as_mut() {
             regexes.extend(backup.save_done_pattern.as_mut());
         }
@@ -1090,7 +1195,12 @@ impl ModuleToml {
         }
         if let Some(commands) = self.commands.as_mut() {
             regexes.extend(commands.failure_patterns.iter_mut());
-            regexes.extend(commands.fields.iter_mut().filter_map(|f| f.reply_pattern.as_mut()));
+            regexes.extend(commands.unchanged_patterns.iter_mut());
+            regexes.extend(commands.redact_patterns.iter_mut());
+            for field in &mut commands.fields {
+                regexes.extend(field.reply_pattern.as_mut());
+                regexes.extend(field.inputs.iter_mut().filter_map(|i| i.pattern.as_mut()));
+            }
         }
         if let Some(highlight) = self.syntax_highlight.as_mut() {
             regexes.extend(highlight.rules.iter_mut().map(|r| &mut r.pattern));
@@ -1158,6 +1268,10 @@ fn read_daemon_table(meta: &mut ModuleMetadata, fragments: &mut PatternFragments
         }
     }
     meta.ready_patterns.extend(read_pattern_list(&table, "ready_patterns", &[], fragments, &mut warnings));
+    if let Some(value) = table.get("version_pattern") {
+        let one = serde_json::json!({ "version_pattern": [value] });
+        meta.version_pattern = read_pattern_list(&one, "version_pattern", &["version"], fragments, &mut warnings).pop();
+    }
     meta.player_join_patterns.extend(read_pattern_list(&table, "player_join_patterns", &["name"], fragments, &mut warnings));
     meta.player_leave_patterns.extend(read_pattern_list(&table, "player_leave_patterns", &["name"], fragments, &mut warnings));
     meta.chat_patterns.extend(read_pattern_list(&table, "chat_patterns", &["name", "message"], fragments, &mut warnings));
@@ -1217,6 +1331,42 @@ fn list_default_problems(meta: &ModuleMetadata) -> Vec<String> {
         .collect()
 }
 
+fn condition_problems(cond: &VisibleWhenToml, fields: &[&SettingFieldToml], key: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    let Some(target) = fields.iter().find(|f| f.name == cond.field) else {
+        problems.push(format!(
+            "{}.field '{}' is not a setting of this module",
+            key, cond.field
+        ));
+        return problems;
+    };
+    if NOT_A_CONDITION.contains(&target.field_type.as_str()) {
+        problems.push(format!(
+            "{}.field '{}' is a {} setting",
+            key, target.name, target.field_type
+        ));
+    }
+    let values: Vec<&toml::Value> = cond.equals.iter().chain(cond.any_of.iter().flatten()).collect();
+    if cond.equals.is_some() == cond.any_of.is_some() || values.is_empty() {
+        problems.push(format!("{} needs exactly one of equals or in", key));
+    }
+    let fits = |v: &toml::Value| match target.field_type.as_str() {
+        "boolean" => v.is_bool(),
+        "number" => v.is_integer() || v.is_float(),
+        "select" => v
+            .as_str()
+            .is_some_and(|s| target.options.as_ref().is_none_or(|o| o.iter().any(|x| x == s))),
+        _ => v.is_str(),
+    };
+    if values.iter().any(|v| !fits(v)) {
+        problems.push(format!(
+            "{} value does not fit the {} setting '{}'",
+            key, target.field_type, target.name
+        ));
+    }
+    problems
+}
+
 /// 스키마 2 설정 키의 값 검사
 fn v2_field_problems(field: &SettingFieldToml, fields: &[&SettingFieldToml]) -> Vec<String> {
     let mut problems = Vec::new();
@@ -1231,32 +1381,25 @@ fn v2_field_problems(field: &SettingFieldToml, fields: &[&SettingFieldToml]) -> 
         }
     }
     if ty != "multiline" && field.max_length.is_some() {
-        problems.push(format!("settings field '{}': max_length is only for type 'multiline'", name));
+        problems.push(format!(
+            "settings field '{}': max_length is only for type 'multiline'",
+            name
+        ));
     }
-    let Some(cond) = &field.visible_when else { return problems };
-    let Some(target) = fields.iter().find(|f| f.name == cond.field) else {
-        problems.push(format!("settings field '{}': visible_when.field '{}' is not a setting of this module", name, cond.field));
+    let Some(cond) = &field.visible_when else {
         return problems;
     };
-    if target.name == *name {
-        problems.push(format!("settings field '{}': visible_when cannot point at itself", name));
+    problems.extend(condition_problems(
+        cond,
+        fields,
+        &format!("settings field '{}': visible_when", name),
+    ));
+    if cond.field == *name {
+        problems.push(format!(
+            "settings field '{}': visible_when cannot point at itself",
+            name
+        ));
         return problems;
-    }
-    if NOT_A_CONDITION.contains(&target.field_type.as_str()) {
-        problems.push(format!("settings field '{}': visible_when.field '{}' is a {} setting", name, target.name, target.field_type));
-    }
-    let values: Vec<&toml::Value> = cond.equals.iter().chain(cond.any_of.iter().flatten()).collect();
-    if cond.equals.is_some() == cond.any_of.is_some() || values.is_empty() {
-        problems.push(format!("settings field '{}': visible_when needs exactly one of equals or in", name));
-    }
-    let fits = |v: &toml::Value| match target.field_type.as_str() {
-        "boolean" => v.is_bool(),
-        "number" => v.is_integer() || v.is_float(),
-        "select" => v.as_str().is_some_and(|s| target.options.as_ref().is_none_or(|o| o.iter().any(|x| x == s))),
-        _ => v.is_str(),
-    };
-    if values.iter().any(|v| !fits(v)) {
-        problems.push(format!("settings field '{}': visible_when value does not fit the {} setting '{}'", name, target.field_type, target.name));
     }
     // 순환: 조건을 따라가다 자기에게 돌아오면 안 된다
     let mut seen = vec![name.as_str()];
@@ -1273,7 +1416,13 @@ fn v2_field_problems(field: &SettingFieldToml, fields: &[&SettingFieldToml]) -> 
 }
 
 /// 데몬이 모듈 호출 config에 직접 넣는 키. 같은 이름의 모듈 설정 값은 config에 싣지 않는다
-pub const RESERVED_CALL_KEYS: &[&str] = &["players_detail", "stop_call_limit", "backup_source", "scope"];
+pub const RESERVED_CALL_KEYS: &[&str] = &[
+    "players_detail",
+    "players_identity",
+    "stop_call_limit",
+    "backup_source",
+    "scope",
+];
 
 pub(crate) fn valid_module_id(name: &str) -> bool {
     crate::utils::is_single_path_component(name) && !name.starts_with('.')
@@ -1372,8 +1521,74 @@ impl ModuleToml {
                 problems.push(format!("diagnose '{}': severity '{}' must be one of {}", rule.code, severity, DIAGNOSE_SEVERITIES.join(", ")));
             }
         }
+        if let Some(status) = &self.status {
+            if let Some(name) = &status.players_command {
+                let field = self.commands.iter().flat_map(|c| &c.fields).find(|f| &f.name == name);
+                if !field.is_some_and(|f| {
+                    matches!(f.method.as_deref(), Some("console" | "rcon"))
+                        && f.console_template
+                            .as_ref()
+                            .is_none_or(|s| s.split_whitespace().next() == Some(name.as_str()))
+                        && !f.inputs.iter().any(|i| i.required == Some(true))
+                        && f.reply_pattern.is_some()
+                        && !f.sensitive
+                        && !name.is_empty()
+                        && !name.contains(char::is_whitespace)
+                        && !crate::commands::has_line_break(name)
+                }) {
+                    problems.push("status.players_command needs a literal console command with a reply_pattern and no required inputs".into());
+                }
+            }
+            if let Some(pattern) = &status.player_name_pattern
+                && !regex::Regex::new(pattern).is_ok_and(|r| r.capture_names().flatten().any(|n| n == "name"))
+            {
+                problems.push("status.player_name_pattern needs a valid regex with a 'name' group".into());
+            }
+        }
         for cmd in self.commands.iter().flat_map(|c| &c.fields) {
-            for input in &cmd.inputs {
+            let method = crate::commands::canonical_method(cmd.method.as_deref());
+            if !matches!(method, "console" | "rest" | "module" | "in_game") {
+                problems.push(format!("commands '{}': unknown method '{}'", cmd.name, method));
+            }
+            if !cmd.console_heads.is_empty()
+                && (method != "module"
+                    || cmd
+                        .console_heads
+                        .iter()
+                        .any(|h| h.is_empty() || h.contains(char::is_whitespace) || crate::commands::has_line_break(h)))
+            {
+                problems.push(format!(
+                    "commands '{}': console_heads needs method module and single words",
+                    cmd.name
+                ));
+            }
+            if let Some(problem) = cmd
+                .versions
+                .as_deref()
+                .and_then(crate::validator::version_range_problem)
+            {
+                problems.push(format!("commands '{}': versions {}", cmd.name, problem));
+            }
+            for (key, cond) in [
+                ("visible_when", &cmd.visible_when),
+                ("disabled_when", &cmd.disabled_when),
+            ] {
+                if let Some(cond) = cond {
+                    problems.extend(condition_problems(
+                        cond,
+                        &fields,
+                        &format!("commands '{}': {}", cmd.name, key),
+                    ));
+                }
+            }
+            for (index, input) in cmd.inputs.iter().enumerate() {
+                if let Some(error) = crate::commands::input_problem(
+                    input.syntax.as_deref(),
+                    input.pattern.as_deref(),
+                    index + 1 == cmd.inputs.len(),
+                ) {
+                    problems.push(format!("commands '{}': input '{}' {}", cmd.name, input.name, error));
+                }
                 if let Some(ty) = input.input_type.as_deref().filter(|t| !COMMAND_INPUT_TYPES.contains(t)) {
                     problems.push(format!(
                         "commands '{}': input '{}' type '{}' must be one of {}",
@@ -1448,9 +1663,32 @@ impl ModuleToml {
             }
         }
         if let Some(c) = &self.commands {
-            let patterns = c.fields.iter().filter_map(|f| f.reply_pattern.as_ref().map(|p| (format!("commands.fields '{}' reply_pattern", f.name), p)));
-            let failures = c.failure_patterns.iter().map(|p| ("commands.failure_patterns".to_string(), p));
-            for (key, pattern) in patterns.chain(failures) {
+            for path in &c.watch_paths {
+                if !crate::utils::is_inner_relative_path(path) {
+                    problems.push(format!(
+                        "commands.watch_paths: '{}' must be a relative path inside the working directory",
+                        path
+                    ));
+                }
+            }
+            let patterns = c.fields.iter().filter_map(|f| {
+                f.reply_pattern
+                    .as_ref()
+                    .map(|p| (format!("commands.fields '{}' reply_pattern", f.name), p))
+            });
+            let failures = c
+                .failure_patterns
+                .iter()
+                .map(|p| ("commands.failure_patterns".to_string(), p));
+            let unchanged = c
+                .unchanged_patterns
+                .iter()
+                .map(|p| ("commands.unchanged_patterns".to_string(), p));
+            let redactions = c
+                .redact_patterns
+                .iter()
+                .map(|p| ("commands.redact_patterns".to_string(), p));
+            for (key, pattern) in patterns.chain(failures).chain(unchanged).chain(redactions) {
                 if let Err(e) = regex::Regex::new(pattern) {
                     problems.push(format!("{}: invalid regex ({})", key, e));
                 }

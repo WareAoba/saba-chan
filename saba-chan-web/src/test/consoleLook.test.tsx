@@ -145,4 +145,15 @@ describe('웹 콘솔 표시 (앱 콘솔과 같은 모습)', () => {
         fireEvent.keyDown(input, { key: 'ArrowDown' });
         expect(input.value).toBe('');
     });
+
+    it('서버가 민감하다고 표시한 콘솔 입력은 방향키로 꺼낼 수 없다', async () => {
+        const { container } = await open({
+            managedStdin: vi.fn().mockResolvedValue({ success: true, outcome: 'sent', sensitive: true }),
+        });
+        const input = screen.getByPlaceholderText('Type a command') as HTMLInputElement;
+        fireEvent.change(input, { target: { value: 'native private-value' } });
+        await act(async () => fireEvent.submit(container.querySelector('.console-input') as HTMLFormElement));
+        fireEvent.keyDown(input, { key: 'ArrowUp' });
+        expect(input.value).not.toContain('private-value');
+    });
 });

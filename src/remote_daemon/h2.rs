@@ -34,7 +34,7 @@ impl<K: Ord, V> Connections<K, V> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 그 키의 자리를 잡는다. 열린 연결이 있으면 `live`로 꺼내 쓰고, 없으면 새로 열어 넣는다
+    /// 그 키의 자리를 잡는다. 열린 연결이 있으면 꺼내 쓰고, 없으면 새로 열어 넣는다
     pub async fn hold(&self, key: K) -> Held<V> {
         let slot = self.map().entry(key).or_default().clone();
         slot.lock_owned().await
@@ -48,11 +48,6 @@ impl<K: Ord, V> Connections<K, V> {
     pub fn retain(&self, mut keep: impl FnMut(&K) -> bool) {
         self.map().retain(|k, _| keep(k));
     }
-}
-
-/// 잡은 자리에 아직 열린 연결
-pub fn live(held: &Held) -> Option<Sender> {
-    held.as_ref().filter(|s| !s.is_closed()).cloned()
 }
 
 /// 지문을 고정해 맺은 TLS 위에 HTTP/2 연결을 연다

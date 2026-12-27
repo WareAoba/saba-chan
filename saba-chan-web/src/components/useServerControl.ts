@@ -69,7 +69,8 @@ export function useServerControl(api: WebApi) {
             const ok = await ask({
                 title: t('servers.stop_title', { name: server.name }),
                 message: t('servers.stop_message'),
-                confirmLabel: t('servers.stop'),
+                icon: 'stop',
+                confirmLabel: tg('servers.stop_confirm_title'),
                 danger: true,
             });
             if (!ok) return;

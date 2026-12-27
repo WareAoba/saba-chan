@@ -23,6 +23,9 @@ const commands = [
         inputs: [{ name: 'message', label: 'Message', type: 'text', required: true }],
     },
     { name: 'wipe', label: 'Wipe world', risk: 'danger', aliases: ['erase'], inputs: [] },
+    { name: 'account', label: 'New user', inputs: [{ name: 'key', type: 'password' }] },
+    { name: 'later', label: 'After start', ready: false, reason: 'server_not_running', inputs: [] },
+    { name: 'unsupported', label: 'Unsupported command', ready: false, reason: 'unsupported_settings', inputs: [] },
 ] as unknown as CommandField[];
 
 afterEach(() => {
@@ -100,6 +103,9 @@ describe('예약 작업 화면', () => {
         const pickers = await screen.findAllByRole('button', { name: new RegExp(t('maintenance.action_command')) });
         fireEvent.click(pickers[1]);
         const dialog = await screen.findByRole('dialog', { name: t('maintenance.command_pick') });
+        expect(within(dialog).getByRole('button', { name: /New user/ })).toBeDisabled();
+        expect(within(dialog).getByRole('button', { name: /Unsupported command/ })).toBeDisabled();
+        expect(within(dialog).getByRole('button', { name: /After start/ })).toBeEnabled();
         fireEvent.click(within(dialog).getByRole('button', { name: /Say/ }));
         await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
         fireEvent.change(screen.getByRole('textbox', { name: /Message/ }), { target: { value: 'hello' } });

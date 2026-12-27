@@ -116,7 +116,12 @@ export function createSession({
                     key = frame.key;
                     lostAt = 0;
                     canStream = Array.isArray(frame.features) && frame.features.includes('stream');
-                    set({ phase: 'ready', expiresAt: frame.expiresAt, hostId: frame.hostId ?? state.hostId });
+                    set({
+                        phase: 'ready',
+                        expiresAt: frame.expiresAt,
+                        hostId: frame.hostId ?? state.hostId,
+                        warning: state.warning && state.expiresAt === frame.expiresAt,
+                    });
                     if (resumed) onEvent?.({ type: 'resync', data: {} });
                     break;
                 }

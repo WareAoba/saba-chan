@@ -140,4 +140,22 @@ describe('명령 화면의 CLI 줄', () => {
         );
         expect(commandCli('wild', '  ', commands)).toBeNull();
     });
+
+    it('하위 명령을 양식 이름으로 표시하며 민감한 하위 명령은 복사할 수 없다', () => {
+        const forms = [
+            { name: 'group' },
+            { name: 'member', console_template: 'group user {name} show' },
+            { name: 'invite', console_template: 'group invite {code}', sensitive: true },
+        ];
+        expect(commandCli('example', 'group user "Alex Kim" show', forms)).toBe(
+            "saba-chan-cli server run example member 'Alex Kim'",
+        );
+        expect(commandCli('example', 'group invite private', forms)).toBeNull();
+    });
+
+    it('비밀번호가 있는 명령은 별명을 입력해도 미리보기를 만들지 않는다', () => {
+        expect(
+            commandCli('test', 'invite Alex private', [{ name: 'register', aliases: ['invite'], sensitive: true }]),
+        ).toBeNull();
+    });
 });

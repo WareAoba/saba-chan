@@ -6,4 +6,9 @@ import type { ApiBody } from '../types/daemon';
  * 명령 라우트는 서버가 거절한 명령(모듈의 실패 모양)에 `rejected`를 싣는다.
  */
 export const failed = (res: ApiBody | null | undefined) =>
-    !res || res.ok === false || res.success === false || Boolean(res.error || res.error_code || res.rejected);
+    !res ||
+    res.ok === false ||
+    res.success === false ||
+    res.outcome === 'failed' ||
+    res.outcome === 'rejected' ||
+    Boolean(res.error || res.error_code || res.rejected);

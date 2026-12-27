@@ -364,7 +364,7 @@
     "attach_help": "Conectado ao console de {{name}}. Digite um comando. Ajuda: :help, sair: :q (o servidor continua em execução).",
     "empty": "(sem saída no console)",
     "following": "Acompanhando {{name}}. Ctrl+C para parar.",
-    "meta_help": ":q sair · :commands lista de comandos do jogo · :start / :stop iniciar/parar o servidor · outras linhas são enviadas como comando do jogo",
+    "meta_help": ":q sair · :commands lista de comandos do jogo · :start / :stop iniciar/parar o servidor · outras linhas são enviadas como comando do jogo · :raw Enviar texto original",
     "not_running": "{{name}} está parado. Mostrando o último log; novas linhas aparecem ao iniciar.",
     "started": "── servidor iniciado ──",
     "reattached": "── daemon reconectado (linhas recentes) ──",
@@ -482,7 +482,8 @@
       "autosave_not_resumed": "Backup concluído, mas falha ao religar o salvamento automático do servidor. Reinicie o servidor: saba-chan-cli restart <name>",
       "backup_failed_autosave_off": "Backup falhou e o salvamento automático do servidor não foi religado. Reinicie o servidor: saba-chan-cli restart <name>",
       "backup_save_rejected": "O servidor recusou o comando de salvar; sem backup. Pare o servidor e refaça o backup: saba-chan-cli stop <name>",
-      "backup_save_unconfirmed": "Sem confirmação de salvamento do servidor; sem backup. Tente de novo em instantes ou pare o servidor antes do backup: saba-chan-cli stop <name>",
+      "backup_save_unconfirmed": "Salvamento não confirmado · pare o servidor antes do backup",
+      "backup_offline_required": "Pare o servidor antes de fazer o backup.",
       "backup_server_stopped": "O servidor parou durante o backup; backup descartado. Verifique o estado do servidor e refaça o backup: saba-chan-cli backup <nome>",
       "snapshot_not_found": "Nenhum backup automático criado pelo jogo",
       "invalid_relay_url": "Só endereços https:// são permitidos para o Server-chan (http só para localhost, 127.0.0.1 e [::1] em testes neste PC)",
@@ -698,9 +699,33 @@
     "out_of_range": "{{label}} deve estar entre {{min}} e {{max}}.",
     "pick": "Comando para {{name}}",
     "raw_ok": "Linhas fora desta lista são enviadas ao console como estão.",
-    "rejected": "O servidor recusou o comando",
-    "sent": "Pronto.",
-    "too_many_args": "Argumentos demais. Uso: {{usage}}"
+    "rejected": "Recusado pelo servidor",
+    "sent": "Enviado · aplicação não confirmada",
+    "too_many_args": "Argumentos demais. Uso: {{usage}}",
+    "confirmed": "Aplicação confirmada",
+    "unchanged": "Sem alterações",
+    "failed": "Falha no comando",
+    "must_be_integer": "Informe um número inteiro para {{label}}.",
+    "invalid_format": "Confira o formato de {{label}}.",
+    "server_commands": "Comandos do servidor",
+    "plugins": "Extensões",
+    "risk_label": "Risco",
+    "risk": {
+      "safe": "Seguro",
+      "caution": "Cuidado",
+      "danger": "Perigo"
+    },
+    "unavailable": "Indisponível",
+    "reason": {
+      "in_game_only": "Somente no jogo",
+      "unsupported_version": "Indisponível nesta versão",
+      "unsupported_settings": "Indisponível com estas configurações",
+      "server_not_running": "Servidor parado",
+      "no_command_path": "Sem conexão para enviar comandos."
+    },
+    "console_mode": "Console direto",
+    "form_mode": "Formulário de comando ▾",
+    "search": "Buscar comando ou apelido"
   },
   "server": {
     "checking_update": "Verificando atualizações de {{name}}...",
@@ -1128,6 +1153,7 @@
       "notice.clear": "Excluir todos os avisos"
     },
     "arg": {
+      "server.commands.search": "Buscar comando ou apelido",
       "module.maker.game": "Jogo para o primeiro pedido",
       "perm.level.add.above": "Colocar logo acima deste nível (padrão: logo abaixo do dono)",
       "perm.level.move.above": "Mover para logo acima deste nível",
@@ -1733,7 +1759,7 @@
       "port": "Porta do daemon",
       "language": "Idioma"
     },
-    "keys_console": "Enter enviar ao servidor · ↑↓ histórico · Tab completar · PgUp/PgDn rolar · Esc voltar",
+    "keys_console": "Enter enviar ao servidor · ↑↓ histórico · Tab completar · PgUp/PgDn rolar · Esc voltar · Ctrl+R Alternar formulário e console",
     "keys_running": "Comando em execução · Ctrl+C parar · F2 saída · outras páginas continuam visíveis",
     "choose": "Escolher",
     "enter_text": "Digitar",
@@ -1984,7 +2010,9 @@
   },
   "players": {
     "title": "{{server}}: {{count}} online",
-    "none": "Nenhum jogador online"
+    "none": "Nenhum jogador online",
+    "missing": "{{count}} online · lista de nomes incompleta",
+    "waiting": "Aguardando contagem de jogadores"
   },
   "lists": {
     "title": "{{list}}: {{count}}",

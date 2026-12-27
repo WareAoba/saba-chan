@@ -139,7 +139,10 @@ export function SabaBehaviorCards({
                     control={
                         <SabaToggle
                             id={`${rowId}-idle`}
-                            checked={settingsServer.idle_stop_supported === true && idleStopOn}
+                            checked={
+                                (!!settingsServer.idle_stop_supported || !!settingsServer.idle_stop_waiting) &&
+                                idleStopOn
+                            }
                             disabled={!settingsServer.idle_stop_supported}
                             onChange={(checked) => handleSettingChange('idle_stop', checked)}
                         />
@@ -148,7 +151,13 @@ export function SabaBehaviorCards({
                 {!settingsServer.idle_stop_supported && (
                     <div className="notice tone-info">
                         <Icon name="info" size="sm" />
-                        <span>{t('server_settings.idle_stop_unsupported')}</span>
+                        <span>
+                            {t(
+                                settingsServer.idle_stop_waiting
+                                    ? 'server_settings.idle_stop_waiting'
+                                    : 'server_settings.idle_stop_unsupported',
+                            )}
+                        </span>
                     </div>
                 )}
                 {settingsServer.idle_stop_supported &&

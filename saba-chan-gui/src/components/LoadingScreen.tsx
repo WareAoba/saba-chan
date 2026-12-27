@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { fallFrame, type OpeningKind, type OpeningPlay, openingFrame, openingShake } from '../utils/opening';
 import { Icon } from './Icon';
+import { OpeningLogo } from './OpeningLogo';
 import { WindowControls } from './shell/AppBar';
 import { logTokens, type MatrixPull, MatrixRain } from './shell/MatrixRain';
 
@@ -230,12 +231,7 @@ export function LoadingScreen({
                 <WindowControls />
             </div>
             <div ref={pull.contentRef} className="loading-content">
-                <div ref={pull.logoRef} className="loading-logo-container">
-                    <i className="glow-blur"></i>
-                    <i className="glow-ring"></i>
-                    <i className="glow-mask"></i>
-                    <img src="./title.png" alt="" className="loading-logo-img" />
-                </div>
+                <OpeningLogo logoRef={pull.logoRef} />
                 {/* 전용 글자 로고: 그림을 마스크로 써서 테마 글자색으로 칠한다 */}
                 <span
                     className="loading-logo-text"
