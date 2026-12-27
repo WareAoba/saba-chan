@@ -290,7 +290,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: WareAoba/saba-chan-extensions
-          ref: 365a1cc314e7c716a0e2bbe006ecd022aa234c83
+          ref: b46bdaf4c8fc94de6e3318f04084b5444df1a6c7
           path: .addons/extensions
       - uses: actions/setup-python@v7
         with:
@@ -335,7 +335,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: WareAoba/saba-chan-extensions
-          ref: 365a1cc314e7c716a0e2bbe006ecd022aa234c83
+          ref: b46bdaf4c8fc94de6e3318f04084b5444df1a6c7
           path: .e2e-deps/saba-chan-extensions
           persist-credentials: false
 
