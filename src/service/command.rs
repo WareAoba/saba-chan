@@ -1345,6 +1345,7 @@ print(json.dumps((command if "command" in cfg else capacity)(cfg)))
 "#,
         )
         .unwrap();
+        crate::sandbox::consent_test_component(&tmp.path().join("modules/plain/lifecycle.py"));
         let seen = crate::protocol::rcon::fake_server_on(access.port, &access.password).await;
         for value in ["good", "wrong", "extra", "missing"] {
             let req = serde_json::from_value(json!({"command":"format","args":{"value":value}})).unwrap();

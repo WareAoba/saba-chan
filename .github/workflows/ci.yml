@@ -447,7 +447,7 @@ jobs:
         if: matrix.file == 'test_official_catalog.py'
         env:
           CARGO_PROFILE_DEV_DEBUG: '0'
-          PREVIOUS: 0.1.14-rc.1
+          PREVIOUS: 0.1.14-rc.2
         run: |
           prior="$RUNNER_TEMP/previous"
           mkdir -p "$prior"
