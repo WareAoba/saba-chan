@@ -268,7 +268,7 @@ async fn warn(state: &IPCServer, id: &str, minutes: u32) -> bool {
     state.supervisor.read().await.instance_store.get(id).is_some()
 }
 
-/// 켜져 있으면 저장하고 정지 → 업데이트 → 켜져 있었으면 다시 켠다. 정지하지 못하면 업데이트하지 않는다.
+/// 켜져 있으면 저장하고 정지한 뒤 업데이트한다. 설치가 시작된 뒤 실패하면 다시 켜지 않는다.
 /// 예약 업데이트(`scheduler::runner::run_update`)와 켜진 서버의 업데이트가 함께 쓴다. 업데이트가 됐으면 true
 pub(crate) async fn stop_update_start(state: &IPCServer, id: &str) -> bool {
     stop_update_start_when(state, id, false).await.unwrap_or(false)
@@ -332,7 +332,19 @@ async fn stop_update_start_when(state: &IPCServer, id: &str, only_if_empty: bool
     let generation = state.supervisor.read().await.run_generation_of(id);
     // 잡은 잠금은 업데이트에 넘긴다: 놓았다 다시 잡는 틈에 다른 작업이 끼어 업데이트를 못 하는 일이 없게
     let updated = match apply::begin_server_update_holding(state, id, start_lock).await {
-        Ok(job) => Some(job.await.unwrap_or(false)),
+        Ok(job) => match job.await {
+            Ok(apply::InstallResult::Installed) => Some(true),
+            Ok(apply::InstallResult::NotStarted) => Some(false),
+            Ok(apply::InstallResult::Unverified) => {
+                tracing::warn!("Leaving '{}' stopped after an unverified installation", id);
+                return Some(false);
+            }
+            Err(error) => {
+                tracing::error!("Update task for '{}' failed: {}", id, error);
+                apply::emit_update_failed(state, id, "update task failed").await;
+                return Some(false);
+            }
+        },
         Err(failure) => {
             tracing::warn!("Update of '{}' could not start: {}", id, failure.body);
             // 위에서 본 뒤 끄는 사이에 같은 폴더의 다른 인스턴스가 켜졌거나 작업을 시작했다: 자동 업데이트는 실패로 남기지 않고 미룬다
@@ -347,7 +359,7 @@ async fn stop_update_start_when(state: &IPCServer, id: &str, only_if_empty: bool
     };
     if was_running {
         if updated != Some(true) {
-            tracing::warn!("Update of '{}' did not finish; starting the old version again", id);
+            tracing::warn!("Installation for '{}' did not start; starting the old version again", id);
         }
         RESTART_UPDATED
             .scope(updated == Some(true), start_after_update(state, id, generation))
@@ -910,6 +922,42 @@ mod tests {
         assert!(is_pending("srv-pending-test"));
         drop(first);
         assert!(Pending::take("srv-pending-test").is_some());
+    }
+
+    #[tokio::test]
+    async fn failed_install_does_not_restart_an_unverified_binary_with_the_restored_world() {
+        use crate::supervisor::managed_process::ManagedProcess;
+
+        let manifest = format!("{}\n[install]\nmethod = \"steamcmd\"\n", crate::service::backup::tests::live_module(None));
+        let hook = r#"import json, sys
+json.load(sys.stdin)
+print(json.dumps({'success':False, 'error':'build mismatch'}))"#;
+        let (state, id, tmp) = server_with(&manifest, Some(hook)).await;
+        let root = tmp.path().join("server");
+        std::fs::create_dir_all(root.join("world")).unwrap();
+        std::fs::write(root.join("world/level.dat"), b"original").unwrap();
+        let python = crate::python_env::detect_system_python().await.unwrap();
+        let child = ManagedProcess::spawn(
+            &python,
+            &["-u".into(), "-c".into(), "import sys\nfor s in sys.stdin:\n if s.strip()=='stop': break\n print('ok '+s.strip(),flush=True)".into()],
+            root.to_str().unwrap(), vec![], None, None,
+        ).await.unwrap();
+        {
+            let mut sup = state.supervisor.write().await;
+            let mut instance = sup.instance_store.get(&id).cloned().unwrap();
+            instance.extension_data.insert(crate::instance::install_method_key("steamcmd"), json!(true));
+            sup.instance_store.update(&id, instance).unwrap();
+            sup.managed_store.insert(&id, child).await;
+        }
+        assert!(crate::service::backup::is_running(&state, &id).await);
+        assert!(!stop_update_start(&state, &id).await);
+        let progress = serde_json::to_value(state.provision_tracker.get(&id).unwrap()).unwrap();
+        assert_eq!(progress["error"], "build mismatch");
+        assert!(progress["restored_backup"].is_string(), "{progress}");
+        assert_eq!(std::fs::read(root.join("world/level.dat")).unwrap(), b"original");
+        let actions = crate::audit::log().recent(20, Some(&id));
+        assert!(actions.iter().any(|e| e["action"] == "stop"), "{actions:?}");
+        assert!(!actions.iter().any(|e| e["action"] == "start"), "{actions:?}");
     }
 
     /// 예약 업데이트가 끝난 뒤 다시 켤 때도, 그 순간 다른 작업(백업)이 잠금을 쥐면 끝나기를 기다린다 (꺼진 채 남지 않게)

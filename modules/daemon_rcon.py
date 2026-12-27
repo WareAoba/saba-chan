@@ -112,9 +112,9 @@ SINCE = {
     "COMPACT_OBJECT_HEADERS": "0.1.14-beta.4",
     "safe_name": "0.1.14-beta.4",
     "load_extension": "0.1.14-beta.4",
-    "module_manifest": "0.1.14-rc.2",
-    "setting_fields": "0.1.14-rc.2",
-    "version_matches": "0.1.14-rc.2",
+    "module_manifest": "0.1.14-rc.3",
+    "setting_fields": "0.1.14-rc.3",
+    "version_matches": "0.1.14-rc.3",
 }
 
 

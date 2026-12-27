@@ -233,7 +233,7 @@ zomboid의 `beta_branch` 키와 lifecycle의 `use_beta` 분기는 지워졌다. 
 
 시작 한 번(자동 재시작 포함)마다 `instance.ready {instanceId, instance, ok, code?}` 이벤트가 한 번 나온다(`supervisor/ready.rs`, 01 §`GET /api/events`). 패턴이 없거나 콘솔을 읽지 않는 시작은 시작이 성공한 때 바로 `ok:true`다. 준비되기 전에 끝나면 `ok:false`와 `code`: `start_failed`, `stopped_while_starting`, `ready_timeout`. 데몬이 띄운 프로세스가 준비 문구 전에 끝나 이미 치워졌으면 `start_failed`다. 감독자가 시작을 시도하지 않은 요청(사전 점검에 막힘, 다른 작업 중, 이미 켜짐, 시작 중)에는 알림이 없다. relay로도 올린다(01 §relay 이벤트).
 
-관리형 서버는 콘솔의 접속·퇴장 패턴을 읽어 `instance.player {instanceId, instance, player, change}` 이벤트를 낸다. `change`는 `join` 또는 `leave`다. 이름은 제어 문자를 빼고 64자로 제한한다. 두 패턴을 모두 선언했으면 같은 프로세스의 접속자를 ID 또는 이름으로 추적한다. 새 프로세스는 0명에서 시작한다. 실행 중인 서버에 다시 연결하면 §1.2의 `[status]` 경로로 기준 명단을 한 번 얻는다. 확인할 때까지 빈 서버 자동 정지를 보류한다. 수동 명단 조회로도 기준을 복구할 수 있다.
+관리형 서버는 콘솔의 접속·퇴장 패턴을 읽어 `instance.player {instanceId, instance, player, change}` 이벤트를 낸다. `change`는 `join` 또는 `leave`다. 이름은 제어 문자를 빼고 64자로 제한한다. 두 패턴을 모두 선언했으면 같은 프로세스의 접속자를 ID 또는 이름으로 추적한다. 새 프로세스는 0명에서 시작한다. 실행 중인 서버에 다시 연결하면 §1.2의 `[status]` 경로로 기준 명단을 한 번 얻는다. 확인할 때까지 빈 서버 자동 정지를 보류한다. 수동 명단 조회로도 기준을 복구할 수 있다. 새 입장을 확인하면 자동 정지 대기 시간을 초기화한다. 전체 명단을 받기 전에도 새로 입장한 사람의 ID로 접속 제한을 적용한다. 이전 로그의 ID는 쓰지 않는다. 기준 명단을 복구하면 새로 확인한 사람의 이름으로 `instance.players_present`를 보낸다.
 
 게임 채팅 문구(`chat_patterns`)가 있으면 같은 콘솔 감시에서 접속·퇴장 문구에 맞지 않는 줄을 채팅 문구로 본다(`player_events.rs` `parse_chat`, 시스템 줄은 보지 않는다). 인스턴스 설정 `game_chat`(`off` 기본·`all`·`keyword`, 01 §`PATCH /api/instance/:id`)대로 보낼 채팅을 고르고(`game_chat.rs` `GameChat::pick`, 설정은 줄마다 읽어 켜 둔 서버도 바로 따른다), 데몬이 디스코드에 보낼 한 줄 `\[서버 이름\] **이름**: 본문`을 만들어 `instance.chat {instanceId, instance, text}`를 낸다(`compose`). 이름·서버 이름은 64자, 본문은 300자에서 자르고 제어 문자를 빼며, 디스코드 서식·멘션 문자(`\ * _ ~ ` | > < # - [ ] ( ) @ :`)는 백슬래시로 이스케이프한다. `keyword`는 본문 첫머리에 감지 단어(`game_chat_keyword`)가 있을 때만 단어를 떼고 보낸다(영문 대소문자 무시, 단어가 글자·숫자로 끝나면 바로 뒤가 공백이거나 끝이어야 한다). 뗀 뒤 본문이 비면 보내지 않는다. relay로 올린다(01 §relay 이벤트). non-managed 시작에는 없다. 채팅 연동(`/채팅연동`, 01 §`POST /api/instance/:id/chat-link/:guild`)을 켠 서버는 `game_chat`과 상관없이 채팅 전체 한 줄을 `linkText`로, 받을 채널을 `links`로 같은 이벤트에 싣는다(`chat_link::chat_event`, `game_chat`이 고른 줄이 없으면 `text`는 없다). 연동은 접속·퇴장 문구로 접속자를 세는 서버에서만 켜지고, 센 접속자가 0명이 되면 꺼진다. 디스코드에서 게임으로 보내는 역방향은 `chat_send`다. 데몬이 보낸 본문이 콘솔 채팅으로 되돌아오면(모듈 호출 중 또는 전송 성공 후 30초 안, 채팅 본문이 `이름: 본문`과 똑같거나, 쓴 사람이 보낸 이름이고 본문이 같은 줄 하나. 일부만 같거나 다른 사람이 같은 말을 한 채팅은 거르지 않는다) 디스코드로 다시 보내지 않는다(`game_chat::is_echo`).
 
@@ -574,7 +574,7 @@ data_roots = ["{cache_dir}", "{data_home}", "{home}/Zomboid"]
 
 - `i18n.py`: `I18n(module_dir)`가 `locales/<lang>.json`을 읽는다. 언어는 `SABA_LANG`으로 정하고 기본값은 `en`이다. 점 표기 키와 `{{var}}` 보간을 지원한다.
 - `daemon_rcon.py`: 모듈 공용 헬퍼다. 이름은 예전 `from daemon_rcon import ...` 줄을 살리려고 남겼고 RCON 소켓은 열지 않는다. HOST 통로 요청(stdin `daemon_stdin_command`, REST `daemon_rest`, RCON `daemon_rcon_command`), 루프백 중계, PID 확인·강제 종료, 설정값 조회·형 변환, 원자적 파일 저장(`atomic_write`), `run_lifecycle` 진입점이 들어 있다 (`D:modules/daemon_rcon.py`). RCON만 받는 모듈은 `daemon_rcon_command`로 정지 명령을 보낸다(RCON 정책).
-  - `module_manifest(module_dir)`는 모듈 선언을 읽는다. `setting_fields(module_dir, version=...)`는 `version_matches(versions, version)`로 게임 버전에 맞는 필드를 고른다.
+  - `saba-core` 0.1.14-rc.3부터 다음 세 함수를 쓸 수 있다. `module_manifest(module_dir)`는 모듈 선언을 읽는다. `setting_fields(module_dir, version=...)`는 `version_matches(versions, version)`로 게임 버전에 맞는 필드를 고른다.
   - palworld(`PalworldRestClient`)는 `daemon_rest`를, minecraft·zomboid·__example은 공용 `daemon_stdin_command`와 PID 헬퍼 `is_process_alive`·`wait_for_exit`·`force_kill`을 쓴다 (`M:zomboid/lifecycle.py`).
   - `atomic_write(path, data)`(saba-core 0.1.10부터)는 같은 폴더의 고유 임시 파일(`.<이름>.*.tmp`)에 쓰고 fsync한 뒤 바꾼다. 원래 파일이 있으면 그 권한을 잇는다(Windows `ReplaceFileW`로 DACL, POSIX는 권한 비트). 격리된 모듈처럼 DACL을 옮길 권한이 없어 `ReplaceFileW`가 거부되면, 같은 폴더에 만든 임시 파일과 원래 파일의 소유자·DACL·무결성 표시와 EFS 암호화 여부가 똑같을 때만 `os.replace`로 바꾼다(둘 다 폴더 권한만 물려받은 경우. 무결성 표시 SACL의 자동 상속 제어 플래그 `AI`·`AR`은 비교하지 않는다: 데몬이 기존 하위 파일에 맞춘 상속 표시에는 없고 OS가 새 파일에 붙인 표시에는 있다, `_same_access`). 다르거나 폴더에 임시 파일을 만들 권한이 없으면(`PermissionError`) 원래 파일을 제자리에서 덮어쓴다(`_overwrite_in_place`: 파일의 권한·무결성 표시를 그대로 두고, 쓰다 실패하면 원래 내용으로 되돌린다). 모듈이 게임 설정 파일을 쓸 때 쓴다.
   - payload의 `rcon_port`와 `rcon_password`는 데몬 `/rcon` 핸들러가 무시한다. RCON 접속에는 데몬이 만든 `rcon.json` 값만 쓴다(RCON 정책).
@@ -744,6 +744,7 @@ data_roots = ["{cache_dir}", "{data_home}", "{home}/Zomboid"]
 - 버전은 각 `module.toml`의 `version`이 기준이다(카탈로그 판은 릴리스 manifest). author는 모두 WareAoba다.
 - `locales/` 아래에 10개 언어 JSON이 있다: `de, en, es, fr, ja, ko, pt-BR, ru, zh-CN, zh-TW`.
 - 네 모듈은 `schema_version = 2`를 쓴다. 모두 `[aliases]`(한국어 별칭), `[errors]`(사용자용 오류 문구), `[backup]`, `config.announce_command`를 선언한다.
+- RC3의 네 모듈은 `saba-core >=0.1.14-rc.3`을 요구한다. 팰월드와 프로젝트 좀보이드는 설치한 브랜치와 빌드를 확인하는 `ext-steamcmd >=0.1.12`도 요구한다.
 - RC2에 포함한 네 모듈은 `saba-core >=0.1.14-rc.2`가 필요하다. 데몬이 백업 경로를 정할 때 `backup_source`를 전달한다. 지원하지 않는 초기화 범위에는 공용 오류 문구 `errors.unknown_reset_scope`를 쓴다.
 
 ### 4.1 minecraft (`M:minecraft/`)

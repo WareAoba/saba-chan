@@ -49,7 +49,7 @@ it('언어 전환 중 통신 오류가 나면 기존 언어로 실패를 표시�
     await initI18n('en');
     useApp.setState({ session: { phase: 'closed', reason: 'no_link', expiresAt: null, hostId: null, warning: false } });
     render(<App session={null} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Language' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Language EN' }));
     fireEvent.click(screen.getByRole('menuitemradio', { name: 'Français' }));
     expect(await screen.findByText(i18n.t('errors.generic'))).toBeTruthy();
     expect(i18n.language).toBe('en');

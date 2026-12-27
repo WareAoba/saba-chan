@@ -784,6 +784,8 @@ class ProgressAndLocaleTests(ModuleDirTest):
             self.assertEqual(daemon_rcon.SINCE[name], "0.1.14-beta.2", name)
         for name in ("setting_default", "player_capacity", "java_heap", "COMPACT_OBJECT_HEADERS", "safe_name", "load_extension"):
             self.assertEqual(daemon_rcon.SINCE[name], "0.1.14-beta.4", name)
+        for name in ("module_manifest", "setting_fields", "version_matches"):
+            self.assertEqual(daemon_rcon.SINCE[name], "0.1.14-rc.3", name)
 
 
 class ImportCostTests(unittest.TestCase):

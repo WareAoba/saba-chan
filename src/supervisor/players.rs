@@ -161,6 +161,7 @@ pub(super) fn member_change(
             .unwrap_or_else(|| Identity::Name(name.into()));
         roster.revision += 1;
         if joined {
+            super::idle::reset_wait(instance_id);
             roster.members.insert(key, name.to_owned());
         } else {
             roster.members.remove(&key);
@@ -170,7 +171,8 @@ pub(super) fn member_change(
 
 pub(crate) fn targets(rt: &Runtimes, instance_id: &str, name: &str) -> Vec<String> {
     rt.existing(instance_id, |r| {
-        let roster = r.players.roster.as_ref().filter(|r| r.complete)?;
+        // 전체 수는 몰라도 재연결 후 직접 본 입장의 식별자는 사용할 수 있다.
+        let roster = r.players.roster.as_ref()?;
         Some(
             roster
                 .members
@@ -199,7 +201,7 @@ fn begin_baseline(rt: &Runtimes, id: &str, manual: bool) -> Option<(u64, u64)> {
 }
 
 /// 재연결 직후 한 번 받은 명단을 사용한다. 조회 도중 접속자가 바뀌거나 일부만 확인되면 0명으로 간주하지 않는다.
-fn restore_baseline(rt: &Runtimes, id: &str, ticket: (u64, u64), value: &Value) {
+fn restore_baseline(rt: &Runtimes, id: &str, instance: &str, ticket: (u64, u64), value: &Value) {
     let Some(count) = parse(value) else { return };
     let Some(list) = value["players"]
         .as_array()
@@ -224,20 +226,33 @@ fn restore_baseline(rt: &Runtimes, id: &str, ticket: (u64, u64), value: &Value) 
             return;
         }
     }
-    rt.existing(id, |r| {
+    let added = rt.existing(id, |r| {
+        let mut added = std::collections::BTreeSet::new();
         if let Some(roster) = &mut r.players.roster
             && !roster.complete
             && (roster.generation, roster.revision) == ticket
         {
+            for (identity, name) in &members {
+                if roster.members.get(identity) != Some(name) {
+                    added.insert(name.clone());
+                }
+            }
             roster.members = members;
             roster.complete = true;
             r.players.fallback = Some(count.max);
         }
+        added
     });
+    if let Some(players) = added.filter(|names| !names.is_empty()) {
+        crate::events::emit(
+            "instance.players_present",
+            json!({ "instanceId": id, "instance": instance, "players": players }),
+        );
+    }
 }
 
 /// 접속·퇴장 줄로 센 지금 접속자: (인스턴스 ID, 이름). `instance_id`가 없으면 세는 모든 서버.
-/// 다시 붙은 서버는 세지 않으므로 빠진다 (`player_events::after_reattach`)
+/// 다시 붙은 서버의 부분 목록은 접속 제한에만 쓴다.
 pub fn present(rt: &Runtimes, instance_id: Option<&str>) -> Vec<(String, String)> {
     rt.all(|map| {
         map.iter()
@@ -397,7 +412,7 @@ pub(crate) async fn query(
         let ticket = if background {
             None
         } else {
-            begin_baseline(&s.runtime, id, true).map(|ticket| (s.runtime.clone(), ticket))
+            begin_baseline(&s.runtime, id, true).map(|ticket| (s.runtime.clone(), instance.name.clone(), ticket))
         };
         (meta.players_command.is_some().then_some(meta), ticket)
     } else {
@@ -426,14 +441,14 @@ pub(crate) async fn query(
         && !line.contains(char::is_whitespace)
         && !crate::commands::has_line_break(name)
         && let Some(pattern) = field.reply_pattern.as_deref().and_then(crate::commands::compiled)
-        && let Ok(reply) = crate::service::command::stdin_for(sup, id, &json!({"command":name})).await
+        && let Ok(reply) = crate::service::command::stdin_for(sup, id, &json!({"command":name}), Some(field)).await
         && let Some(text) = reply.pointer("/data/response").and_then(Value::as_str)
         && let Some(roster) = console_roster(&value, text, &pattern, meta.player_name_pattern.as_deref())
     {
         value = roster;
     }
-    if let Some((rt, ticket)) = retry {
-        restore_baseline(&rt, id, ticket, &value);
+    if let Some((rt, name, ticket)) = retry {
+        restore_baseline(&rt, id, &name, ticket, &value);
     }
     Ok(Some(value))
 }
@@ -501,7 +516,7 @@ pub async fn refresh(sup: &tokio::sync::RwLock<Supervisor>) {
                 _ => None,
             };
             match call {
-                Some((pid, c)) => calls.push((instance.id.clone(), pid, c, probe.is_none())),
+                Some((pid, c)) => calls.push((instance.id.clone(), pid, c, probe.is_none(), instance.name.clone())),
                 None => idle.push((instance.id.clone(), probe.is_some())),
             }
             probes.extend(probe);
@@ -511,7 +526,7 @@ pub async fn refresh(sup: &tokio::sync::RwLock<Supervisor>) {
     // 목록에 보이는 칸(접속자 수·응답 없음)이 이번 갱신으로 바뀌면 화면이 목록을 다시 읽게 알린다 (`servers.changed`)
     let watched: Vec<(String, Option<u32>)> = calls
         .iter()
-        .map(|(id, pid, _, _)| (id.clone(), Some(*pid)))
+        .map(|(id, pid, _, _, _)| (id.clone(), Some(*pid)))
         .chain(idle.iter().map(|(id, _)| (id.clone(), None)))
         .chain(probes.iter().map(|(id, pid, _, _)| (id.clone(), Some(*pid))))
         .collect();
@@ -527,7 +542,7 @@ pub async fn refresh(sup: &tokio::sync::RwLock<Supervisor>) {
     calls.sort_by(|a, b| a.0.cmp(&b.0));
     rotate_calls(&mut calls, &mut START.lock().unwrap_or_else(|e| e.into_inner()));
     let mut asks = futures_util::stream::FuturesUnordered::new();
-    for (id, pid, call, records) in calls {
+    for (id, pid, call, records, name) in calls {
         let rt = rt.clone();
         asks.push(Box::pin(async move {
             // 앞에서 돌린 순서로 자리를 시도한다. 기다리는 인스턴스는 이번 갱신을 건너뛴다
@@ -535,7 +550,7 @@ pub async fn refresh(sup: &tokio::sync::RwLock<Supervisor>) {
             let result = query(sup, &id, call, baseline.is_some(), true).await;
             if let Some(ticket) = baseline {
                 match &result {
-                    Ok(Some(value)) => restore_baseline(&rt, &id, ticket, value),
+                    Ok(Some(value)) => restore_baseline(&rt, &id, &name, ticket, value),
                     Ok(None) => {
                         // 실행 자리가 없어 호출하지 못한 경우에만 다음 갱신에 넘긴다.
                         rt.existing(&id, |r| {
@@ -661,10 +676,74 @@ print(json.dumps({"success":True,"online":1,"players":[{"name":"Visitor","id":"9
         reattached_roster(&rt, &id);
         begin_baseline(&rt, &id, false).unwrap();
         let call = state.supervisor.read().await.instance_call(&id, "users").unwrap();
+        let mut rx = crate::events::bus().subscribe(None).rx;
         query(&state.supervisor, &id, call, true, false).await.unwrap();
+        let present = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|e| e.kind == "instance.players_present" && e.data["instanceId"] == id)
+            .map(|e| e.data["players"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(present, [json!(["Visitor"])]);
         assert_eq!(for_stop(&rt, &id), Some(1));
         assert_eq!(targets(&rt, &id, "Visitor"), ["9"]);
         assert!(begin_baseline(&rt, &id, false).is_none());
+    }
+
+    #[test]
+    fn a_short_visit_between_idle_checks_starts_the_wait_again() {
+        use crate::supervisor::idle;
+        let rt = Runtimes::default();
+        let id = "short-idle-visit";
+        let g = roster_start(&rt, id);
+        let rule = Some(idle::Rule { minutes: 10, grace_minutes: 0 });
+        let observe = |t| idle::observe(id, rule, 1, for_stop(&rt, id), t);
+        assert_eq!(observe(10), None);
+        roster_change(&rt, id, g, "Alex", true);
+        roster_change(&rt, id, g, "Alex", false);
+        assert_eq!(observe(610), None);
+        assert_eq!(observe(1210), Some(10));
+        idle::forget(id);
+    }
+
+    #[tokio::test]
+    async fn a_roster_query_waits_for_the_declared_reply_after_other_output() {
+        use crate::supervisor::managed_process::ManagedProcess;
+        let manifest = r#"[module]
+name = "plain"
+version = "1.0.0"
+entry = "lifecycle.py"
+[protocols]
+supported = ["stdin"]
+[status]
+players = "capacity"
+players_command = "who"
+player_name_pattern = '(?P<name>[A-Za-z]+)'
+[[commands.fields]]
+name = "who"
+method = "console"
+console_template = "who"
+reply_pattern = '(?m)^users (?P<online>[0-9]+): (?P<names>.+)$'
+"#;
+        let hook = r#"import json,sys
+json.load(sys.stdin)
+print(json.dumps({"success": True, "max": 8}))"#;
+        let (state, id, tmp) = crate::service::backup::tests::server_with(manifest, Some(hook)).await;
+        let script = r#"import sys,time
+if sys.stdin.readline().strip() == 'who':
+    print('unrelated', flush=True)
+    time.sleep(0.83)
+    print('users 1: Alex', flush=True)"#;
+        let python = crate::python_env::detect_system_python().await.unwrap();
+        let process = ManagedProcess::spawn(
+            &python, &["-u".into(), "-c".into(), script.into()], tmp.path().to_str().unwrap(), vec![], None, None,
+        ).await.unwrap();
+        {
+            let s = state.supervisor.read().await;
+            s.tracker.track(&id, process.pid);
+            s.managed_store.insert(&id, process).await;
+        }
+        let result = crate::service::servers::players(&state, &id).await.unwrap();
+        state.supervisor.read().await.managed_store.remove(&id).await;
+        assert_eq!(result["players"], json!([{"name":"Alex"}]), "{result}");
     }
 
     #[test]
@@ -678,18 +757,20 @@ print(json.dumps({"success":True,"online":1,"players":[{"name":"Visitor","id":"9
         assert_eq!(for_stop(&rt, id), None);
         let ticket = begin_baseline(&rt, id, false).unwrap();
         assert!(begin_baseline(&rt, id, false).is_none());
-        restore_baseline(&rt, id, ticket, &json!({"online":2,"players":[]}));
+        restore_baseline(&rt, id, "test", ticket, &json!({"online":2,"players":[]}));
         assert_eq!(counted(&rt, id), None);
         let g = reattached_roster(&rt, id);
         let ticket = begin_baseline(&rt, id, false).unwrap();
         member_change(&rt, id, g, "New", Some("12"), true);
-        restore_baseline(&rt, id, ticket, &json!({"online":0,"players":[]}));
+        assert_eq!(targets(&rt, id, "New"), ["12"]);
+        restore_baseline(&rt, id, "test", ticket, &json!({"online":0,"players":[]}));
         assert_eq!(counted(&rt, id), None);
         let g = reattached_roster(&rt, id);
         let ticket = begin_baseline(&rt, id, false).unwrap();
         restore_baseline(
             &rt,
             id,
+            "test",
             ticket,
             &json!({"online":2,"players":[{"name":"Alex","id":"11"},{"name":"Alex","id":"22"}]}),
         );

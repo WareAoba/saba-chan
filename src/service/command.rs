@@ -679,6 +679,7 @@ pub(crate) async fn stdin_for(
     supervisor: &tokio::sync::RwLock<crate::supervisor::Supervisor>,
     id: &str,
     payload: &Value,
+    field: Option<&CommandField>,
 ) -> Outcome {
     if !supervisor.read().await.module_accepts_stdin(id) {
         return Err(Failure::coded(
@@ -687,8 +688,8 @@ pub(crate) async fn stdin_for(
             "This server does not take console input; use its commands instead",
         ));
     }
-    // 관리형 시작을 꺼 콘솔이 없으면 RCON으로 보낸다 (`rcon_for`가 stdin → RCON → `no_command_path` 순으로 고른다)
-    rcon_for(supervisor, id, payload).await
+    // 콘솔이 없으면 RCON으로 보낸다. 등록된 조회는 응답 문구까지 기다린다.
+    console_for(supervisor, id, payload, false, field).await
 }
 
 /// 입력부터 마지막 응답을 확인할 때까지 같은 서버의 다른 요청을 기다리게 한다.
@@ -1550,7 +1551,7 @@ print(json.dumps((command if "command" in cfg else capacity)(cfg)))
         let (status, reply) = body(run_command(&id, &state, request("list")).await).await;
         assert_eq!(status, StatusCode::OK, "{reply}");
         assert_eq!(reply["protocol"], "rcon");
-        let (status, reply) = body(stdin_for(&state.supervisor, &id, &json!({ "command": "save-all" })).await).await;
+        let (status, reply) = body(stdin_for(&state.supervisor, &id, &json!({ "command": "save-all" }), None).await).await;
         assert_eq!(status, StatusCode::OK, "{reply}");
         assert_eq!(reply["protocol"], "rcon");
         assert_eq!(seen.lock().unwrap().as_slice(), ["list", "save-all"]);

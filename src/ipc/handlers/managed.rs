@@ -1526,7 +1526,7 @@ mod tests {
         // 업데이트는 고른 브랜치로 받는다
         std::fs::remove_file(files.join("branch.txt")).unwrap();
         let updated = crate::service::server_update::apply::begin_server_update(&state, &id).await.ok().expect("the update starts").await.unwrap();
-        assert!(updated);
+        assert_eq!(updated, crate::service::server_update::apply::InstallResult::Installed);
         assert_eq!(std::fs::read_to_string(files.join("branch.txt")).unwrap(), "unstable");
     }
 

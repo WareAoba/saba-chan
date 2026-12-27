@@ -165,8 +165,9 @@ async fn watch_from(
             if !line.source.is_server_output() || !patterns.can_count() {
                 continue;
             }
-            if let (Some(roster), Some((player, identity, change))) = (roster, patterns.member(&line.content)) {
-                super::players::member_change(&rt, &id, roster, &player, identity.as_deref(), change == Change::Join);
+            // 과거 로그의 ID는 현재 접속자로 확정할 수 없다. 명단 복구나 새 입장을 기다린다.
+            if let (Some(roster), Some((player, None, change))) = (roster, patterns.member(&line.content)) {
+                super::players::member_change(&rt, &id, roster, &player, None, change == Change::Join);
             }
         }
         present.extend(

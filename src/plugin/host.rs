@@ -149,7 +149,7 @@ async fn dispatch(proxy: &Proxy, request: &Value) -> Value {
         return response(crate::ipc::handlers::answer(crate::service::command::rcon_for(&supervisor, &context.id, &Value::Object(args.clone())).await)).await;
     }
     if op == "instance.stdin" {
-        return response(crate::ipc::handlers::answer(crate::service::command::stdin_for(&supervisor, &context.id, &Value::Object(args.clone())).await)).await;
+        return response(crate::ipc::handlers::answer(crate::service::command::stdin_for(&supervisor, &context.id, &Value::Object(args.clone()), None).await)).await;
     }
     let Some(path) = args
         .get("path")
