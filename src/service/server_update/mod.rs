@@ -191,9 +191,11 @@ pub fn auto_step(running: bool, players: Option<u32>) -> AutoStep {
     }
 }
 
-/// 켜진 서버의 업데이트를 뒤에서 시작한다: `warn_minutes`분 전부터 게임 안에 예고(5분·1분 전 중 그 안의 것) →
-/// 저장하고 정지 → 업데이트 → 다시 켜기. 업데이트가 실패해도 예전 버전으로 다시 켠다.
-/// 이미 진행 중이면 409 `update_pending`
+/// 켜진 서버를 업데이트한다. 이미 진행 중이면 409 `update_pending`을 반환한다.
+/// `warn_minutes` 범위에서 5분 전과 1분 전에 게임 안에 예고한다.
+/// 업데이트를 위해 서버를 저장하고 정지한 경우에만 다시 켠다.
+/// 설치에 성공하면 새 버전으로, 설치를 시작하지 못하면 이전 버전으로 다시 켠다.
+/// 설치를 시작한 뒤 실패하면 정지 상태를 유지한다.
 pub(crate) async fn begin_restart_update(state: &IPCServer, id: &str, warn_minutes: u32) -> Result<(), Failure> {
     let Some(mark) = Pending::take(id) else {
         return Err(Failure::coded(StatusCode::CONFLICT, "update_pending", "An update of this server is already under way"));
