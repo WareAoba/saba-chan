@@ -738,7 +738,14 @@ pub fn window_is_maximized(window: WebviewWindow) -> bool {
 
 /// 테마 바탕색(`#rrggbb`)을 창과 웹뷰 바탕에 칠한다 (크기를 바꾸는 중 흰 바탕이 비치지 않게)
 #[tauri::command]
-pub fn window_set_background(window: WebviewWindow, color: String) {
+pub fn window_set_background(window: WebviewWindow, color: String, theme: Option<tauri::Theme>) {
+    // 창 단위로 재질의 테마를 바꾼다. None이면 Windows의 테마 변경을 다시 따른다.
+    #[cfg(windows)]
+    if let Err(err) = window.set_theme(theme) {
+        tracing::warn!("창 테마 적용 실패: {err}");
+    }
+    #[cfg(not(windows))]
+    let _ = theme;
     window::set_background(&window, &color);
 }
 

@@ -108,7 +108,9 @@ function syncWindowBackground() {
     const root = document.documentElement;
     if (transparentWindow(root)) return;
     const color = getComputedStyle(root).getPropertyValue('--bg-0').trim();
-    if (color) window.api.windowSetBackground(color);
+    // Windows 재질은 창 테마를 따른다. 자동 모드에서는 창 테마를 고정하면 시스템 변경을 놓친다.
+    const theme = windowsBackdropActive(backdropSupport) ? root.dataset.theme : null;
+    if (color) window.api.windowSetBackground(color, theme === 'light' || theme === 'dark' ? theme : null);
 }
 
 /**
@@ -424,16 +426,17 @@ export interface BackdropSupport {
     transparent: boolean;
 }
 
-/** 덮는 바탕 CSS 값: 진하기(흐림이 없으면 최소값까지)와 밝기(흰색·검은색 쪽으로 섞기) */
+/** 덮는 바탕 CSS 값. 밝기를 조절할 때 섞는 색은 테마에 따라 바뀐다. */
 export function backdropVars(config: WindowBackdropConfig, minOpacity = 0): Record<string, string> {
     return {
         '--backdrop-opacity': `${Math.min(100, Math.max(config.opacity, minOpacity))}%`,
-        '--backdrop-mix': config.brightness >= 0 ? 'white' : 'black',
+        '--backdrop-mix': config.brightness >= 0 ? 'var(--backdrop-bright)' : 'var(--backdrop-dim)',
         '--backdrop-mix-amount': `${Math.abs(config.brightness)}%`,
     };
 }
 
 let backdropSupport: BackdropSupport | null = null;
+const windowsBackdropActive = (info: BackdropSupport | null) => info?.platform === 'windows' && info.active;
 const backdropListeners = new Set<() => void>();
 
 /** 마지막으로 셸이 알려 준 것 (설정 화면이 고를 거리·안내를 정한다). 셸이 없으면 null */
@@ -461,8 +464,10 @@ export async function applyWindowBackdrop(config: WindowBackdropConfig) {
     } catch (e) {
         console.warn('[Theme] Failed to apply window backdrop:', e);
     }
+    const wasActive = windowsBackdropActive(backdropSupport);
     backdropSupport = info;
     for (const [k, v] of Object.entries(backdropVars(config, info?.minOpacity ?? 0))) root.style.setProperty(k, v);
     root.dataset.backdrop = info?.active ? 'on' : 'off';
+    if (wasActive !== windowsBackdropActive(info)) syncWindowBackground();
     for (const l of backdropListeners) l();
 }

@@ -65,15 +65,15 @@ describe('window backdrop', () => {
         expect(useSettingsStore.getState().windowBackdrop).toEqual(WINDOW_BACKDROP_DEFAULTS);
     });
 
-    it('mixes the cover toward white or black and keeps the minimum opacity where nothing blurs', () => {
+    it('uses theme brightness limits and keeps the minimum opacity where nothing blurs', () => {
         expect(backdropVars({ ...WINDOW_BACKDROP_DEFAULTS, brightness: 20 }, 0)).toEqual({
             '--backdrop-opacity': '60%',
-            '--backdrop-mix': 'white',
+            '--backdrop-mix': 'var(--backdrop-bright)',
             '--backdrop-mix-amount': '20%',
         });
         expect(backdropVars({ ...WINDOW_BACKDROP_DEFAULTS, opacity: 30, brightness: -15 }, 85)).toEqual({
             '--backdrop-opacity': '85%',
-            '--backdrop-mix': 'black',
+            '--backdrop-mix': 'var(--backdrop-dim)',
             '--backdrop-mix-amount': '15%',
         });
     });
