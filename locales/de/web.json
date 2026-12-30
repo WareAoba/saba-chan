@@ -1,4 +1,5 @@
 {
+  "startup_failed": "Die Seite konnte nicht geladen werden.",
   "app_name": "Saba-chan Web",
   "common_loading": "Wird geladen…",
   "confirm": "OK",
@@ -81,6 +82,10 @@
     "agree": "{{name}} zustimmen",
     "read_agreement": "Lesen",
     "empty": "Noch keine Server",
+    "empty_hint": "Erstelle deinen ersten Spielserver auf diesem PC.",
+    "load_failed": "Serverliste konnte nicht geladen werden",
+    "load_failed_hint": "Versuche es gleich noch einmal.\nPrüfe bei anhaltenden Problemen, ob Saba-chan auf deinem PC läuft.",
+    "refresh_failed": "Serverliste konnte nicht aktualisiert werden. Du siehst die zuletzt geladene Liste.",
     "back": "Server",
     "start": "Starten",
     "stop": "Stoppen",

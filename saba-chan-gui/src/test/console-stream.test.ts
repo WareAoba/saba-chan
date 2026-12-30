@@ -97,6 +97,37 @@ describe('콘솔: 화면에 보이는 콘솔은 스트림으로 받는다', () =
         result.current.closeConsole('a');
     });
 
+    it.each(['원격 PC 오프라인', '조회 예외'])(
+        '%s 때는 실행 중이던 서버도 천천히 조회하고, 복구되면 이어 읽는다',
+        async (failure) => {
+            const { result } = setup(vi.fn().mockResolvedValue(null));
+            const read = vi
+                .fn<typeof window.api.managedConsole>()
+                .mockResolvedValueOnce({ epoch: 1, lines: [{ id: 0, content: 'old' }] });
+            if (failure === '원격 PC 오프라인')
+                read.mockResolvedValue({ error: 'offline', error_code: 'remote_unreachable' });
+            else read.mockRejectedValue(new Error('lost connection'));
+            window.api.managedConsole = read;
+            act(() => {
+                result.current.openConsole('a', 'A');
+                result.current.watchConsole('a');
+            });
+            await act(async () => vi.advanceTimersByTimeAsync(5_000));
+            expect(read).toHaveBeenCalledTimes(2);
+            expect(contents()).toEqual(['old']);
+
+            read.mockResolvedValueOnce({ epoch: 1, lines: [{ id: 1, content: 'new' }] }).mockResolvedValue({
+                epoch: 1,
+                lines: [],
+            });
+            await act(async () => vi.advanceTimersByTimeAsync(1_100));
+            expect(read.mock.calls[2][1]).toBe(1);
+            expect(read.mock.calls[3][1]).toBe(2);
+            expect(contents()).toEqual(['old', 'new']);
+            result.current.closeConsole('a');
+        },
+    );
+
     it('콘솔을 닫으면 스트림도 닫는다', async () => {
         const close = vi.fn();
         const { result } = setup(vi.fn(async () => close));

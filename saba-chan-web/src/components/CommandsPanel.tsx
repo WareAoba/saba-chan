@@ -1,17 +1,32 @@
-import { CommandLineField, CommandLineHelp } from '@gui/components/ui/CommandLine';
-import { needsConfirm } from '@gui/utils/commandRisk';
-import { applySuggestion, isLineCommand, readCommandLine } from '@gui/utils/commandSyntax';
+import {
+    CatalogTools,
+    CommandInputHint,
+    CommandLineField,
+    CommandLineHelp,
+    CommandModePicker,
+    PluginStatus,
+} from '@gui/components/ui/CommandLine';
+import { commandEntry, unavailableText } from '@gui/utils/commandReply';
+import {
+    commandDisplay,
+    consoleCommand,
+    matchesCommand,
+    pluginCommand,
+    sensitiveCommand,
+    sensitiveInput,
+} from '@gui/utils/commandRisk';
+import { applySuggestion, commandDefaults, commandInputProps, readCommandLine } from '@gui/utils/commandSyntax';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApp } from '../store';
 import { commandArgs, missingInputs, useCommands } from './commands';
 import { Dropdown } from './Dropdown';
 import { Icon } from './icons';
-import { Button, Empty, errorText, failed, Section, Sheet } from './ui';
-import type { CommandInput as CommandInputSpec } from '@gui/types/daemon';
+import { Button, Empty, Section, Sheet } from './ui';
+import type { CommandInput as CommandInputSpec, CommandMode, CommandRequest, CommandOutcome } from '@gui/types/daemon';
 import type { ApiBody, ServerPanelProps } from '../types';
 
-type LocalCommand = ReturnType<typeof useCommands>[number];
+type LocalCommand = ReturnType<typeof useCommands>['commands'][number];
 
 /** 데몬이 정리한 결과의 필드 한 칸 */
 interface OutputField {
@@ -31,7 +46,8 @@ interface CommandOutputData {
 interface CommandResult {
     id: number;
     label: string;
-    ok: boolean;
+    title: string;
+    outcome: CommandOutcome;
     output: CommandOutputData | null;
     text: string;
 }
@@ -41,8 +57,10 @@ export function CommandInput({
     input,
     value,
     onChange,
+    secret = input.type === 'password',
 }: {
     input: CommandInputSpec;
+    secret?: boolean;
     value: unknown;
     onChange: (value: unknown) => void;
 }) {
@@ -60,11 +78,12 @@ export function CommandInput({
             </label>
         );
     }
-    if (Array.isArray(input.options) && input.options.length) {
+    if (!secret && Array.isArray(input.options) && input.options.length) {
         return (
             <div className="field">
                 <span>{label}</span>
                 <Dropdown
+                    ariaLabel={label}
                     value={String(value ?? '')}
                     onChange={onChange}
                     options={[
@@ -79,24 +98,20 @@ export function CommandInput({
         <label className="field">
             <span>{label}</span>
             <input
-                type={input.type === 'number' ? 'number' : input.type === 'password' ? 'password' : 'text'}
-                inputMode={input.type === 'number' ? 'numeric' : undefined}
-                min={input.min}
-                max={input.max}
+                {...commandInputProps(input, secret)}
+                aria-required={!!input.required && input.default == null}
                 value={String(value ?? '')}
                 placeholder={input.placeholder || ''}
-                autoComplete="off"
                 onChange={(e) => onChange(e.target.value)}
             />
+            {!secret && <CommandInputHint input={input} />}
         </label>
     );
 }
 
-const defaultsOf = (cmd: LocalCommand) =>
-    Object.fromEntries((cmd.inputs || []).filter((i) => i.default != null).map((i) => [i.name, i.default]));
-
 /** 결과 글자: 게임의 실제 응답(`data.response`, REST는 `data`)을 전송 안내(`message`)보다 먼저 보인다 */
 export const resultText = (res: ApiBody | null | undefined) => {
+    if (res?.sensitive) return '';
     const data = res?.data;
     const v = data?.response ?? data ?? res?.message ?? res?.text ?? res?.output ?? res?.result;
     if (v == null || v === '') return '';
@@ -165,86 +180,94 @@ export function CommandOutput({ output }: { output: CommandOutputData }) {
     );
 }
 
-/**
- * 게임 명령: 모듈·익스텐션이 준 명령을 카드로 보인다 (앱 명령 탭과 같은 규칙).
- * 콘솔로 가는 명령이 있으면 위에 입력 줄을 두고 친 줄을 색으로 나눠 안내하며, 그런 카드는 누르면 입력 줄에 이름을 넣는다.
- * API로 요청하는 명령(rest·module)은 입력이 있으면 창에서 칸을 채워 보낸다
- */
+// 웹도 GUI와 같은 카탈로그, 결과 분류와 비밀값 처리 규칙을 쓴다.
 export function CommandsPanel({ api, server, moduleData, running }: ServerPanelProps) {
     const { t } = useTranslation();
     const { t: tg } = useTranslation('gui');
     const toast = useApp((s) => s.toast);
     const ask = useApp((s) => s.ask);
-    const commands = useCommands(api, server, moduleData, t);
+    const catalog = useCommands(api, server, moduleData, t);
+    const { commands } = catalog;
+    const [group, setGroup] = useState('server');
+    const [mode, setMode] = useState<CommandMode>('form');
     const [filter, setFilter] = useState('');
-    const [open, setOpen] = useState<LocalCommand | null>(null);
+    const [opened, setOpened] = useState<string | null>(null);
     const [values, setValues] = useState<Record<string, unknown>>({});
     const [busy, setBusy] = useState(false);
     const [results, setResults] = useState<CommandResult[]>([]);
     const [line, setLine] = useState('');
     const lineRef = useRef<HTMLInputElement>(null);
-    // 콘솔로 가는 명령이 하나라도 있으면 입력 줄을 둔다 (칸 정보가 없으면 평범한 줄이다)
-    const hasLine = commands.some(isLineCommand);
-    const lineCommands = commands as Parameters<typeof readCommandLine>[1];
-    const syntax = readCommandLine(line, lineCommands);
-
+    const raw = mode === 'console';
+    const open = commands.find((c) => c.name === opened);
+    const hasLine = catalog.hasCatalog || commands.some((c) => c.method === 'console');
+    const canConsole = catalog.console ?? (running && hasLine);
+    const syntax = readCommandLine(line, raw ? [] : commands);
+    const command = raw ? consoleCommand(commands, line) : syntax.command;
+    const ready = raw ? canConsole : (command?.ready ?? running);
     const q = filter.trim().toLowerCase();
-    const shown = commands.filter(
-        (c) => !q || c.name.toLowerCase().includes(q) || String(c.label).toLowerCase().includes(q),
-    );
-
-    /** 보내고 결과를 남긴다. 위험한 명령은 한 번 더 묻는다. 보냈으면 true */
-    const send = async (body: { command: string; args?: Record<string, unknown> }, label: string, danger: boolean) => {
-        if (busy) return false; // 응답을 기다리는 동안 같은 명령을 다시 보내지 않는다
-        if (danger) {
-            const ok = await ask({
-                title: t('console.danger_title'),
-                message: t('console.danger_message', { command: label }),
-                danger: true,
-            });
-            if (!ok) return false;
-        }
+    const shown = commands.filter((c) => pluginCommand(c) === (group === 'plugin') && matchesCommand(c, q));
+    const close = () => {
+        setOpened(null);
+        setValues({});
+    };
+    const send = async (body: CommandRequest, cmd?: typeof command) => {
+        if (busy || (body.mode === 'console' ? !canConsole : !(cmd?.ready ?? running))) return;
         setBusy(true);
-        const res = await api.executeCommand(server.id, body);
-        setBusy(false);
-        const ok = !failed(res);
-        setResults((prev) =>
-            [
-                {
-                    id: Date.now(),
-                    label,
-                    ok,
-                    output: ok && res?.output && typeof res.output === 'object' ? res.output : null,
-                    text: ok ? resultText(res) : errorText(t, res),
-                },
-                ...prev,
-            ].slice(0, 20),
-        );
-        if (!ok) toast(errorText(t, res), 'error');
-        return ok;
+        try {
+            if (
+                cmd?.risk === 'danger' &&
+                !(await ask({
+                    title: t('console.danger_title'),
+                    message: t('console.danger_message', {
+                        command: commandDisplay(cmd, body.command, body.args, body.mode === 'console'),
+                    }),
+                    danger: true,
+                }))
+            )
+                return;
+            const res: ApiBody = await api
+                .executeCommand(server.id, body)
+                .catch(() => ({ success: false, sensitive: true }));
+            const result = commandEntry(res, tg, cmd, body);
+            const label = result.command;
+            const text = result.hidden
+                ? ''
+                : result.ok
+                  ? result.reply || (res.outcome ? '' : resultText(res))
+                  : result.message === result.title
+                    ? ''
+                    : result.message;
+            const row = {
+                id: result.id,
+                label,
+                title: result.title,
+                outcome: result.outcome,
+                output: result.output,
+                text,
+            };
+            setResults((prev) => [row, ...prev].slice(0, 20));
+            if (!result.ok) toast(result.notice, 'error');
+            if (result.ok || result.hidden) {
+                if (body.args) close();
+                else setLine('');
+            }
+        } finally {
+            setBusy(false);
+        }
     };
 
-    const run = async (cmd: LocalCommand, given: Record<string, unknown>) => {
-        const body = { command: cmd.name, args: commandArgs(cmd.inputs, given) };
-        if (await send(body, String(cmd.label), cmd.risk === 'danger')) setOpen(null);
-    };
+    const run = (cmd: LocalCommand, given: Record<string, unknown>) =>
+        send({ mode: 'form', command: cmd.name, args: commandArgs(cmd.inputs, given) }, cmd);
 
-    // 입력 줄: 친 줄 그대로 보낸다 (명령 찾기·인자 나누기·검사는 데몬이 한다. 목록에 없는 명령도 콘솔로 간다)
-    const sendLine = async () => {
+    const sendLine = () => {
         const text = line.trim();
-        if (!text) return;
-        if (await send({ command: text }, text, needsConfirm(lineCommands, text))) setLine('');
+        if (text && ready) send({ command: text, mode }, command);
     };
 
     const pick = (cmd: LocalCommand) => {
-        if (hasLine && isLineCommand(cmd) && cmd.inputs?.length) {
-            setLine(`${cmd.name} `);
-            lineRef.current?.focus();
-            return;
-        }
         if (cmd.inputs?.length) {
-            setValues(defaultsOf(cmd));
-            setOpen(cmd);
+            setValues(commandDefaults(cmd.inputs));
+            setOpened(cmd.name);
         } else run(cmd, {});
     };
 
@@ -253,6 +276,8 @@ export function CommandsPanel({ api, server, moduleData, running }: ServerPanelP
     return (
         <div className="panel">
             {!running && <p className="banner banner-info">{tg('shell.commands_offline')}</p>}
+            <CatalogTools group={group} onGroup={setGroup} refresh={catalog.refresh} refreshing={catalog.refreshing} />
+            {group === 'plugin' && <PluginStatus components={catalog.components} />}
             {hasLine && (
                 <form
                     className="command-line"
@@ -262,51 +287,65 @@ export function CommandsPanel({ api, server, moduleData, running }: ServerPanelP
                     }}
                 >
                     <div className="console-input">
+                        <CommandModePicker
+                            mode={mode}
+                            enabled={canConsole}
+                            busy={busy}
+                            onChange={(value) => {
+                                setLine('');
+                                setMode(value);
+                            }}
+                        />
                         <span className="command-line-box">
                             <CommandLineField
                                 state={syntax}
+                                type={sensitiveCommand(command) ? 'password' : 'text'}
                                 inputRef={lineRef}
                                 value={line}
                                 onChange={(e) => setLine(e.target.value)}
                                 onKeyDown={(e) => {
                                     // Tab: 이어 칠 이름이나 고를 값의 첫째로 채운다
-                                    if (e.key === 'Tab' && syntax.suggestions) {
+                                    if (!raw && !e.shiftKey && e.key === 'Tab' && syntax.suggestions) {
                                         e.preventDefault();
                                         setLine(applySuggestion(line, syntax, syntax.suggestions.values[0]));
                                     }
                                 }}
-                                placeholder={tg('command_modal.command_placeholder')}
+                                placeholder={tg(
+                                    raw ? 'console.input_placeholder' : 'command_modal.command_placeholder',
+                                )}
                                 aria-label={tg('command_modal.command_label')}
                                 autoCapitalize="off"
                                 autoCorrect="off"
                                 autoComplete="off"
                                 spellCheck={false}
                                 enterKeyHint="send"
-                                disabled={!running}
+                                disabled={busy}
                             />
                         </span>
-                        <Button tone="accent" type="submit" busy={busy} disabled={!running || !line.trim()}>
+                        <Button tone="accent" type="submit" busy={busy} disabled={!ready || !line.trim()}>
                             {t('console.send')}
                         </Button>
                     </div>
-                    <CommandLineHelp
-                        text={line}
-                        state={syntax}
-                        moduleName={server.module}
-                        onPick={(v) => {
-                            setLine(v);
-                            lineRef.current?.focus();
-                        }}
-                    />
+                    {!raw && (
+                        <CommandLineHelp
+                            text={line}
+                            state={syntax}
+                            moduleName={server.module}
+                            onPick={(v) => {
+                                setLine(v);
+                                lineRef.current?.focus();
+                            }}
+                        />
+                    )}
                 </form>
             )}
-            {commands.length > 6 && (
+            {commands.length > 0 && (
                 <input
                     className="search"
                     type="search"
                     value={filter}
-                    placeholder={tg('maintenance.command_search')}
-                    aria-label={tg('maintenance.command_search')}
+                    placeholder={tg('command_modal.search')}
+                    aria-label={tg('command_modal.search')}
                     onChange={(e) => setFilter(e.target.value)}
                 />
             )}
@@ -319,16 +358,26 @@ export function CommandsPanel({ api, server, moduleData, running }: ServerPanelP
                             <button
                                 type="button"
                                 className={c.risk === 'danger' ? 'command-card danger' : 'command-card'}
-                                disabled={!running || busy}
+                                disabled={!(c.ready ?? running) || busy}
                                 onClick={() => pick(c)}
                             >
                                 <span className="command-name">
                                     {c.label}
+                                    {c.risk === 'caution' && (
+                                        <em className="tag tag-caution">{tg('shell.risk_caution')}</em>
+                                    )}
                                     {c.risk === 'danger' && (
                                         <em className="tag tag-danger">{tg('maintenance.command_danger_chip')}</em>
                                     )}
                                 </span>
-                                {c.description && <span className="command-desc">{c.description}</span>}
+                                <span className="command-inputs">
+                                    {[c.name, ...(c.aliases || []), c.group || c.extension].filter(Boolean).join(' · ')}
+                                </span>
+                                {c.ready === false ? (
+                                    <span className="command-desc">{unavailableText(c.reason, tg)}</span>
+                                ) : (
+                                    c.description && <span className="command-desc">{c.description}</span>
+                                )}
                                 {(c.inputs?.length ?? 0) > 0 && (
                                     <span className="command-inputs">
                                         {c.inputs?.map((i) => i.label || i.name).join(' · ')}
@@ -341,12 +390,16 @@ export function CommandsPanel({ api, server, moduleData, running }: ServerPanelP
             )}
             {results.length > 0 && (
                 <Section title={t('commands.results')}>
-                    <ul className="rows">
+                    <ul className="rows" aria-live="polite" aria-relevant="additions">
                         {results.map((r) => (
                             <li key={r.id} className="row">
                                 <div className="row-main">
                                     <div className="row-title">
-                                        <Icon name={r.ok ? 'checkCircle' : 'alertCircle'} size={16} /> {r.label}
+                                        <Icon
+                                            name={r.outcome === 'confirmed' ? 'checkCircle' : 'alertCircle'}
+                                            size={16}
+                                        />
+                                        <span>{r.label}</span> <span className="tag">{r.title}</span>
                                     </div>
                                     {r.output ? (
                                         <CommandOutput output={r.output} />
@@ -360,7 +413,7 @@ export function CommandsPanel({ api, server, moduleData, running }: ServerPanelP
                 </Section>
             )}
             {open && (
-                <Sheet title={open.label} onClose={() => setOpen(null)}>
+                <Sheet title={open.label} onClose={close}>
                     <form
                         className="form"
                         onSubmit={(e) => {
@@ -373,6 +426,7 @@ export function CommandsPanel({ api, server, moduleData, running }: ServerPanelP
                             <CommandInput
                                 key={input.name}
                                 input={input}
+                                secret={sensitiveInput(open, input)}
                                 value={values[input.name] ?? ''}
                                 onChange={(v) => setValues((prev) => ({ ...prev, [input.name]: v }))}
                             />
@@ -381,7 +435,7 @@ export function CommandsPanel({ api, server, moduleData, running }: ServerPanelP
                             tone={open.risk === 'danger' ? 'danger' : 'accent'}
                             type="submit"
                             busy={busy}
-                            disabled={missing.length > 0}
+                            disabled={open.ready === false || missing.length > 0}
                         >
                             {t('commands.run')}
                         </Button>

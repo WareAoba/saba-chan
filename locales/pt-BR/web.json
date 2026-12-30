@@ -1,4 +1,5 @@
 {
+  "startup_failed": "Não foi possível carregar a página.",
   "app_name": "Saba-chan Web",
   "common_loading": "Carregando…",
   "confirm": "OK",
@@ -80,7 +81,11 @@
     "agreements": "Acordos",
     "agree": "Aceitar {{name}}",
     "read_agreement": "Ler",
-    "empty": "Nenhum servidor",
+    "empty": "Ainda não há servidores",
+    "empty_hint": "Crie seu primeiro servidor de jogo neste PC.",
+    "load_failed": "Não foi possível carregar a lista de servidores",
+    "load_failed_hint": "Tente novamente em instantes.\nSe o problema persistir, verifique se o Saba-chan está em execução no PC.",
+    "refresh_failed": "Não foi possível atualizar a lista de servidores. Estamos exibindo a última lista recebida.",
     "back": "Servidores",
     "start": "Iniciar",
     "stop": "Parar",

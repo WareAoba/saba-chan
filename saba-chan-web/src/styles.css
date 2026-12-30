@@ -51,6 +51,10 @@ textarea {
 
 /* ── 들어가기 전 화면 ── */
 /* 사이트의 "잘못된 접근" 화면(server-chan website/public/blocked.html)과 같은 색·빛·그림 크기 */
+html:has(.gate) {
+    scrollbar-gutter: auto;
+}
+
 .gate {
     min-height: 100vh;
     display: grid;
@@ -1730,8 +1734,9 @@ textarea {
     animation: sheet-up 280ms var(--ease) backwards;
     width: 100%;
     max-width: 520px;
-    max-height: 88vh;
+    max-height: 88dvh;
     overflow: auto;
+    overscroll-behavior: contain;
     background: var(--bg-2);
     border: 1px solid var(--line-strong);
     border-radius: 20px 20px 0 0;
@@ -1740,18 +1745,73 @@ textarea {
 }
 .dialog {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 12px;
+    padding: 22px 20px 20px;
+    border-radius: 24px;
+    background: var(--bg-1);
+    overflow-wrap: anywhere;
+    word-break: keep-all;
+}
+.scrim:has(.dialog) {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px 12px calc(18px + env(safe-area-inset-bottom));
+    background: color-mix(in srgb, var(--scrim), black 22%);
+    backdrop-filter: blur(2px);
+}
+.dialog-context {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: color-mix(in srgb, var(--stop) 76%, var(--text-1));
+    font-weight: 700;
+    font-size: 13px;
+}
+.dialog h3 {
+    margin: 10px 0 8px;
+    font-size: 20px;
+    letter-spacing: -0.025em;
 }
 .dialog-text {
-    margin: 0;
+    margin: 0 0 16px;
     color: var(--text-2);
     white-space: pre-line;
     overflow-wrap: anywhere;
 }
 .dialog-actions {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+.dialog-actions .btn {
+    min-height: 46px;
+}
+.dialog-actions .btn-danger,
+.detail-actions .btn-danger {
+    background: linear-gradient(
+        120deg,
+        color-mix(in srgb, var(--stop) 84%, black),
+        color-mix(in srgb, var(--stop) 75%, black)
+    );
+}
+:is(.sheet, .dialog-actions, .console-input, .servers-list) .btn-accent:not(:disabled) {
+    /* 앱의 호버 그라데이션을 유지하고 흰 글자 아래의 밝기만 조절한다. */
+    --neu-sheen: linear-gradient(160deg, rgb(0 0 0 / 24%), rgb(0 0 0 / 30%));
+}
+.sheet-head .icon-btn {
+    width: 38px;
+    height: 38px;
+}
+:where(.sheet) .field input {
+    border: 1px solid color-mix(in srgb, var(--text-2) 70%, var(--bg-1));
+    box-shadow: none;
+}
+:is(.dialog, .sheet, .detail, .tabs, .servers-list) :where(button, .console-lines):focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
+}
+:is(.segments, .tabs) button:focus-visible {
+    outline-offset: -3px;
 }
 .sheet-head {
     display: flex;
@@ -2251,11 +2311,86 @@ textarea {
 .servers-detail:empty {
     display: none;
 }
+.servers-list,
+.servers-detail > .empty {
+    --text-3: var(--text-2);
+}
 .servers.has-detail .servers-list {
     display: none;
 }
 .servers:not(.has-detail) .servers-detail {
     display: none;
+}
+.servers-list .section-head {
+    min-height: 40px;
+}
+.server-list-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 22px 13px;
+    background: var(--bg-1);
+    border: 1px solid var(--line-strong);
+    border-radius: 20px;
+    box-shadow: var(--neu-up);
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+.server-list-state:lang(ko) {
+    word-break: keep-all;
+}
+.server-list-state img {
+    width: 148px;
+    height: 148px;
+    object-fit: contain;
+    margin-bottom: 17px;
+}
+.server-list-state:where([data-empty="true"]) img {
+    width: 146px;
+    height: 140px;
+}
+.server-list-state h3 {
+    font-size: clamp(17px, 5vw, 20px);
+    line-height: 1.42;
+    font-weight: 745;
+    letter-spacing: -0.03em;
+    text-wrap: balance;
+}
+.server-list-state p {
+    color: var(--text-2);
+    margin: 10px 0 0;
+    font-size: 14.5px;
+    line-height: 1.58;
+    letter-spacing: -0.015em;
+    white-space: pre-line;
+    text-wrap: balance;
+}
+.server-list-state .btn {
+    margin-top: 20px;
+    min-width: 140px;
+    min-height: 46px;
+    font-weight: 690;
+}
+.server-refresh {
+    color: var(--text-1);
+    flex-wrap: wrap;
+}
+.server-refresh > span {
+    flex: 1 1 144px;
+    overflow-wrap: anywhere;
+}
+@media (max-width: 343px) {
+    .server-list-state {
+        padding: 19px 8px;
+    }
+    .server-list-state p {
+        font-size: 14px;
+    }
+    .server-list-state img {
+        width: 132px;
+        height: 132px;
+        margin-bottom: 14px;
+    }
 }
 .summary {
     display: grid;
@@ -2413,6 +2548,289 @@ textarea {
     flex: 0 0 auto;
     padding: 0 14px;
 }
+
+/* 서버 탭에서 넘치는 항목은 별도 목록에 둔다. */
+.more-tabs {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 0 10px;
+    max-width: 34%;
+    border: 1px solid var(--line-strong);
+    border-radius: 12px;
+    background: var(--bg-1);
+    font-size: 13px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+.more-choices {
+    z-index: 10;
+    min-width: 138px;
+    max-width: var(--radix-dropdown-menu-content-available-width);
+    max-height: var(--radix-dropdown-menu-content-available-height);
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 6px;
+    border: 1px solid var(--line-strong);
+    border-radius: 14px;
+    background: var(--bg-2);
+    box-shadow: var(--shadow-float);
+}
+.more-choices [role="menuitem"] {
+    display: flex;
+    align-items: center;
+    min-height: 38px;
+    padding: 0 12px;
+    border-radius: 8px;
+    cursor: pointer;
+}
+.more-choices [data-highlighted] {
+    background: var(--inset);
+    outline: 2px solid var(--accent);
+}
+
+@media (width < 768px) {
+    .tabs button {
+        color: var(--text-2);
+        font-weight: 550;
+    }
+    .tabs button.on,
+    .topbar .btn-small,
+    .detail .segments button.on {
+        color: color-mix(in srgb, var(--accent) 61%, var(--text-1));
+        font-weight: 700;
+    }
+    .topbar .banner-warn,
+    .topbar .timer-warn,
+    .detail .console-chip.level-warn {
+        color: color-mix(in srgb, var(--warn) 70%, var(--text-1));
+        font-weight: 600;
+    }
+    .topbar .banner-warn {
+        margin-top: 6px;
+        padding: 6px 10px;
+        line-height: 1.4;
+        word-break: keep-all;
+    }
+    .detail-head h2 {
+        word-break: keep-all;
+    }
+}
+@media (width < 600px) {
+    .detail .back {
+        align-self: flex-start;
+        min-height: 30px;
+        margin-bottom: 6px;
+        font-size: 13px;
+    }
+    .detail-head {
+        display: grid;
+        grid-template-columns: 32px minmax(0, 1fr);
+        align-items: start;
+        gap: 9px;
+        padding: 12px;
+        background: var(--bg-1);
+        border-radius: 16px;
+        box-shadow: var(--neu-up);
+    }
+    .detail-head h2 {
+        font-size: 17px;
+        line-height: 1.33;
+        letter-spacing: -0.022em;
+    }
+    .detail-title .card-sub {
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        overflow-wrap: anywhere;
+    }
+    .detail-title .card-sub > span:not(.pill):not(.status) {
+        margin: 0;
+    }
+    .detail-title .card-sub > span + span::before {
+        content: "·";
+        margin: 0 6px;
+    }
+    .detail-actions {
+        grid-column: 1 / -1;
+        margin: 0;
+        padding-top: 8px;
+        border-top: 1px solid var(--line-strong);
+        gap: 6px;
+        flex-wrap: wrap;
+    }
+    .detail-actions .card-sub {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+    .detail-actions .pill-button {
+        min-height: 29px;
+        margin: 0;
+    }
+    .detail-actions .status {
+        gap: 5px;
+        font-weight: 600;
+    }
+    .detail-actions .status-running {
+        color: color-mix(in srgb, var(--ok) 65%, var(--text-1));
+    }
+    .detail-actions .icon-btn {
+        width: 36px;
+        height: 36px;
+        background: var(--bg-2);
+        border-radius: 11px;
+    }
+    .detail-actions .btn {
+        min-height: 36px;
+        font-size: 14px;
+        padding-inline: 12px;
+        border-radius: 11px;
+    }
+}
+@media (width < 768px) {
+    .detail-tabs {
+        display: flex;
+        gap: 8px;
+        margin-bottom: 10px;
+    }
+    .detail-tabs .segments {
+        flex: 1;
+        margin: 0;
+        gap: 2px;
+    }
+    .detail-tabs .segments button {
+        flex: 1 0 auto;
+        min-width: 42px;
+        padding-inline: 4px;
+        font-size: 14px;
+    }
+    .detail-tabs .segments button:only-child {
+        flex-shrink: 1;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    /* 콘솔은 위아래 고정 메뉴를 뺀 높이만 쓰고 기록만 따로 스크롤한다.
+       아주 낮은 창에서는 최소 기록 높이를 남긴 채 화면 전체를 내릴 수 있다. */
+    .shell:has(.detail > .console) {
+        min-height: 100dvh;
+        padding-bottom: calc(68px + env(safe-area-inset-bottom));
+    }
+    .shell:has(.detail > .console) .content {
+        padding: 8px 12px;
+    }
+    .shell:has(.detail > .console) :is(.content, .view, .servers, .servers-detail, .detail, .console) {
+        display: flex;
+        flex-direction: column;
+        flex: 1 0 auto;
+        min-width: 0;
+    }
+    .detail .console-lines {
+        flex: 1 0 86px;
+        height: 0;
+        min-height: 86px;
+        overscroll-behavior: contain;
+        scrollbar-gutter: auto;
+    }
+    .detail .console-chip {
+        min-height: 30px;
+        font-weight: 600;
+    }
+    .detail .line-input .echo-by,
+    .detail .console-empty {
+        color: color-mix(in srgb, var(--console-text) 80%, var(--console-bg));
+    }
+    .detail .line-warn {
+        color: color-mix(in srgb, var(--warn) 65%, var(--console-text));
+    }
+    .detail .line-input .echo {
+        color: color-mix(in srgb, var(--accent) 42%, var(--console-text));
+    }
+    .detail .console-chip.level-error,
+    .detail .console-chip.risk-danger {
+        color: color-mix(in srgb, var(--stop) 76%, var(--text-1));
+    }
+    .detail .console-input input {
+        scroll-margin-bottom: calc(76px + env(safe-area-inset-bottom));
+        border: 1px solid color-mix(in srgb, var(--text-2) 70%, var(--bg-1));
+        background: var(--bg-2);
+        box-shadow: none;
+        font-size: 16px;
+    }
+    .detail .console-input input::placeholder {
+        color: var(--text-2);
+    }
+    .detail .console-input .btn {
+        min-height: 42px;
+        padding-inline: 14px;
+        font-size: 14px;
+    }
+    .detail .console-input .btn:disabled {
+        opacity: 1;
+        background: var(--inset);
+        color: var(--text-2);
+    }
+}
+@media (width < 768px) and (height < 600px) {
+    .detail .console-lines {
+        min-height: 60px;
+        flex-basis: 60px;
+    }
+}
+/* 빠른 명령이 여러 줄이어도 이름과 명령 입력칸을 가리지 않는다. */
+@media (width < 600px) and (height < 720px) {
+    .detail:has(.console-lines ~ .console-chips) .detail-head {
+        padding: 8px;
+        gap: 6px;
+        margin-bottom: 8px;
+    }
+    .detail:has(.console-lines ~ .console-chips) .detail-tabs {
+        margin-bottom: 6px;
+    }
+    .console:has(.console-lines ~ .console-chips),
+    .console:has(.console-lines ~ .console-chips) .console-chips {
+        gap: 4px;
+    }
+    .console:has(.console-lines ~ .console-chips) .console-chip {
+        min-height: 26px;
+        padding-inline: 8px;
+    }
+    .console:has(.console-lines ~ .console-chips) .console-lines {
+        min-height: 52px;
+        flex-basis: 52px;
+        padding-block: 6px;
+    }
+}
+@media (forced-colors: active) {
+    .servers-list .btn {
+        border: 1px solid ButtonText;
+    }
+    .tabs button[aria-current="page"],
+    .shell .segments button[aria-selected="true"],
+    .shell .detail .console-chip[aria-pressed="true"] {
+        forced-color-adjust: none;
+        color: HighlightText;
+        background: Highlight;
+        text-decoration: underline 2px;
+        text-underline-offset: 3px;
+    }
+    .tabs button[aria-current="page"] .tab-icon {
+        background: transparent;
+    }
+    .server-row.on {
+        border-inline-start: 4px solid Highlight;
+    }
+    :is(.segments, .tabs) button:focus-visible,
+    .console-chip[aria-pressed="true"]:focus-visible {
+        outline: 2px dashed currentColor;
+        outline-offset: -4px;
+    }
+}
 .panel {
     display: grid;
     gap: 16px;
@@ -2469,8 +2887,32 @@ textarea {
     transition: border-color var(--dur-fast) var(--ease);
 }
 .command-card:disabled {
-    opacity: 0.55;
+    color: var(--text-2);
     cursor: default;
+}
+.command-card > span {
+    overflow-wrap: anywhere;
+}
+.cmdline-tools .segmented {
+    display: flex;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 12px;
+    background: var(--field);
+    box-shadow: var(--neu-in);
+}
+.cmdline-tools .segmented-item {
+    min-height: 36px;
+    padding: 6px 12px;
+    border-radius: 9px;
+    border: 0;
+    background: transparent;
+    color: var(--text-2);
+}
+.cmdline-tools .segmented-item.active {
+    background: var(--bg-1);
+    color: var(--accent);
+    font-weight: 700;
 }
 .command-card.danger {
     border-color: color-mix(in srgb, var(--stop) 40%, var(--line));
@@ -2485,6 +2927,9 @@ textarea {
 .command-inputs {
     color: var(--text-3);
     font-size: 12px;
+}
+.tag-caution {
+    color: var(--warn);
 }
 .tag-danger {
     color: var(--stop);
@@ -2727,6 +3172,10 @@ textarea {
         grid-template-columns: minmax(300px, 360px) minmax(0, 1fr);
         gap: 24px;
         align-items: start;
+    }
+    .servers:has(.server-list-feedback) {
+        grid-template-columns: minmax(0, 480px);
+        justify-content: center;
     }
     .servers-list {
         position: sticky;
@@ -3067,6 +3516,15 @@ textarea {
 .command-line {
     display: grid;
     gap: 8px;
+}
+@media (max-width: 540px) {
+    .command-line .console-input {
+        flex-wrap: wrap;
+    }
+    .command-line .cmdline-mode {
+        flex-basis: 100%;
+        max-width: 100%;
+    }
 }
 .command-line-box {
     flex: 1;

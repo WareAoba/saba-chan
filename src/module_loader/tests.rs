@@ -223,6 +223,28 @@ rcon_template = "list"
 }
 
 #[test]
+fn contract_method_names_agree_in_validation_and_planning() {
+    let spec = |method: &str| {
+        let key = if method.is_empty() {
+            String::new()
+        } else {
+            format!("method = '{method}'")
+        };
+        parse_module_toml(&format!("{V1}\n[[commands.fields]]\nname = 'probe'\n{key}\n"))
+    };
+    for method in ["", "module", "dual", "both"] {
+        let module = spec(method).unwrap();
+        let req = crate::commands::Request::parse("probe", &serde_json::Value::Null);
+        assert!(matches!(
+            crate::commands::plan(&module, &req),
+            Ok(crate::commands::Plan::Module { .. })
+        ));
+        assert_eq!(module.commands.unwrap().fields[0].method.as_deref(), Some("module"));
+    }
+    assert!(spec("moduel").is_err());
+}
+
+#[test]
 fn test_parse_module_toml_extra_config_fields_ignored() {
     let toml = r#"
 [module]

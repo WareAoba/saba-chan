@@ -33,6 +33,8 @@
     "agreement_required": "需同意{{names}}才能啟動伺服器。請在電腦的 Saba-chan 同意。",
     "memory_limit_at_start": "啟動時達到記憶體上限（{{limit}} MiB），伺服器已停止。請把上限設得比 RAM 設定高，或清空上限。",
     "runner_missing": "找不到 saba-runner，無法託管啟動。請關閉此伺服器的託管啟動，或重新安裝 Saba-chan。",
+    "backup_offline_required": "無法確認儲存是否完成。請先停止伺服器再備份。",
+    "command_unavailable": "此伺服器無法使用此命令。",
     "backup_save_rejected": "伺服器拒絕了儲存指令",
     "backup_save_unconfirmed": "伺服器未確認儲存完成",
     "backup_server_stopped": "備份期間伺服器已結束",

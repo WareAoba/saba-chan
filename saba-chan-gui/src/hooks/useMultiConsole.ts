@@ -6,9 +6,9 @@ import { useServerStore } from '../stores/useServerStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import type { ApiBody } from '../types/daemon';
 import { failed } from '../utils/apiResult';
-import { commandErrorText, commandReplyLines, isNoCommandPath } from '../utils/commandReply';
+import { commandReplyLines, commandResult, isNoCommandPath } from '../utils/commandReply';
 import { consoleStep, type FeedRules, feedCursor, newConsoleFeed, notePid } from '../utils/consoleFeed';
-import { createTranslateError, safeShowToast } from '../utils/helpers';
+import { safeShowToast } from '../utils/helpers';
 import { connectStream, STREAM_RETRY_MS } from '../utils/poll';
 
 /** @constant 서버 Running이고 콘솔이 화면에 보일 때 polling 간격 (ms) */
@@ -74,7 +74,6 @@ interface UseMultiConsoleParams {
 
 export function useMultiConsole({ isPopoutMode, popoutParams, consoleBufferRef }: UseMultiConsoleParams) {
     const { t } = useTranslation('gui');
-    const translateError = createTranslateError(t);
 
     // Map of instanceId -> polling interval id
     const pollingRefs = useRef<Record<string, PollRef>>({});
@@ -127,6 +126,8 @@ export function useMultiConsole({ isPopoutMode, popoutParams, consoleBufferRef }
             let polling = false;
             // 창이 숨거나 연결이 끊기면 유효한 답을 받을 때까지 지난 기록을 다시 요청한다.
             let recheckDisk = false;
+            // 원격 PC에 닿지 않으면 목록에 남은 PID만 보고 빠르게 다시 묻지 않는다.
+            let readFailed = false;
             // 마지막 답이 데몬이 붙잡았다 온 것인가 (`waits`, 바로 답했으면 아니다)
             let daemonWaits = false;
             // 스트림을 여는 중이거나 열려 있다 (그동안은 주기 조회를 쉰다)
@@ -163,7 +164,8 @@ export function useMultiConsole({ isPopoutMode, popoutParams, consoleBufferRef }
             const apply = (data: ApiBody | null | undefined, pidChanged: boolean, fromStream: boolean) => {
                 const step = consoleStep<ConsoleLine>(feed, data, { pidChanged, fromStream }, FEED_RULES);
                 feed = step.feed;
-                recheckDisk = !Array.isArray(data?.lines) || step.refetch;
+                readFailed = !Array.isArray(data?.lines);
+                recheckDisk = readFailed || step.refetch;
                 if (step.refetch) return false;
                 if (step.lines.length) append(keyed(step.lines), step.replace);
                 // Track stdin availability from backend
@@ -255,7 +257,8 @@ export function useMultiConsole({ isPopoutMode, popoutParams, consoleBufferRef }
                     return;
                 }
                 const isRunning = server && server.pid != null && server.pid > 0;
-                const interval = now ? 0 : watched && (isRunning || daemonWaits) ? POLL_ACTIVE_MS : POLL_IDLE_MS;
+                const fast = watched && !readFailed && (isRunning || daemonWaits);
+                const interval = now ? 0 : fast ? POLL_ACTIVE_MS : POLL_IDLE_MS;
                 const waitFor = now || !watched ? 0 : CONSOLE_WAIT_S;
                 myRef.timer = setTimeout(async () => {
                     if (polling) { schedulePoll(); return; }
@@ -278,7 +281,10 @@ export function useMultiConsole({ isPopoutMode, popoutParams, consoleBufferRef }
                             refetch = !apply(data, pidChanged(), false);
                         }
                     } catch {
-                        if (isMine() && gen === generation) recheckDisk = true;
+                        if (isMine() && gen === generation) {
+                            readFailed = true;
+                            recheckDisk = true;
+                        }
                     } finally {
                         polling = false;
                     }
@@ -345,44 +351,33 @@ export function useMultiConsole({ isPopoutMode, popoutParams, consoleBufferRef }
 
     // ── Send command ──
 
-    const sendConsoleCommand = useCallback(async (instanceId: string) => {
-        const state = useConsoleStore.getState().consoles[instanceId];
-
-        if (!state?.input.trim()) return;
-
-        const cmd = state.input.trim();
-        // 입력을 즉시 클리어하여 중복 전송/후속 입력 삭제 방지
+    const sendConsoleCommand = useCallback(async (instanceId: string, sensitive = false) => {
+        const cmd = useConsoleStore.getState().consoles[instanceId]?.input?.trim();
+        if (!cmd) return;
         setConsoleInput(instanceId, '');
         try {
-            const result = await window.api.managedStdin(instanceId, cmd);
-            if (!failed(result)) return;
+            let result = await window.api.managedStdin(instanceId, cmd);
             const code = result?.error_code;
-            // 콘솔 입력을 받지 않았다고 확인한 경우에만 명령 API를 쓴다.
-            if (code !== 'stdin_not_supported' && !isNoCommandPath(result)) {
-                if (!code || UNCONFIRMED_STDIN.has(code)) {
-                    safeShowToast(t('servers.stdin_unconfirmed'), 'warning', 5000);
-                } else if (code === 'console_input_full') {
-                    safeShowToast(t('errors.console_input_full'), 'warning', 5000);
-                } else {
-                    safeShowToast(commandErrorText(result, t) ?? translateError(result?.error), 'error', 5000);
-                }
+            // 구버전 데몬에서 콘솔 입력을 받지 않았다고 명시한 때만 한 번 대체 전송한다.
+            const fallback = !result?.outcome && !result?.rejected && failed(result) &&
+                (code === 'stdin_not_supported' || isNoCommandPath(result));
+            if (fallback) {
+                result = await window.api.executeCommand(instanceId, { command: cmd, mode: 'console' });
+            } else if (!result?.outcome && !result?.rejected && failed(result) && (!code || UNCONFIRMED_STDIN.has(code))) {
+                safeShowToast(t('servers.stdin_unconfirmed'), 'warning', 5000);
                 return;
             }
-            const cmdResult = await window.api.executeCommand(instanceId, {
-                command: cmd,
-                args: {},
-            });
-            if (cmdResult?.error) {
-                safeShowToast(
-                    commandErrorText(cmdResult, t) ?? translateError(cmdResult.error),
-                    'error',
-                    5000,
-                );
-            } else {
-                // 콘솔 입력이 아니라 명령 API(RCON 등)로 보냈다: 데몬 콘솔에 보낸 줄이 없으니 여기서 같은 모양으로 남긴다
+            const summary = commandResult(result, t, sensitive);
+            if (!summary.ok) {
+                safeShowToast(summary.notice, code === 'console_input_full' ? 'warning' : 'error', 5000);
+                return;
+            }
+            if (result.outcome) safeShowToast(summary.title, summary.outcome === 'confirmed' ? 'success' : 'info', 3000);
+            // 응답을 받기 전에는 방향키 기록과 대체 출력에 원문을 넣지 않는다.
+            if (summary.hidden) return;
+            if (fallback) {
                 const lines: ConsoleLine[] = [{ id: Date.now(), content: cmd, source: 'input', level: 'INFO', by: { source: 'gui' } }];
-                // 데몬이 서버의 답을 data.response로 준다 (여러 줄일 수 있다)
-                commandReplyLines(cmdResult).forEach((content, i) => {
+                commandReplyLines(result).forEach((content, i) => {
                     lines.push({ id: Date.now() + 1 + i, content, source: 'STDOUT', level: 'INFO' });
                 });
                 setConsoles((prev) => {
@@ -396,10 +391,11 @@ export function useMultiConsole({ isPopoutMode, popoutParams, consoleBufferRef }
                     };
                 });
             }
-        } catch (err) {
-            safeShowToast(translateError((err as Error).message), 'error', 3000);
+            return cmd;
+        } catch {
+            safeShowToast(t('servers.stdin_unconfirmed'), 'warning', 5000);
         }
-    }, [setConsoleInput, translateError, t]);
+    }, [setConsoleInput, t]);
 
     // ── Cleanup on unmount ──
 

@@ -13,6 +13,23 @@ afterEach(() => {
     delete (window.api as Partial<typeof window.api>).executeCommand;
 });
 
+it.each([
+    [{ success: true, outcome: 'confirmed' }, 'Confirmed'],
+    [{ success: true, outcome: 'unchanged' }, 'No change'],
+    [{ success: false, outcome: 'sent', error_code: 'rcon_failed' }, 'Sent · unconfirmed'],
+    [
+        { success: false, outcome: 'rejected', error_code: 'command_failed', rejected: { reason: 'No target' } },
+        'Server rejected the command',
+    ],
+])('명령 실행 결과의 상태를 보인다 %j', async (result, expected) => {
+    window.api.executeCommand = vi.fn().mockResolvedValue(result) as never;
+    render(<CommandModal server={server} modules={[]} />);
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: 'list' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(await screen.findByText(expected as string)).toBeTruthy();
+});
+
 // 서버가 거절한 명령(데몬이 모듈의 실패 모양으로 판정한 `rejected`)은 기록에 실패로 남고, 까닭을 보인다
 it('서버가 거절한 명령은 실패로 기록한다', async () => {
     window.api.executeCommand = vi.fn().mockResolvedValue({

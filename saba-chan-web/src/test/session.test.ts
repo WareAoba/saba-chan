@@ -115,6 +115,19 @@ describe('web session', () => {
         expect(state()).toMatchObject({ warning: false, expiresAt: 456 });
     });
 
+    it('연장 응답을 놓쳐도 재접속한 세션의 새 만료 시각을 기준으로 예고를 지운다', () => {
+        const { session, state } = open();
+        const expiresAt = Date.now() + 60_000;
+        ready(latest(), { expiresAt });
+        latest().push({ t: 'expiring', expiresAt });
+        session.extend();
+        latest().drop();
+        vi.advanceTimersByTime(1000);
+        latest().open();
+        ready(latest(), { expiresAt: expiresAt + 800_000 });
+        expect(state()).toMatchObject({ phase: 'ready', warning: false, expiresAt: expiresAt + 800_000 });
+    });
+
     it('passes PC events on', () => {
         const { events } = open();
         ready(latest());
@@ -188,7 +201,12 @@ describe('web session', () => {
         ready(latest(), { features: ['stream'] });
         const chunks: unknown[] = [];
         const ends: unknown[] = [];
-        const cancel = session.stream('GET', '/api/daemon/console/stream', (b) => chunks.push(b), (r) => ends.push(r));
+        const cancel = session.stream(
+            'GET',
+            '/api/daemon/console/stream',
+            (b) => chunks.push(b),
+            (r) => ends.push(r),
+        );
         expect(cancel).toBeTypeOf('function');
         const req = latest().last('req') as { id: number };
         expect(req).toMatchObject({ method: 'GET', path: '/api/daemon/console/stream' });
@@ -200,7 +218,12 @@ describe('web session', () => {
         latest().push({ t: 'res', id: req.id, status: 404, body: { error: 'gone' } });
         expect(ends).toEqual([{ status: 404, data: { error: 'gone' } }]);
 
-        const again = session.stream('GET', '/api/daemon/console/stream', (b) => chunks.push(b), (r) => ends.push(r));
+        const again = session.stream(
+            'GET',
+            '/api/daemon/console/stream',
+            (b) => chunks.push(b),
+            (r) => ends.push(r),
+        );
         const second = latest().last('req') as { id: number };
         again?.();
         expect(latest().last('cancel')).toEqual({ t: 'cancel', id: second.id });
@@ -212,11 +235,23 @@ describe('web session', () => {
     it('a relay without streams or a dropped connection leaves the caller to poll', () => {
         const { session } = open();
         ready(latest());
-        expect(session.stream('GET', '/x', () => {}, () => {})).toBeNull();
+        expect(
+            session.stream(
+                'GET',
+                '/x',
+                () => {},
+                () => {},
+            ),
+        ).toBeNull();
 
         ready(latest(), { features: ['stream'] });
         const ends: { status: number }[] = [];
-        session.stream('GET', '/x', () => {}, (r) => ends.push(r));
+        session.stream(
+            'GET',
+            '/x',
+            () => {},
+            (r) => ends.push(r),
+        );
         latest().drop();
         expect(ends).toMatchObject([{ status: 0 }]);
     });

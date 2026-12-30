@@ -27,6 +27,7 @@
     --appbar-groove: var(--shadow-inset);
 }
 .appbar-brand {
+    flex: none;
     display: flex;
     align-items: center;
     gap: var(--sp-2-5);
@@ -53,8 +54,15 @@
     mask: var(--wordmark) center / contain no-repeat;
     flex-shrink: 0;
 }
+.appbar-nav {
+    min-width: 182px;
+}
 .appbar-tabs {
     display: flex;
+    width: max-content;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
     gap: var(--sp-1);
     padding: var(--sp-1);
     border-radius: var(--r-sm);
@@ -63,6 +71,7 @@
     border: 1px solid var(--line);
 }
 .appbar-tab {
+    flex: none;
     --btn-height: 30px;
     --btn-padding: 0 14px;
     --btn-font-size: var(--fs-sm);
@@ -73,6 +82,18 @@
 }
 .appbar-tab:hover:not(.active) {
     color: var(--text-1);
+}
+.appbar-tabs[data-compact] .appbar-tab {
+    --btn-padding: 0;
+    width: 40px;
+}
+/* 글자만 화면에서 접는다. 아이콘과 접근성 이름은 남긴다. */
+:where(.appbar-tabs[data-compact] .appbar-tab) > span:last-child {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
 }
 .appbar-tab.active {
     color: var(--text-1);
@@ -89,6 +110,40 @@
     align-items: center;
     gap: var(--sp-3);
     min-width: 0;
+    /* 익스텐션이 더 붙어도 창 버튼은 이 스크롤 영역 밖에 둔다. */
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: var(--sp-1-5);
+    margin: calc(-1 * var(--sp-1-5));
+}
+.appbar-status > * {
+    flex: none;
+}
+.appbar-status > :is(.appbar-pill, .popover-anchor:has(.appbar-pill, .conn-rail)) {
+    flex: 0 1 auto;
+    min-width: 30px;
+}
+.appbar-status > .popover-anchor:has(.conn-rail) {
+    min-width: 98px;
+}
+@media (min-width: 900px) {
+    .appbar-status:has(.appbar-task) > .popover-anchor:has(.conn-link) {
+        min-width: 140px;
+    }
+}
+.appbar-status .appbar-pill:has(.appbar-preflight-pct):not([data-collapsed]) {
+    min-width: 70px;
+}
+.appbar-status .appbar-pill-label:has(.appbar-preflight-name) {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: var(--sp-1);
+}
+.appbar-preflight-name,
+.conn-node > span:last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 /* 다룰 데몬 (이 PC / 원격 데몬) */
 .appbar-daemon-switcher {
@@ -110,6 +165,7 @@
     box-shadow: var(--appbar-groove);
 }
 .conn-node {
+    min-width: 30px;
     --btn-height: 24px;
     --btn-padding: 0 9px;
     --btn-font-size: var(--fs-sm);
@@ -178,6 +234,7 @@
     color: var(--text-1);
 }
 .appbar-window {
+    flex: none;
     display: flex;
     align-items: center;
     align-self: center;
@@ -341,6 +398,7 @@
 }
 .server-list {
     flex: 1;
+    list-style: none;
     overflow-y: auto;
     padding: 0 var(--sp-3) var(--sp-4);
     display: flex;
@@ -415,8 +473,9 @@
     box-shadow: var(--neu-in);
     transition-duration: 0.08s;
 }
-.server-row:focus-visible {
-    border-color: var(--accent);
+.server-row :is(.server-row-text, .server-row-action, .server-row-fold):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
 }
 .server-row.selected {
     background: var(--bg-2);
@@ -553,6 +612,17 @@
     flex: 1;
     min-width: 0;
 }
+button.server-row-text {
+    display: block;
+    height: auto;
+    padding: 0;
+    text-align: start;
+    font: inherit;
+    border-radius: var(--r-xs);
+}
+:where(button.server-row-text) > .server-row-name {
+    display: block;
+}
 .server-row-name {
     font-weight: 700;
     white-space: nowrap;
@@ -571,7 +641,7 @@
     align-items: center;
     gap: var(--sp-1-5);
     font-size: var(--fs-xs);
-    color: var(--text-3);
+    color: var(--text-2);
     white-space: nowrap;
     overflow: hidden;
 }
@@ -590,6 +660,13 @@
 .server-row-sub > .status-chip,
 .server-row-players {
     flex: none;
+}
+.server-row-sub .status-chip.tone-idle {
+    color: var(--text-2);
+}
+.server-row[data-status="starting"] .status-chip,
+.server-row-sub .status-chip.tone-warn {
+    color: var(--warn-ink);
 }
 .server-row-players {
     display: inline-flex;
@@ -793,6 +870,10 @@
     -webkit-user-select: text;
     user-select: text;
 }
+.term-output:focus-visible {
+    outline: 2px solid var(--tok-info);
+    outline-offset: -3px;
+}
 /* 꺼진 서버의 지난 로그: 콘솔 위에 꺼짐 줄을 붙이고 줄 글자를 조금 흐리게 한다 */
 .term-offline {
     display: flex;
@@ -953,12 +1034,13 @@
     outline: none;
 }
 .term-field::placeholder {
-    color: color-mix(in oklab, var(--console-custom-text) 45%, transparent);
+    color: var(--tok-dim);
+    opacity: 1;
 }
 .term-hint {
     font-size: 11px;
     white-space: nowrap;
-    color: color-mix(in oklab, var(--console-custom-text) 38%, transparent);
+    color: var(--tok-dim);
 }
 .term-input.focused .term-hint {
     display: none;
@@ -1356,15 +1438,20 @@ button.activity-line:hover {
         transform: translateY(10px) scale(0.96);
     }
 }
-.activity-result.ok {
-    color: var(--ok);
+.activity-result.ok,
+.detail-actions .tone-ok .status-chip-label,
+.server-row-sub .tone-ok .status-chip-label {
+    color: var(--ok-ink);
 }
 .activity-result.fail {
-    color: var(--warn);
+    color: var(--warn-ink);
 }
 .activity-time {
-    color: var(--text-3);
+    color: var(--text-2);
     white-space: nowrap;
+}
+.activity-text.muted {
+    color: var(--text-2);
 }
 .activity-console {
     height: min(40vh, 360px);
@@ -1525,12 +1612,130 @@ button.activity-line:hover {
 }
 
 /* ── 좁은 창 ── */
-@media (max-width: 899px) {
-    .appbar-name {
+@media (max-width: 1200px) {
+    .appbar {
+        gap: var(--sp-2);
+        padding-left: var(--sp-3);
+    }
+    .appbar-brand {
+        padding-right: 0;
+    }
+    .appbar-tab {
+        --btn-padding: 0 var(--sp-2);
+        gap: var(--sp-1-5);
+    }
+    .appbar-status {
+        gap: var(--sp-2);
+    }
+    .appbar-window {
+        margin-left: var(--sp-1);
+    }
+    .conn-node {
+        --btn-padding: 0 var(--sp-1-5);
+        gap: var(--sp-1-5);
+    }
+    .conn-link {
+        width: 14px;
+    }
+}
+/* 작은 창에서 요약·탭이 여러 줄이 되어 콘솔 입력란을 밀어내지 않게 한다. */
+@media (max-width: 1152px), (max-height: 748px) {
+    .servers-page:not(.single-column) > .server-list-pane {
+        width: clamp(236px, 26vw, 282px);
+    }
+    :where(.servers-page) .server-list .server-row {
+        gap: var(--sp-2);
+        padding-block: var(--sp-2);
+        padding-right: var(--sp-2);
+    }
+    :where(.servers-page) .server-list:not(.has-branches) .server-row {
+        padding-left: var(--sp-2);
+    }
+    .server-detail-pane .monitor-top-slot {
+        padding: var(--sp-3) var(--sp-4) 0;
+    }
+    .server-detail-host > .server-detail--fit {
+        padding: var(--sp-3) var(--sp-4) var(--sp-4);
+        gap: var(--sp-3);
+    }
+    .server-detail-host > .server-detail--fit > .sticky-head:first-child {
+        margin: 0;
+        padding: 0;
+        gap: var(--sp-3);
+    }
+    .server-detail--fit .detail-head {
+        padding: var(--sp-3) var(--sp-4);
+        gap: var(--sp-3);
+    }
+    .server-detail--fit .detail-title {
+        min-width: 0;
+    }
+    .server-detail--fit .detail-title h1 {
+        font-size: 21px;
+        word-break: keep-all;
+        overflow-wrap: anywhere;
+    }
+    .server-detail--fit .detail-sub {
+        font-size: var(--fs-xs);
+        row-gap: var(--sp-1);
+    }
+    .server-detail--fit .detail-actions {
+        gap: var(--sp-2);
+    }
+    .server-detail--fit .detail-actions .btn {
+        --btn-padding: 0 14px;
+    }
+    .detail-tabrow > .segmented {
+        gap: var(--sp-0-5);
+    }
+    .detail-tabrow .segmented-item {
+        --btn-padding: 0 var(--sp-2);
+        gap: var(--sp-1);
+    }
+    .detail-tabrow .page-find-btn kbd {
         display: none;
     }
-    .appbar-tab span {
+    .server-detail--fit > .detail-body > .term {
+        min-height: 180px;
+    }
+}
+@media (max-width: 1050px) {
+    .appbar-status:has(.appbar-task) > .popover-anchor:has(.appbar-pill) {
+        flex: 0 0 30px;
+    }
+    .appbar-status:has(.appbar-task) .appbar-pill:not(.appbar-task) .appbar-preflight-name:has(+ .appbar-preflight-pct) {
         display: none;
+    }
+}
+@media (max-width: 899px) {
+    .appbar-nav {
+        min-width: 150px;
+    }
+    .appbar-tabs[data-compact] .appbar-tab {
+        width: 32px;
+    }
+    .appbar-status {
+        gap: var(--sp-1);
+    }
+    .appbar-status > .popover-anchor:has(.conn-rail) {
+        min-width: 70px;
+    }
+    .appbar-status:not(:has(.appbar-task)) > .popover-anchor:has(.conn-rail) {
+        flex-shrink: 0;
+        max-width: 160px;
+    }
+    .conn-node {
+        --btn-padding: 0 var(--sp-1);
+        gap: var(--sp-1);
+        min-width: 24px;
+    }
+    .conn-link {
+        width: 8px;
+    }
+    .appbar-status:has(.appbar-task) .appbar-preflight-name:has(+ .appbar-preflight-pct) {
+        position: absolute;
+        width: 1px;
+        clip-path: inset(50%);
     }
     .server-detail {
         padding: var(--sp-4);
@@ -3494,7 +3699,7 @@ button.appbar-preflight {
 }
 .appbar-preflight-pct {
     font-variant-numeric: tabular-nums;
-    color: var(--text-3);
+    color: var(--text-2);
 }
 
 /* ── 상단 바 알약 공용 모양 (업데이트 알림 시안 v8): 작업 진행·Python 준비·업데이트가 같이 쓴다.
@@ -3507,6 +3712,9 @@ button.appbar-preflight {
     justify-content: flex-start;
     transform-origin: right center;
 }
+.popover-anchor > .appbar-pill {
+    max-width: 100%;
+}
 .appbar-pill-icon {
     flex: none;
     width: 28px;
@@ -3515,9 +3723,12 @@ button.appbar-preflight {
     place-items: center;
 }
 .appbar-pill-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
     padding-right: calc(var(--sp-2-5) + 1px);
     transition: opacity 0.16s ease;
 }
+
 .appbar-pill[data-collapsed] .appbar-pill-label {
     opacity: 0;
 }
@@ -3538,13 +3749,13 @@ button.appbar-preflight {
     stroke: currentColor;
 }
 .appbar-pill.tone-done {
-    color: var(--ok);
+    color: var(--ok-ink);
     background: var(--ok-soft);
     border-color: transparent;
     font-weight: 700;
 }
 .appbar-pill.tone-waiting {
-    color: var(--warn);
+    color: var(--warn-ink);
     background: var(--warn-soft);
     border-color: transparent;
 }
@@ -3553,6 +3764,9 @@ button.appbar-preflight {
     border-color: var(--brand-shadow-strong);
     background: rgba(var(--brand-primary-rgb), 0.12);
     font-weight: 700;
+}
+:root[data-theme="light"] .appbar-pill.tone-ready {
+    color: color-mix(in oklab, var(--accent) 55%, var(--text-1));
 }
 button.appbar-pill:focus-visible {
     outline: 2px solid var(--accent);
@@ -5725,10 +5939,14 @@ button.appbar-pill:focus-visible {
 /* 처음 시작하기 가이드: 서버가 없을 때 서버 화면 */
 .guide-page {
     overflow-y: auto;
+    scroll-padding-block: var(--sp-2);
+    align-items: flex-start;
+    padding: var(--sp-3) var(--sp-4);
 }
 .guide-card {
     position: relative;
     width: min(600px, 100%);
+    margin-block: auto;
     padding: var(--sp-6);
     border: 1px solid var(--line);
     border-radius: var(--r-lg);
@@ -5750,115 +5968,225 @@ button.appbar-pill:focus-visible {
     margin-top: var(--sp-1-5);
     color: var(--text-2);
 }
-.guide-welcome {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
+.guide-card:has(.guide-welcome) {
+    --guide-ink: #49399d;
+    --guide-sub: #50596c;
+    --guide-edge: #d4d9e5;
+    --guide-face: #f8f9fc;
+    --guide-tint: #edeeff;
+    --guide-accent-edge: #b8b9ed;
+    --guide-relief: 3px 4px 7px #474f7524, -3px -3px 7px #fff9;
+    --guide-surface: color-mix(in oklab, var(--guide-face) var(--glass-face, 100%), transparent);
+    width: min(628px, 100%);
+    padding: calc(var(--sp-10) + var(--sp-8) + var(--sp-0-5)) calc(var(--sp-6) + var(--sp-0-5)) var(--sp-4);
+    border-radius: 22px;
+    box-shadow: 5px 7px 18px #4d588819, -5px -6px 14px #fff9;
 }
-/* 첫 화면 머리: 로딩 화면과 같은 회전 그라데이션 링 + 빛 번짐 안의 사바쨩 프로필 */
-.guide-hero {
+:root[data-theme="dark"] .guide-card:has(.guide-welcome) {
+    --guide-ink: #c3baff;
+    --guide-sub: #babccc;
+    --guide-edge: #454756;
+    --guide-face: #2a2b36;
+    --guide-tint: #303047;
+    --guide-accent-edge: #625d92;
+    --guide-relief: 3px 4px 7px #0003, -3px -3px 7px #ffffff05;
+    box-shadow: 6px 6px 18px #0002, -4px -4px 12px #ffffff06;
+}
+:root[data-backdrop="on"] .guide-card:has(.guide-welcome) {
+    --guide-relief: var(--neu-up);
+    background: color-mix(in oklab, var(--bg-1-solid) var(--glass-float), transparent);
+    box-shadow: var(--neu-up-hi);
+    backdrop-filter: var(--glass-blur);
+}
+.guide-card:has(.guide-welcome) > .guide-close {
+    top: var(--sp-3);
+    right: var(--sp-3);
+}
+/* 로딩 화면의 220px 그림과 링·후광을 함께 줄인다. 기본 132px, 작은 창은 110px. */
+.guide-welcome .loading-logo-container {
+    zoom: 0.6;
+    margin: 0 auto calc(2 * var(--sp-10));
+}
+.guide-welcome h2 {
     position: relative;
-    width: 128px;
-    height: 128px;
-    margin: var(--sp-5) auto var(--sp-6);
+    font-size: calc(24px * var(--font-scale, 1));
+    font-weight: 810;
+    line-height: 1.34;
+    letter-spacing: -0.035em;
 }
-.guide-hero-ring,
-.guide-hero-glow {
-    position: absolute;
-    border-radius: 50%;
-    background: conic-gradient(in oklch from 0deg, var(--brand-primary), var(--brand-secondary), var(--brand-primary));
-    animation: spin-glow 3s linear infinite;
-}
-.guide-hero-ring {
-    inset: 0;
-}
-.guide-hero-glow {
-    inset: calc(var(--sp-3) * -1);
-    filter: blur(24px);
-    opacity: 0.6;
-}
-.guide-hero-mask {
-    position: absolute;
-    inset: 3px;
-    border-radius: 50%;
-    background: var(--bg-1);
-}
-.guide-avatar {
-    position: absolute;
-    inset: var(--sp-1);
-    width: calc(100% - var(--sp-1) * 2);
-    height: calc(100% - var(--sp-1) * 2);
-    border-radius: 50%;
-    object-fit: contain;
-}
-@media (prefers-reduced-motion: reduce) {
-    .guide-hero-ring,
-    .guide-hero-glow { animation: none; }
-}
-.guide-actions {
-    display: flex;
-    justify-content: center;
-    gap: var(--sp-2);
-    margin-top: var(--sp-5);
-}
-.guide-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    margin-bottom: var(--sp-3);
-    padding: var(--sp-0-5) var(--sp-2);
-    border-radius: var(--r-pill);
-    background: color-mix(in oklab, var(--ok) 16%, transparent);
-    color: var(--ok);
-    font-size: var(--fs-xs);
-    font-weight: 600;
+.guide-card .guide-welcome > p {
+    position: relative;
+    margin-top: calc(var(--sp-1) + 1px);
+    font-size: calc(15px * var(--font-scale, 1));
+    color: var(--guide-sub);
+    letter-spacing: -0.012em;
 }
 .guide-choices {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: var(--sp-3);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(220px * var(--font-scale, 1))), 1fr));
+    gap: var(--sp-4);
     margin-top: var(--sp-5);
     text-align: left;
 }
 .guide-choice {
     height: auto;
+    min-height: 140px;
     min-width: 0;
     white-space: normal;
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: var(--sp-1-5);
-    padding: var(--sp-4);
-    border: 1px solid var(--line);
-    border-radius: var(--r-lg);
-    background: var(--bg-1);
-    color: var(--text-2);
-    font-size: var(--fs-sm);
+    gap: calc(var(--sp-2) - 1px);
+    padding: var(--sp-4) calc(var(--sp-4) + var(--sp-0-5)) calc(var(--sp-4) - var(--sp-0-5));
+    border: 1px solid var(--guide-edge);
+    border-radius: 16px;
+    background: var(--guide-surface);
+    box-shadow: var(--guide-relief);
+    color: var(--guide-sub);
+    font-size: var(--fs-md);
+    font-weight: 450;
+    letter-spacing: -0.012em;
+    line-height: 1.46;
+    overflow-wrap: anywhere;
     text-align: left;
     cursor: pointer;
     transition:
         border-color var(--dur-fast) var(--ease),
         transform var(--dur-fast) var(--ease);
 }
+.guide-choice:lang(ko) {
+    word-break: keep-all;
+}
+.guide-choice:first-child {
+    background: linear-gradient(in oklab 124deg, var(--guide-surface), color-mix(in oklab, var(--guide-tint) var(--glass-face, 100%), transparent));
+    border-color: var(--guide-accent-edge);
+}
 .guide-choice:hover {
-    border-color: var(--accent);
+    border-color: var(--guide-ink);
     transform: translateY(-1px);
 }
-.guide-choice > svg {
-    color: var(--accent);
+.guide-choice-title {
+    display: flex;
+    align-items: center;
+    gap: calc(var(--sp-2) + 1px);
+    line-height: 1.4;
+}
+.guide-choice-title svg {
+    width: 20px;
+    height: 20px;
+    flex: none;
+    stroke-width: 2;
 }
 .guide-choice strong {
     color: var(--text-1);
-    font-size: var(--fs-md);
+    font-size: calc(17px * var(--font-scale, 1));
+    font-weight: 740;
+    letter-spacing: -0.022em;
 }
 .guide-choice-go {
     display: inline-flex;
     align-items: center;
-    gap: var(--sp-0-5);
+    gap: var(--sp-1);
     margin-top: auto;
-    padding-top: var(--sp-2);
-    color: var(--accent);
+    padding-top: calc(var(--sp-1) + 1px);
+    color: var(--guide-ink);
+    font-weight: 670;
+}
+.guide-extra {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    margin-top: calc(var(--sp-4) + var(--sp-0-5));
+    padding-top: calc(var(--sp-4) - var(--sp-0-5));
+    border-top: 1px solid var(--guide-edge);
+    font-size: calc(13.5px * var(--font-scale, 1));
+}
+.guide-card .guide-extra p {
+    color: var(--guide-sub);
+    text-align: left;
+    line-height: 1.45;
+    letter-spacing: -0.006em;
+}
+.guide-extra .btn {
+    --btn-height: auto;
+    --btn-font-weight: 650;
+    min-height: 37px;
+    padding-block: var(--sp-1);
+    white-space: normal;
+    color: var(--guide-ink);
+    font-size: inherit;
+    border: 1px solid var(--guide-edge);
+    background: var(--guide-surface);
+    box-shadow: var(--guide-relief);
+}
+.guide-extra .btn svg {
+    width: 17px;
+    height: 17px;
+}
+.guide-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: var(--sp-0-5) var(--sp-2);
+    border-radius: var(--r-pill);
+    background: color-mix(in oklab, var(--ok) 12%, transparent);
+    color: var(--ok-ink);
+    font-size: var(--fs-sm);
     font-weight: 600;
+}
+.guide-card:has(.guide-welcome) button:focus-visible {
+    outline: 3px solid var(--guide-ink);
+    outline-offset: 3px;
+}
+@media (max-height: 670px) {
+    .guide-card:has(.guide-welcome) {
+        padding: calc(var(--sp-10) + var(--sp-6) - var(--sp-0-5)) calc(var(--sp-6) - var(--sp-0-5)) calc(var(--sp-4) - var(--sp-0-5));
+    }
+    .guide-welcome .loading-logo-container {
+        zoom: 0.5;
+    }
+    .guide-welcome h2 {
+        font-size: calc(22px * var(--font-scale, 1));
+    }
+}
+/* 긴 번역도 보이도록 캐릭터 크기를 바꾸기 전에 선택지 사이의 여백부터 줄인다. */
+@media (max-height: 710px) {
+    .guide-choices {
+        margin-top: var(--sp-2-5);
+    }
+    .guide-choice {
+        gap: calc(var(--sp-1) + 1px);
+        padding: var(--sp-2-5) calc(var(--sp-4) - var(--sp-0-5));
+        min-height: 118px;
+    }
+    .guide-extra {
+        margin-top: var(--sp-2-5);
+        padding-top: calc(var(--sp-2) + 1px);
+    }
+}
+:root[data-no-transitions="true"] .guide-welcome :is(.loading-logo-container, .glow-blur, .glow-ring) {
+    animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+    .guide-welcome :is(.loading-logo-container, .glow-blur, .glow-ring) {
+        animation: none;
+    }
+}
+@media (forced-colors: active) {
+    /* 글자와 조작부는 시스템 색을 따르고 그림의 그라데이션 링은 남긴다. */
+    .guide-welcome .loading-logo-container {
+        forced-color-adjust: none;
+    }
+    .guide-choice,
+    .guide-choice:first-child,
+    .guide-extra .btn {
+        border-color: ButtonText;
+    }
+    .guide-card:has(.guide-welcome) button:focus-visible {
+        outline-color: Highlight;
+    }
 }
 .guide-note {
     margin-top: var(--sp-4);
@@ -6036,6 +6364,17 @@ button.appbar-pill:focus-visible {
 }
 .cmd-main {
     flex: 1.5;
+    container-type: inline-size;
+}
+.cmd-main .cmd-panel-head {
+    justify-content: space-between;
+    flex-wrap: wrap;
+}
+.cmd-main .cmdline-components {
+    padding: var(--sp-2) var(--sp-4);
+}
+.cmd-main .cmdline-tools {
+    margin-left: auto;
 }
 .cmd-history {
     flex: 1;
@@ -6085,6 +6424,28 @@ button.appbar-pill:focus-visible {
 .cmd-item.active {
     background: color-mix(in oklab, var(--accent) 16%, transparent);
 }
+.cmd-item[aria-disabled="true"] {
+    cursor: default;
+    color: var(--text-2);
+}
+.cmd-item-title {
+    display: grid;
+    min-width: 0;
+    flex: 0 1 auto;
+    max-width: 55%;
+    overflow-wrap: anywhere;
+}
+.cmd-item-title small {
+    color: var(--text-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.cmd-unavailable {
+    flex: 1;
+    font-size: var(--fs-xs);
+    color: var(--text-2);
+}
 .cmd-item-name {
     flex: none;
     font-family: var(--font-mono);
@@ -6114,6 +6475,24 @@ button.appbar-pill:focus-visible {
     gap: var(--sp-2);
     padding: var(--sp-3);
     border-top: 1px solid var(--line);
+    min-height: 0;
+    max-height: 82%;
+    overflow-y: auto;
+}
+.cmd-compose .cmd-input {
+    flex: none;
+}
+@container (max-width: 480px) {
+    .cmd-main .cmd-tab-hint,
+    .cmd-main .cmd-item-desc {
+        display: none;
+    }
+    .cmd-main .cmd-item {
+        flex-wrap: wrap;
+    }
+    .cmd-main .cmd-item-title {
+        max-width: 100%;
+    }
 }
 .cmd-compose .notice.risk-confirm {
     margin-bottom: 0;
@@ -6183,7 +6562,7 @@ button.appbar-pill:focus-visible {
     padding: 0 var(--sp-1);
 }
 
-/* API로 요청하는 명령의 입력 창 (목록에서 누르면 입력 줄 자리에 뜬다) */
+/* 목록에서 명령을 고르면 입력 줄 자리에 뜬다. */
 .cmd-form {
     display: grid;
     gap: var(--sp-2-5);
@@ -6273,7 +6652,10 @@ button.appbar-pill:focus-visible {
     font-weight: 600;
 }
 .cmd-entry-status {
-    flex: none;
+    flex: 0 1 auto;
+    max-width: 46%;
+    white-space: normal;
+    line-height: 1.3;
     font-size: var(--fs-xs);
     font-weight: 600;
     color: var(--chip-color);
@@ -6589,4 +6971,33 @@ button.appbar-pill:focus-visible {
 .bg-pop-facts > div + div,
 .dc-list > li + li {
     border-top: 1px solid var(--line);
+}
+
+@media (forced-colors: active) {
+    .appbar-tab.active,
+    .segmented-item.active,
+    .term .term-chip.on {
+        forced-color-adjust: none;
+        background: Highlight;
+        color: HighlightText;
+        text-decoration: underline;
+        text-underline-offset: 3px;
+        border-color: Highlight;
+    }
+    .server-row.selected {
+        border-color: Highlight;
+    }
+    .server-row.selected::before {
+        width: 5px;
+        forced-color-adjust: none;
+        background: Highlight;
+    }
+    .appbar-wordmark {
+        forced-color-adjust: none;
+        background-color: CanvasText;
+    }
+    .App button:focus-visible {
+        outline: 2px dashed Highlight;
+        outline-offset: 2px;
+    }
 }

@@ -21,9 +21,45 @@
 //! 새 실행 방식은 `Plan`에 갈래 하나와 `plan()`의 match 한 줄을 더하면 된다(슬롯).
 
 use crate::module_loader::{CommandField, CommandInput, ModuleMetadata};
-use saba_chan_updater_lib::command_rules as rules;
 pub use rules::{has_line_break, risk_of};
+use saba_chan_updater_lib::command_rules as rules;
 use serde_json::{json, Map, Value};
+use std::sync::{Arc, LazyLock, Mutex};
+
+mod catalog;
+pub(crate) use catalog::{aliases, by_alias, canonical_method, method, Scope};
+
+/// 선언에서 온 정규식만 캐시한다. 동적 명령을 교체해도 이전 패턴이 계속 쌓이지 않는다.
+pub(crate) fn compiled(pattern: &str) -> Option<Arc<regex::Regex>> {
+    type Cache = std::collections::HashMap<String, Arc<regex::Regex>>;
+    static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(re) = cache.get(pattern) {
+        return Some(Arc::clone(re));
+    }
+    let re = Arc::new(regex::Regex::new(pattern).ok()?);
+    if cache.len() >= 512 {
+        cache.clear();
+    }
+    cache.insert(pattern.into(), Arc::clone(&re));
+    Some(re)
+}
+
+fn input_regex(pattern: &str) -> Option<Arc<regex::Regex>> {
+    compiled(&format!(r"\A(?:{})\z", pattern))
+}
+
+pub(crate) fn input_problem(syntax: Option<&str>, pattern: Option<&str>, last: bool) -> Option<&'static str> {
+    if syntax.is_some_and(|s| !crate::module_loader::COMMAND_SYNTAXES.contains(&s)) {
+        Some("unknown syntax")
+    } else if syntax == Some("rest") && !last {
+        Some("rest must be the last input")
+    } else if pattern.is_some_and(|p| input_regex(p).is_none()) {
+        Some("invalid pattern")
+    } else {
+        None
+    }
+}
 
 /// lifecycle `instance_commands()`가 준 인스턴스별 명령
 #[derive(Debug, Clone, Default)]
@@ -54,15 +90,32 @@ impl InstanceCommands {
             };
             // 이름·템플릿이 콘솔 한 줄을 넘으면 뺀다 (NUL은 공백이 아니라 따로 본다)
             if field.name.trim().is_empty()
+                || !matches!(method(&field), "console" | "module" | "rest" | "in_game")
+                || !field.console_heads.is_empty()
                 || field.name.contains(char::is_whitespace)
                 || has_line_break(&field.name)
                 || field.console_template.as_deref().is_some_and(has_line_break)
+                || field
+                    .versions
+                    .as_deref()
+                    .and_then(crate::validator::version_range_problem)
+                    .is_some()
+                || field.reply_pattern.as_deref().is_some_and(|p| compiled(p).is_none())
+                || field.inputs.iter().enumerate().any(|(index, i)| {
+                    i.input_type
+                        .as_deref()
+                        .is_some_and(|t| !crate::module_loader::COMMAND_INPUT_TYPES.contains(&t))
+                        || input_problem(
+                            i.syntax.as_deref(),
+                            i.pattern.as_deref(),
+                            index + 1 == field.inputs.len(),
+                        )
+                        .is_some()
+                })
             {
                 continue;
             }
-            if field.method.as_deref() == Some("rcon") {
-                field.method = Some("console".into());
-            }
+            field.method = Some(method(&field).to_owned());
             field.risk = Some(risk_of(field.risk.as_deref()).to_string());
             if let Some(group) = group {
                 out.groups.insert(field.name.clone(), group);
@@ -73,12 +126,13 @@ impl InstanceCommands {
     }
 }
 
-/// module.toml 명령 뒤에 인스턴스별 명령을 붙인 메타데이터. module.toml의 이름·별명과 겹치는 것은 뺀다.
+/// 외부 계획 검사에서 쓰는 병합본. 인스턴스별 정식 이름은 별명보다 먼저다.
 pub fn with_instance_commands(module: &ModuleMetadata, extra: &InstanceCommands) -> ModuleMetadata {
     let mut merged = module.clone();
     let commands = merged.commands.get_or_insert_with(Default::default);
+    let mut seen: std::collections::HashSet<_> = commands.fields.iter().map(|f| f.name.to_ascii_lowercase()).collect();
     for field in &extra.fields {
-        if find(module, &field.name).is_none() {
+        if seen.insert(field.name.to_ascii_lowercase()) {
             commands.fields.push(field.clone());
         }
     }
@@ -90,6 +144,7 @@ pub fn with_instance_commands(module: &ModuleMetadata, extra: &InstanceCommands)
 pub enum Args {
     Named(Map<String, Value>),
     Positional(Vec<String>),
+    Inline(String),
 }
 
 /// 요청 하나를 이름·인자·원문으로 나눈 것
@@ -103,10 +158,14 @@ pub struct Request {
 
 impl Request {
     pub fn parse(command: &str, args: &Value) -> Self {
-        let line = command.trim().to_string();
-        let mut words = line.split_whitespace();
-        let name = words.next().unwrap_or("").to_string();
-        let rest: Vec<String> = words.map(str::to_string).collect();
+        let line = if has_line_break(command) {
+            command
+        } else {
+            command.trim()
+        }
+        .to_string();
+        let (head, rest) = split_word(&line);
+        let name = head.to_string();
 
         let args = match args {
             Value::Array(items) => Args::Positional(
@@ -116,7 +175,7 @@ impl Request {
                     .collect(),
             ),
             Value::Object(map) if !map.is_empty() => Args::Named(map.clone()),
-            _ if !rest.is_empty() => Args::Positional(rest),
+            _ if !rest.is_empty() => Args::Inline(rest.into()),
             _ => Args::Named(Map::new()),
         };
         // 인자를 따로 받은 한 단어 명령이면 원문에도 인자를 붙여 둔다
@@ -125,6 +184,93 @@ impl Request {
             _ => line,
         };
         Self { name, args, line }
+    }
+}
+
+fn split_word(s: &str) -> (&str, &str) {
+    s.split_once(char::is_whitespace)
+        .map(|(head, tail)| (head, tail.trim_start()))
+        .unwrap_or((s, ""))
+}
+
+/// 콘솔 양식에서 고정 낱말과 인자 자리를 구별한다. 고정 낱말이 모두 맞는 가장 구체적인 양식을 고른다.
+pub fn resolve<'m>(module: &'m ModuleMetadata, req: &Request) -> Option<(&'m CommandField, Args)> {
+    direct(&module.commands.as_ref()?.fields, req).or_else(|| by_alias(module, Vec::new(), req).ok().flatten())
+}
+
+pub(crate) fn direct<'m>(fields: &'m [CommandField], req: &Request) -> Option<(&'m CommandField, Args)> {
+    if let Args::Inline(tail) = &req.args {
+        let mut best = None;
+        let mut longest = 0;
+        for field in fields {
+            let Some(template) = field.console_template.as_deref() else {
+                continue;
+            };
+            let (head, rest) = split_word(template);
+            if !head.eq_ignore_ascii_case(&req.name) || rest.is_empty() {
+                continue;
+            }
+            if let Some((depth, args)) = native_arguments(field, rest, tail)
+                && depth > longest
+            {
+                best = Some((field, args));
+                longest = depth;
+            }
+        }
+        if best.is_some() {
+            return best;
+        }
+    }
+    fields
+        .iter()
+        .find(|field| field.name.eq_ignore_ascii_case(&req.name))
+        .map(|field| (field, req.args.clone()))
+}
+
+fn native_arguments(field: &CommandField, template: &str, mut tail: &str) -> Option<(usize, Args)> {
+    let mut fixed = 0;
+    let mut given = Map::new();
+    let mut tokens = template.split_whitespace().peekable();
+    while let Some(token) = tokens.next() {
+        let slot = token.trim_matches('"');
+        if let Some(key) = slot.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            // 뒤에 고정 낱말이 없으면 일반 한 줄 입력과 같은 검사(인자 누락·초과 포함)를 한다.
+            if given.is_empty() && tokens.clone().all(|s| s.trim_matches('"').starts_with('{')) {
+                return (fixed > 0).then(|| (fixed, Args::Inline(tail.to_string())));
+            }
+            let input = field.inputs.iter().find(|i| i.name == key)?;
+            if tail.is_empty() {
+                continue;
+            }
+            let (value, rest) =
+                if tokens.peek().is_none() && !matches!(input.syntax.as_deref(), Some("quoted" | "word")) {
+                    (tail, "")
+                } else {
+                    take_word(tail)?
+                };
+            given.insert(key.to_owned(), json!(value));
+            tail = rest;
+        } else {
+            let (word, rest) = split_word(tail);
+            if !word.eq_ignore_ascii_case(token) {
+                return None;
+            }
+            fixed += 1;
+            tail = rest;
+        }
+    }
+    if !tail.is_empty() {
+        return (given.is_empty() && fixed > 0).then(|| (fixed, Args::Inline(tail.to_string())));
+    }
+    (fixed > 0).then_some((fixed, Args::Named(given)))
+}
+
+fn take_word(tail: &str) -> Option<(&str, &str)> {
+    if let Some(after) = tail.strip_prefix('"') {
+        let (inner, rest) = after.split_once('"')?;
+        (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| (inner, rest.trim_start()))
+    } else {
+        Some(split_word(tail))
     }
 }
 
@@ -181,37 +327,82 @@ pub fn find<'m>(module: &'m ModuleMetadata, name: &str) -> Option<&'m CommandFie
     if let Some(field) = fields.iter().find(|f| f.name.eq_ignore_ascii_case(name)) {
         return Some(field);
     }
-    let canonical = module.command_aliases.iter().find_map(|(cmd, info)| {
-        info.aliases.iter().any(|a| a.eq_ignore_ascii_case(name)).then_some(cmd)
-    })?;
+    let mut hits = module
+        .command_aliases
+        .iter()
+        .filter_map(|(cmd, info)| info.aliases.iter().any(|a| a.eq_ignore_ascii_case(name)).then_some(cmd));
+    let canonical = hits.next()?;
+    if hits.next().is_some() {
+        return None;
+    }
     fields.iter().find(|f| f.name.eq_ignore_ascii_case(canonical))
 }
 
 /// 요청을 계획으로. 정의된 명령이면 인자를 검사하고, 아니면 원문 그대로.
 pub fn plan(module: &ModuleMetadata, req: &Request) -> Result<Plan, PlanError> {
-    let Some(field) = find(module, &req.name) else {
+    if has_line_break(&req.line) {
+        return Err(
+            PlanError::new("invalid_argument", None, "Expected one command line".into())
+                .because("line_break", json!({})),
+        );
+    }
+    let selected = match module.commands.as_ref().and_then(|c| direct(&c.fields, req)) {
+        Some(matched) => Some(matched),
+        None => by_alias(module, Vec::new(), req)?,
+    };
+    let Some((field, args)) = selected else {
         return Ok(Plan::Raw { line: req.line.clone() });
     };
-    if field.inputs.is_empty() {
-        if let Args::Positional(words) = &req.args {
-            if !words.is_empty() {
-                let extra = words.join(" ");
-                return Err(PlanError::new("invalid_argument", None, format!("'{}' takes no arguments", field.name)).because("too_many", json!({ "value": extra })));
-            }
-        }
+    plan_field(field, &args)
+}
+
+pub(crate) fn plan_field(field: &CommandField, args: &Args) -> Result<Plan, PlanError> {
+    if method(field) == "in_game" {
+        return Err(PlanError::new(
+            "command_unavailable",
+            None,
+            "This command needs an in-game player".into(),
+        ));
     }
-    let inputs = bind(&field.inputs, &req.args)?;
-    match field.method.as_deref().unwrap_or("module") {
-        "console" | "rcon" => {
+    let mut inputs = bind(&field.inputs, args).map_err(|mut e| {
+        if field.is_sensitive() {
+            e.params = json!({});
+        }
+        e
+    })?;
+    match method(field) {
+        "console" => {
             let template = field.console_template.as_deref().unwrap_or(&field.name);
             for input in &field.inputs {
-                let Some(value) = inputs.get(&input.name).and_then(Value::as_str) else { continue };
-                if let Some((rule, text)) = console_place_problem(template, &input.name, value) {
+                let Some(Value::String(value)) = inputs.get_mut(&input.name) else {
+                    continue;
+                };
+                let quoted = template.contains(&format!("\"{{{}}}\"", input.name));
+                let auto = matches!(input.syntax.as_deref(), Some("quoted" | "word"));
+                if quoted || auto {
+                    *value = unquote(value).to_owned();
+                }
+                let problem = if (quoted || auto) && value.contains('"') {
+                    Some(("quote", "must not contain embedded quotes"))
+                } else if auto && !quoted {
+                    if input.syntax.as_deref() == Some("quoted") || value.contains(char::is_whitespace) {
+                        *value = format!("\"{}\"", value);
+                    }
+                    None
+                } else {
+                    console_place_problem(template, &input.name, value)
+                };
+                if let Some((rule, text)) = problem {
                     let label = input.label.as_deref().unwrap_or(&input.name);
-                    return Err(PlanError::new("invalid_argument", Some(&input.name), format!("'{}' {}", label, text)).because(rule, json!({ "value": value })));
+                    return Err(
+                        PlanError::new("invalid_argument", Some(&input.name), format!("'{}' {}", label, text))
+                            .because(rule, json!({})),
+                    );
                 }
             }
-            Ok(Plan::Console { line: render_template(template, &inputs) })
+            Ok(Plan::Console {
+                line: render_template(template, &inputs),
+            })
         }
         "rest" => Ok(Plan::Rest {
             endpoint: field
@@ -222,7 +413,10 @@ pub fn plan(module: &ModuleMetadata, req: &Request) -> Result<Plan, PlanError> {
             http_method: field.http_method.as_deref().unwrap_or("GET").to_uppercase(),
             body: inputs,
         }),
-        "module" | "dual" | "both" => Ok(Plan::Module { command: field.name.clone(), args: inputs }),
+        "module" => Ok(Plan::Module {
+            command: field.name.clone(),
+            args: inputs,
+        }),
         other => Err(PlanError::new(
             "unsupported_method",
             None,
@@ -231,11 +425,73 @@ pub fn plan(module: &ModuleMetadata, req: &Request) -> Result<Plan, PlanError> {
     }
 }
 
+fn unquote(value: &str) -> &str {
+    value
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(value)
+}
+
+fn too_many() -> PlanError {
+    PlanError::new("invalid_argument", None, "Too many command arguments".into()).because("too_many", json!({}))
+}
+
+pub(crate) fn inline_values(inputs: &[CommandInput], mut tail: &str) -> Result<Map<String, Value>, PlanError> {
+    let mut given = Map::new();
+    for (index, input) in inputs.iter().enumerate() {
+        if tail.is_empty() {
+            break;
+        }
+        let syntax = input.syntax.as_deref();
+        let last = index + 1 == inputs.len();
+        let (value, rest) = if syntax == Some("rest") {
+            (tail.to_owned(), "")
+        } else if last && syntax.is_none() {
+            // 기존 양식은 마지막 칸이 나머지 말을 받는다. JSON 안쪽 따옴표는 그대로 둔다.
+            let inner = unquote(tail);
+            if inner.len() < tail.len() && !inner.contains('"') {
+                (inner.to_owned(), "")
+            } else {
+                (tail.split_whitespace().collect::<Vec<_>>().join(" "), "")
+            }
+        } else {
+            let (word, rest) = take_word(tail).ok_or_else(|| {
+                PlanError::new("invalid_argument", Some(&input.name), "Invalid quoted argument".into())
+                    .because("quote", json!({}))
+            })?;
+            (word.to_owned(), rest)
+        };
+        given.insert(input.name.clone(), Value::String(value));
+        tail = rest;
+    }
+    if !tail.is_empty() {
+        return Err(too_many());
+    }
+    Ok(given)
+}
+
 /// 입력 칸에 값을 넣고 검사한다. 빈 칸은 기본값으로 채우고, 필수인데 없으면 오류.
 /// 익스텐션 명령도 같은 검사를 쓴다.
 pub fn bind(inputs: &[CommandInput], args: &Args) -> Result<Map<String, Value>, PlanError> {
     let mut given: Map<String, Value> = match args {
-        Args::Named(map) => map.clone(),
+        Args::Named(map) => {
+            if let Some(key) = map.keys().find(|k| !inputs.iter().any(|i| i.name == **k)) {
+                return Err(
+                    PlanError::new("invalid_argument", Some(key), "Unknown command argument".into())
+                        .because("unknown_argument", json!({})),
+                );
+            }
+            map.clone()
+        }
+        Args::Inline(tail) => inline_values(inputs, tail)?,
+        Args::Positional(words)
+            if words.len() > inputs.len()
+                && inputs
+                    .last()
+                    .is_none_or(|i| matches!(i.syntax.as_deref(), Some("word" | "quoted"))) =>
+        {
+            return Err(too_many())
+        }
         Args::Positional(words) => inputs
             .iter()
             .zip(rules::spread(inputs.len(), words))
@@ -246,11 +502,13 @@ pub fn bind(inputs: &[CommandInput], args: &Args) -> Result<Map<String, Value>, 
     let mut out = Map::new();
     for input in inputs {
         let label = input.label.as_deref().unwrap_or(&input.name);
-        let value = given.remove(&input.name).filter(|v| !rules::is_blank(v));
+        let value = given
+            .remove(&input.name)
+            .filter(|v| !rules::is_blank(v) || v.as_str().is_some_and(has_line_break));
         let value = match value {
             Some(v) => check(input, label, v)?,
             None => match input.default.as_ref().and_then(toml_to_json) {
-                Some(d) => d,
+                Some(d) => check(input, label, d)?,
                 None if input.required == Some(true) => {
                     return Err(PlanError::new(
                         "missing_argument",
@@ -268,8 +526,36 @@ pub fn bind(inputs: &[CommandInput], args: &Args) -> Result<Map<String, Value>, 
 }
 
 fn check(input: &CommandInput, label: &str, value: Value) -> Result<Value, PlanError> {
+    let value = match value {
+        Value::String(s) if matches!(input.syntax.as_deref(), Some("quoted" | "word")) => {
+            let inner = unquote(&s);
+            if inner.contains('"') {
+                return Err(
+                    PlanError::new("invalid_argument", Some(&input.name), "Invalid quoted argument".into())
+                        .because("quote", json!({})),
+                );
+            }
+            Value::String(inner.to_owned())
+        }
+        v => v,
+    };
     let rule = rules::Rule { kind: input.input_type.as_deref(), min: input.min, max: input.max, options: input.options.as_deref() };
-    rules::check(&rule, label, value).map_err(|e| PlanError::new("invalid_argument", Some(&input.name), e.message).because(e.rule, e.params))
+    let value = rules::check(&rule, label, value).map_err(|e| {
+        let params = if input.is_password() { json!({}) } else { e.params };
+        PlanError::new("invalid_argument", Some(&input.name), e.message).because(e.rule, params)
+    })?;
+    if let Some(pattern) = &input.pattern {
+        let shown = value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string());
+        if !input_regex(pattern).is_some_and(|re| re.is_match(&shown)) {
+            return Err(PlanError::new(
+                "invalid_argument",
+                Some(&input.name),
+                format!("'{}' has an invalid format", label),
+            )
+            .because("pattern", json!({})));
+        }
+    }
+    Ok(value)
 }
 
 fn toml_to_json(v: &toml::Value) -> Option<Value> {
@@ -316,10 +602,10 @@ pub fn render_template(template: &str, inputs: &Map<String, Value>) -> String {
 /// 서버가 명령을 거절했는지 (콘솔 답이 모듈의 `[commands] failure_patterns` 하나와 맞음).
 /// 거절이면 `Some(까닭)`: 실패 모양의 `reason` 이름 묶음, 없으면 `None`. 콘솔 원문은 밖으로 내지 않는다
 pub fn rejected(reply: &str, patterns: &[String]) -> Option<Option<String>> {
-    patterns
-        .iter()
-        .filter_map(|p| regex::Regex::new(p).ok())
-        .find_map(|re| re.captures(reply).map(|c| c.name("reason").map(|m| m.as_str().trim().to_string())))
+    patterns.iter().filter_map(|p| compiled(p)).find_map(|re| {
+        re.captures(reply)
+            .map(|c| c.name("reason").map(|m| m.as_str().trim().to_string()))
+    })
 }
 
 /// 실패 응답의 오류 코드. 본문에 있으면 그것, 없으면 상태 코드로 정한다.

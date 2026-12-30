@@ -108,6 +108,7 @@ export interface ServerInfo {
     controllers_only_supported?: boolean;
     /** 접속자 없을 때 자동 정지를 쓸 수 있는지: 데몬이 접속자 수를 알 길이 있을 때만 참 */
     idle_stop_supported?: boolean;
+    idle_stop_waiting?: boolean;
     /** 꺼져 있고 마지막 정지가 접속자 없음 자동 정지였을 때: 정지한 시각(Unix 초)과 비어 있던 분 */
     idle_stopped?: { at: number; minutes: number };
     slots?: JsonObject;
@@ -205,6 +206,16 @@ export interface CommandInput {
     min?: number;
     max?: number;
     options?: string[];
+    syntax?: 'word' | 'quoted' | 'rest';
+    pattern?: string | null;
+}
+
+export type CommandMode = 'form' | 'console';
+export type CommandOutcome = 'confirmed' | 'sent' | 'unchanged' | 'rejected' | 'failed';
+export interface CommandRequest {
+    command: string;
+    args?: Record<string, unknown> | null;
+    mode?: CommandMode;
 }
 
 /** [[commands.fields]] (module_loader::CommandField) */
@@ -221,6 +232,16 @@ export interface CommandField {
     /** 빠지면 true */
     remote?: boolean;
     reply_pattern?: string;
+    aliases?: string[];
+    console_heads?: string[];
+    source?: string;
+    group?: string | null;
+    extension?: string;
+    ready?: boolean;
+    reason?: string | null;
+    sensitive?: boolean;
+    transport?: string;
+    versions?: string | null;
 }
 
 /** module_loader::ModuleCommands */
@@ -228,6 +249,8 @@ export interface ModuleCommands {
     fields: CommandField[];
     hook?: boolean;
     failure_patterns?: string[];
+    unchanged_patterns?: string[];
+    watch_paths?: string[];
 }
 
 /** module_loader::HighlightRule */

@@ -347,7 +347,7 @@
     "execute": "실행",
     "server_not_running_message": "'{{name}}' 서버가 실행 중이어야 명령어를 실행할 수 있습니다.\n\n현재 상태: {{status}}",
     "execution_failed": "명령어 실행 실패",
-    "rejected": "서버가 명령을 거절함",
+    "rejected": "서버 거절",
     "success": "성공",
     "command_executed": "명령어 '{{command}}' 실행됨",
     "show_more": "{{count}}개 더 보기",
@@ -357,7 +357,27 @@
     "no_history": "실행한 명령 없음",
     "no_matching_hints": "일치하는 명령 없음. 입력한 그대로 보냅니다",
     "type_to_filter": "명령을 입력하거나 목록에서 골라 주세요",
-    "via_console": "콘솔"
+    "via_console": "콘솔",
+    "server_commands": "서버 명령",
+    "plugins": "플러그인",
+    "refresh": "명령 목록 새로 고침",
+    "mode": "입력 방식",
+    "form": "명령 양식",
+    "raw": "원문 콘솔",
+    "search": "명령 또는 별명 검색",
+    "no_match": "일치하는 명령 없음",
+    "private_input": "민감한 값은 명령 양식에서 입력하세요.",
+    "unavailable": "현재 사용할 수 없음",
+    "in_game_only": "게임 안에서만 사용 가능",
+    "unsupported_version": "이 서버 버전에서 지원하지 않음",
+    "unsupported_settings": "현재 서버 설정에서 사용할 수 없음",
+    "confirmed": "적용 확인",
+    "sent": "전송됨 · 적용 미확인",
+    "unchanged": "변경 없음",
+    "pattern": "입력 형식",
+    "disabled": "비활성화됨",
+    "incompatible": "호환되지 않음",
+    "unverified": "활성 여부 미확인"
   },
   "server_status": {
     "unresponsive": "실행 중이지만 응답 없음: {{reason}}",
@@ -493,7 +513,8 @@
     "restart_now": "지금 재시작",
     "restart_later": "나중에",
     "install_backup_failed": "설치 전 {{file}} 백업 실패로 설치하지 않음. 디스크 공간과 같은 폴더의 .bak 파일을 확인해 주세요.",
-    "install_kept_backups": "복원하지 못한 파일은 설치 전 사본을 남겼습니다: {{files}}"
+    "install_kept_backups": "복원하지 못한 파일은 설치 전 사본을 남겼습니다: {{files}}",
+    "idle_stop_waiting": "접속자 수 확인 대기 중 · 자동 정지 보류"
   },
   "discord_bot": {
     "start_failed_toast": "디스코드 봇 시작 실패: {{error}}",
@@ -1617,7 +1638,7 @@
     "err_autosave_not_resumed": "백업은 만들었지만 서버 자동 저장 재개 실패. 서버를 재시작해 주세요.",
     "err_backup_failed_autosave_off": "백업 실패, 서버 자동 저장 재개도 실패. 서버를 재시작해 주세요.",
     "err_backup_save_rejected": "서버가 저장 명령을 받지 않아 백업하지 않음. 서버를 정지한 뒤 다시 백업해 주세요.",
-    "err_backup_save_unconfirmed": "서버의 저장 완료 응답이 없어 백업하지 않음. 잠시 뒤 다시 하거나 서버를 정지한 뒤 백업해 주세요.",
+    "err_backup_save_unconfirmed": "저장 완료 확인 불가 · 정지 후 백업 필요",
     "err_backup_server_stopped": "백업 중 서버가 종료되어 그 백업은 삭제됨. 서버 상태를 확인한 뒤 다시 백업해 주세요.",
     "kind_snapshot": "게임 자동 백업 보관",
     "kind_game-snapshot": "게임 자동 백업",
@@ -1688,7 +1709,9 @@
     "command_search": "명령 찾기",
     "command_none": "고를 수 있는 명령 없음",
     "command_danger_chip": "위험",
-    "close": "닫기"
+    "close": "닫기",
+    "err_backup_offline_required": "서버를 정지한 뒤 백업하세요.",
+    "err_sensitive_command": "민감한 값이 필요한 명령은 예약할 수 없습니다."
   },
   "chatbot": {
     "nav": "말하는 사바쨩",
@@ -2343,7 +2366,7 @@
   },
   "players": {
     "title": "플레이어 목록",
-    "desc": "이름을 넣거나 빼면 실행 중인 서버에 바로 적용됩니다.",
+    "desc": "이름을 넣거나 빼면 서버에 변경을 요청합니다.",
     "desc_offline": "현재 명단입니다. 서버가 실행 중일 때 이름을 넣거나 뺄 수 있습니다.",
     "kinds": "목록 종류",
     "use_list": "{{list}} 사용",
@@ -2358,7 +2381,10 @@
     "load_failed": "목록 읽기 실패: {{error}}",
     "failed": "변경 실패: {{error}}",
     "setting_failed": "설정 저장 실패: {{error}}",
-    "restart_to_apply": "서버를 재시작하면 적용됩니다."
+    "restart_to_apply": "서버를 재시작하면 적용됩니다.",
+    "names_unavailable": "{{count}}명 접속 · 이름 확인 불가",
+    "refresh": "새로고침",
+    "stopped": "서버를 시작하면 접속자가 표시됩니다."
   },
   "controllers": {
     "desc": "이 명단에 있는 사람은 이 서버를 시작·정지하고 모든 명령을 쓸 수 있습니다. 디스코드 레벨은 보지 않습니다.",
@@ -2796,7 +2822,11 @@
     "range_max": "{{max}} 이하",
     "not_option": "{{label}}: {{options}} 중 하나를 입력해 주세요. 받은 값: {{value}}",
     "not_boolean": "{{label}}: true나 false를 입력해 주세요. 받은 값: {{value}}",
-    "too_many": "이 명령은 뒤에 아무것도 받지 않습니다. 남는 말: {{value}}"
+    "too_many": "이 명령은 뒤에 아무것도 받지 않습니다. 남는 말: {{value}}",
+    "not_integer": "{{label}}에 정수를 입력하세요.",
+    "word": "공백이 포함되면 자동으로 인용합니다.",
+    "quoted": "따옴표는 자동으로 붙습니다.",
+    "rest": "공백을 포함한 나머지 문장 전체"
   },
   "guides": {
     "title": "가이드",
@@ -2804,19 +2834,16 @@
     "closed_toast": "가이드 닫힘. 가이드 카드에서 다시 열 수 있습니다.",
     "first_run": "처음 시작하기",
     "welcome_title": "반가워요, 사바쨩이에요!",
-    "welcome_body": "먼저 디스코드와 연결해 주세요.",
-    "later": "나중에 하기",
+    "welcome_body": "이 PC에서 어떤 서버로 시작할까요?",
+    "discord_optional": "디스코드는 나중에 연결해도 돼요.",
     "connect_discord": "디스코드 연결하기",
     "discord_linked": "디스코드 연결됨",
-    "fork_title": "서버 준비",
-    "fork_body": "이미 운영하던 게임 서버가 있습니까?",
-    "import_title": "쓰던 서버 불러오기",
-    "import_desc": "월드·플러그인·모드·설정을 그대로 두고 사바쨩으로 관리합니다. 파일은 원래 자리에 둘 수 있습니다.",
-    "import_go": "서버 폴더 고르기",
     "new_title": "새 서버 만들기",
-    "new_desc": "게임을 고르면 사바쨩이 서버 파일을 받아 설치합니다.",
-    "new_go": "새로 만들기",
-    "fork_note": "여러 개면 하나씩 불러와 주세요. 나중에 서버 추가에서도 할 수 있습니다.",
+    "new_desc": "게임을 고르면 사바쨩이 필요한 파일을 설치해요.",
+    "new_go": "게임 선택",
+    "import_title": "쓰던 서버 불러오기",
+    "import_desc": "기존 서버 폴더를 연결해 월드와 설정을 그대로 써요.",
+    "import_go": "서버 폴더 선택",
     "modules_title": "게임 모듈 설치",
     "modules_body": "모듈은 사바쨩이 게임 서버를 설치·시작·설정하는 방법을 담은 작은 파일입니다.",
     "modules_load_failed": "모듈 목록 가져오기 실패. 사바 스토리지에서 다시 시도해 주세요.",

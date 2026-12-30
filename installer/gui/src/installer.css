@@ -86,6 +86,61 @@
 .hint.privacy { font-size: 11.5px; }
 .row { display: flex; gap: 8px; align-items: center; }
 
+/* 두 칸 안에 경로·옵션과 게임 선택을 나눠 담는다. 번역문과 목록이 길면 본문만 스크롤한다. */
+body:has(.flow[data-step="sheet"]) .steps { color: var(--text-2); }
+#bottom-sheet { top: 9px; --sheet-focus: color-mix(in oklab, var(--brand-primary) 58%, white); }
+:root[data-theme="light"] #bottom-sheet { --sheet-focus: #5145ab; }
+#bottom-sheet .sbody { padding: 11px 14px 8px; gap: 8px; scroll-padding-block: 12px; overscroll-behavior: contain; }
+#bottom-sheet .two { flex: none; }
+#bottom-sheet .hint:not(.error), #bottom-sheet .module-desc { color: var(--text-2); }
+#bottom-sheet .hint { line-height: 1.47; word-break: keep-all; overflow-wrap: anywhere; }
+#bottom-sheet .hint.privacy { margin-inline: 3px; letter-spacing: -0.008em; }
+body:not(.setup) #bottom-sheet .stack, #bottom-sheet .card.modules {
+    background: var(--bg-2);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    box-shadow: var(--shadow-raised);
+    padding: 13px 14px;
+}
+body:not(.setup) #bottom-sheet .stack { align-self: start; gap: 12px; }
+#bottom-sheet .stack .install-only { border: none; background: none; box-shadow: none; padding: 0; gap: 5px; }
+#bottom-sheet .stack .shortcuts { flex-direction: row; flex-wrap: wrap; column-gap: 14px; margin-top: auto; }
+#label-options { width: 100%; }
+#bottom-sheet .cb { font-size: 12px; gap: 6px; }
+#bottom-sheet .input, #bottom-sheet .sqbtn {
+    height: 32px;
+    border: 1px solid color-mix(in oklab, var(--text-2) 70%, var(--bg-2));
+    border-radius: 9px;
+}
+#bottom-sheet .input { padding-inline: 9px; font-size: 13px; }
+#bottom-sheet .sqbtn { width: 34px; }
+#bottom-sheet #components-path { padding-inline: 8px; font-size: 12px; letter-spacing: -0.012em; }
+#bottom-sheet .sfoot { gap: 16px; padding: 10px 16px 13px; }
+#btn-back { font-size: 13px; gap: 8px; }
+#btn-back kbd { font: inherit; font-size: 11px; border: 1px solid var(--line-strong); padding: 1px 4px; border-radius: 5px; }
+#module-summary { color: var(--sheet-focus); font-size: 13px; font-weight: 700; }
+#bottom-sheet .sfoot:has(#install-error:not([hidden])) #module-summary { display: none; }
+#btn-install { padding-inline: 23px; min-width: 112px; background: linear-gradient(112deg, #5357ba, #6b43ab); }
+#bottom-sheet :is(button, .input, .list, .privacy):focus-visible,
+#bottom-sheet .cb input:focus-visible + .box, .module-card:has(input:focus-visible) {
+    outline: 2px solid var(--sheet-focus);
+    outline-offset: 2px;
+}
+#bottom-sheet .module-check input:focus-visible + .box { outline: none; }
+#bottom-sheet .box { border: 1px solid color-mix(in oklab, var(--text-2) 70%, var(--bg-2)); }
+#bottom-sheet input[type="checkbox"] { pointer-events: auto; cursor: inherit; z-index: 1; }
+#bottom-sheet input:checked + .box { border-color: var(--sheet-focus); }
+@media (forced-colors: active) {
+    #bottom-sheet input:checked + .box {
+        forced-color-adjust: none;
+        border-color: Highlight;
+        background: Highlight;
+    }
+    #bottom-sheet input:checked + .box path { stroke: HighlightText; }
+    #bottom-sheet .btn { border: 1px solid ButtonText; }
+    #steps b.cur { text-decoration: underline; text-underline-offset: 3px; }
+}
+
 .input {
     flex: 1;
     min-width: 0;
@@ -149,8 +204,8 @@ select.input option { background: var(--bg-2); color: var(--text-1); }
 .cb .t { display: flex; flex-direction: column; gap: 1px; }
 
 /* ── 게임 모듈 목록 (installer.js `loadModules`가 채운다) ── */
-.card.modules { min-height: 0; }
-.list { display: flex; flex-direction: column; gap: 6px; }
+.card.modules { gap: 7px; }
+.list { display: flex; flex-direction: column; gap: 7px; }
 .module-card {
     display: flex;
     align-items: center;
@@ -163,7 +218,7 @@ select.input option { background: var(--bg-2); color: var(--text-1); }
     transition: background var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 .module-card:hover { background: color-mix(in oklch, var(--bg-3), var(--brand-primary) 3%); }
-.module-card.selected { box-shadow: inset 0 0 0 1px var(--brand-shadow-light), var(--shadow-raised); background: color-mix(in oklch, var(--bg-3), var(--brand-primary) 5%); }
+.module-card:has(:checked) { border-color: var(--sheet-focus); background: color-mix(in oklch, var(--bg-3), var(--brand-primary) 8%); }
 .module-icon {
     width: 32px;
     height: 32px;
@@ -177,9 +232,9 @@ select.input option { background: var(--bg-2); color: var(--text-1); }
     box-shadow: var(--neu-up);
 }
 .module-icon img { width: 100%; height: 100%; object-fit: cover; }
-.module-info { flex: 1; min-width: 0; }
-.module-name { font-size: 13px; font-weight: 600; }
-.module-desc { font-size: 12px; color: var(--text-3); }
+.module-info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.module-name { display: block; font-size: 13px; font-weight: 700; }
+.module-desc { display: block; font-size: 12px; color: var(--text-3); }
 .module-extensions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
 .ext-badge { font-size: 11px; font-weight: 600; color: var(--brand-primary); background: var(--accent-soft); border-radius: var(--r-xs); padding: 0 6px; }
 .module-check { position: relative; flex: none; display: flex; }

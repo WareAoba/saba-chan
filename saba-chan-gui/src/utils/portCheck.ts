@@ -28,7 +28,7 @@ export function portHelpUrl(language?: string | null) {
     return `${SITE}${lang ? `/${lang}` : ''}/docs/server-management`;
 }
 
-/** 닫혔거나 공유기에 공인 주소가 없어 알려야 하는 결과인가 (확인 결과를 상세 위에 띄운다) */
+/** 접속 주소 상자에 해결 방법과 다시 확인 버튼을 표시할 결과인지 판정한다. */
 export const portCheckNeedsAttention = (report?: PortCheckReport | null) => [
     'closed',
     'cgnat',

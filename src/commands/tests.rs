@@ -12,7 +12,7 @@ fn input(name: &str, ty: &str, required: bool) -> CommandInput {
         default: None,
         min: None,
         max: None,
-        options: None,
+        ..Default::default()
     }
 }
 
@@ -28,7 +28,7 @@ fn field(name: &str, method: &str, inputs: Vec<CommandInput>) -> CommandField {
         risk: None,
         inputs,
         remote: true,
-        reply_pattern: None,
+        ..Default::default()
     }
 }
 
@@ -62,8 +62,7 @@ fn module() -> ModuleMetadata {
     .expect("minimal module.toml");
     meta.commands = Some(ModuleCommands {
         fields: vec![give, say, announce, weather, field("kickall", "dual", vec![]), field("odd", "ftp", vec![])],
-        hook: false,
-        failure_patterns: Vec::new(),
+        ..Default::default()
     });
     meta.command_aliases.insert(
         "say".into(),
@@ -202,8 +201,9 @@ fn instance_commands_come_after_module_commands_and_bind_like_them() {
             { "name": "lp-user-info", "label": "User info", "method": "console", "console_template": "lp user {user} info",
               "risk": "safe", "group": "LuckPerms",
               "inputs": [{ "name": "user", "type": "text", "required": true }] },
-            // 같은 이름(별명 포함)은 module.toml이 먼저다
-            { "name": "말", "label": "shadow", "method": "console", "console_template": "nope" },
+            // 인스턴스의 정식 이름이 정적 양식의 별명보다 먼저다. 같은 정식 이름이면 정적 양식을 쓴다.
+            { "name": "말", "label": "native", "method": "console", "console_template": "native {text}", "inputs":[{"name":"text"}] },
+            { "name": "SAY", "label": "shadow", "method": "console", "console_template": "nope" },
             { "name": "home", "label": "/home", "method": "rcon", "console_template": "home {args}",
               "inputs": [{ "name": "args", "type": "text", "required": false }] },
             // 모양이 틀린 항목은 건너뛴다
@@ -214,16 +214,32 @@ fn instance_commands_come_after_module_commands_and_bind_like_them() {
         ],
         "components": [{ "id": "LuckPerms", "kind": "paper" }],
     }));
-    assert_eq!(extra.fields.len(), 3);
+    assert_eq!(extra.fields.len(), 4);
     assert_eq!(extra.groups.get("lp-user-info").map(String::as_str), Some("LuckPerms"));
     assert_eq!(extra.components[0]["id"], "LuckPerms");
 
     let merged = with_instance_commands(&module(), &extra);
     let plan_with = |line: &str| plan(&merged, &Request::parse(line, &Value::Null));
-    assert_eq!(plan_with("lp-user-info Steve"), Ok(Plan::Console { line: "lp user Steve info".into() }));
+    assert_eq!(
+        plan_with("lp-user-info Steve"),
+        Ok(Plan::Console {
+            line: "lp user Steve info".into()
+        })
+    );
     assert_eq!(plan_with("home"), Ok(Plan::Console { line: "home".into() }));
-    assert_eq!(plan_with("home bed 2"), Ok(Plan::Console { line: "home bed 2".into() }));
-    assert_eq!(plan_with("말 hi"), plan(&module(), &Request::parse("말 hi", &Value::Null)));
+    assert_eq!(
+        plan_with("home bed 2"),
+        Ok(Plan::Console {
+            line: "home bed 2".into()
+        })
+    );
+    assert_eq!(
+        plan_with("말 hi"),
+        Ok(Plan::Console {
+            line: "native hi".into()
+        })
+    );
+    assert_eq!(plan_with("SAY hi"), Ok(Plan::Console { line: "say hi".into() }));
     assert_eq!(plan_with("lp-user-info").unwrap_err().code, "missing_argument");
 }
 
@@ -277,6 +293,189 @@ fn words_after_a_command_without_inputs_are_rejected() {
     let err = plan(&meta, &Request::parse("save-all now", &Value::Null)).unwrap_err();
     assert_eq!((err.code, err.rule), ("invalid_argument", Some("too_many")));
     assert!(plan(&meta, &Request::parse("save-all", &Value::Null)).is_ok());
+}
+
+fn command_contract() -> ModuleMetadata {
+    let mut meta = module();
+    let extra = InstanceCommands::parse(&json!({"commands": [
+        {"name":"move", "method":"console", "label":"Move", "console_template":"move {from} {to}",
+         "inputs":[{"name":"from","syntax":"quoted","required":true},{"name":"to","syntax":"quoted"}]},
+        {"name":"block","method":"module","label":"Block","inputs":[{"name":"user","required":true},{"name":"reason","syntax":"rest"}]},
+        {"name":"mode","method":"console","label":"Mode","console_template":"mode","inputs":[]},
+        {"name":"mode-set","method":"console","label":"Set","console_template":"mode set {value}",
+         "inputs":[{"name":"value","type":"integer","min":0,"max":20,"required":true}]},
+        {"name":"tag","method":"console","label":"Tag","console_template":"tag {id} {value} {scope}",
+         "inputs":[{"name":"id","pattern":"[A-Z]{2}","required":true},{"name":"value","syntax":"quoted","required":true},{"name":"scope"}]},
+        {"name":"message","method":"console","label":"Message","console_template":"message \"{text}\"","inputs":[{"name":"text"}]}
+    ]}));
+    meta.commands.as_mut().unwrap().fields.extend(extra.fields);
+    meta
+}
+
+#[test]
+fn contract_binds_quoted_arguments_without_rewriting_the_trailing_text() {
+    let meta = command_contract();
+    let line = |s| plan(&meta, &Request::parse(s, &Value::Null));
+    assert_eq!(
+        line(r#"block "A B" two   words"#),
+        Ok(Plan::Module {
+            command: "block".into(),
+            args: json!({"user":"A B","reason":"two   words"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        })
+    );
+    assert_eq!(
+        line(r#"move "A B" C"#),
+        Ok(Plan::Console {
+            line: r#"move "A B" "C""#.into()
+        })
+    );
+    assert_eq!(
+        line(r#"message "two words""#),
+        Ok(Plan::Console {
+            line: r#"message "two words""#.into()
+        })
+    );
+    assert_eq!(
+        line(r#"move "A B""#),
+        Ok(Plan::Console {
+            line: r#"move "A B""#.into()
+        })
+    );
+    assert!(line(r#"move "A B"#).is_err());
+    assert!(line("move A B C").is_err());
+    for value in ["two words", r#""two words""#] {
+        let req = Request::parse("tag", &json!({"id":"AA","value":value}));
+        assert_eq!(
+            plan(&meta, &req),
+            Ok(Plan::Console {
+                line: r#"tag AA "two words""#.into()
+            })
+        );
+    }
+}
+
+#[test]
+fn contract_rejects_unknown_keys_invalid_patterns_and_lossy_numbers() {
+    let meta = command_contract();
+    let bad = |name, args| plan(&meta, &Request::parse(name, &args)).unwrap_err();
+    assert_eq!(
+        bad("give", json!({"player":"A","item":"stone","amout":12}))
+            .field
+            .as_deref(),
+        Some("amout")
+    );
+    assert!(bad("mode", json!({"value":1})).field.is_some());
+    assert!(bad("tag", json!({"id":"XAA","value":"test"})).field.is_some());
+    for n in [json!(1.5), json!("1.5"), json!(-1), json!(21), json!(true)] {
+        assert_eq!(bad("mode-set", json!({"value":n})).field.as_deref(), Some("value"));
+    }
+    assert_eq!(bad("say hello\nanother", Value::Null).rule, Some("line_break"));
+}
+
+#[test]
+fn contract_uses_declared_subcommands_and_never_retries_invalid_values_as_raw() {
+    let meta = command_contract();
+    let line = |s| plan(&meta, &Request::parse(s, &Value::Null));
+    assert_eq!(
+        line("mode set 4"),
+        Ok(Plan::Console {
+            line: "mode set 4".into()
+        })
+    );
+    assert_eq!(line("mode set 4"), line("mode-set 4"));
+    assert!(line("mode set 90").is_err());
+    assert!(line("mode setUnknown 4").is_err());
+    assert_eq!(
+        line("custom nested  a  b"),
+        Ok(Plan::Raw {
+            line: "custom nested  a  b".into()
+        })
+    );
+}
+
+#[test]
+fn contract_loads_typed_inputs_and_visibility_without_losing_metadata() {
+    let manifest = r#"
+[module]
+schema_version = 2
+name = "game"
+version = "1.0.0"
+entry = "lifecycle.py"
+[[settings.fields]]
+name = "flavor"
+label = "Flavor"
+type = "text"
+default = "basic"
+[commands]
+hook = true
+watch_paths = ["addons"]
+unchanged_patterns = ['^unchanged$']
+[[commands.fields]]
+name = "place"
+label = "Place"
+method = "console"
+versions = ">=2"
+disabled_when = { field = "flavor", equals = "basic" }
+console_template = "place {tile} {count}"
+sensitive = true
+inputs = [{name="tile", syntax="word", pattern="[A-Za-z ]+"}, {name="count", type="integer"}]
+"#;
+    let parse = crate::module_loader::parse_module_toml;
+    let data = serde_json::to_value(parse(manifest).unwrap().commands.unwrap()).unwrap();
+    assert_eq!(data["watch_paths"], json!(["addons"]));
+    assert_eq!(data["fields"][0]["disabled_when"]["field"], "flavor");
+    assert_eq!(data["fields"][0]["inputs"][0]["syntax"], "word");
+    for (before, after) in [
+        ("addons", "../outside"),
+        (">=2", "invalid"),
+        ("[A-Za-z ]+", "("),
+        ("word", "rest"),
+        ("word", "typo"),
+        ("field = \"flavor\"", "field = \"missing\""),
+    ] {
+        assert!(parse(&manifest.replace(before, after)).is_err(), "{after}");
+    }
+}
+
+#[test]
+fn contract_colliding_aliases_never_choose_a_random_command() {
+    let mut meta = module();
+    meta.command_aliases
+        .entry("give".into())
+        .or_default()
+        .aliases
+        .push("말".into());
+    assert!(find(&meta, "말").is_none());
+    assert!(plan(&meta, &Request::parse("말 Alex stone", &Value::Null)).is_err());
+}
+
+#[test]
+fn contract_native_forms_match_all_fixed_words_before_sending() {
+    let mut meta = command_contract();
+    let mut f = field("group-info", "console", vec![input("name", "text", true)]);
+    f.console_template = Some("group user {name} info".into());
+    meta.commands.as_mut().unwrap().fields.push(f);
+    let line = |s| plan(&meta, &Request::parse(s, &Value::Null));
+    assert_eq!(line("group user Alex info"), line("group-info Alex"));
+    assert_eq!(
+        line("group user Alex delete"),
+        Ok(Plan::Raw {
+            line: "group user Alex delete".into()
+        })
+    );
+}
+
+#[test]
+fn contract_hides_the_values_of_invalid_sensitive_arguments() {
+    let mut meta = module();
+    let mut login = field("login", "console", vec![input("code", "password", true)]);
+    login.console_template = Some(r#"login "{code}""#.into());
+    meta.commands.as_mut().unwrap().fields.push(login);
+    let e = plan(&meta, &Request::parse("login", &json!({"code":"SYNTHETIC\"VALUE"}))).unwrap_err();
+    assert!(!e.body().to_string().contains("SYNTHETIC"));
 }
 
 mod properties {
@@ -350,10 +549,19 @@ fn command_lines_read_like_the_shared_fixture() {
     for c in fixture["commands"].as_array().unwrap() {
         if let Some(aliases) = c["aliases"].as_array() {
             let aliases = aliases.iter().filter_map(Value::as_str).map(str::to_string).collect();
-            meta.command_aliases.insert(c["name"].as_str().unwrap().into(), CommandAliasInfo { aliases, description: None });
+            meta.command_aliases.insert(
+                c["name"].as_str().unwrap().into(),
+                CommandAliasInfo {
+                    aliases,
+                    description: None,
+                },
+            );
         }
     }
-    meta.commands = Some(ModuleCommands { fields, hook: false, failure_patterns: Vec::new() });
+    meta.commands = Some(ModuleCommands {
+        fields,
+        ..Default::default()
+    });
 
     for case in fixture["lines"].as_array().unwrap() {
         let line = case["line"].as_str().unwrap();

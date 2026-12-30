@@ -14,7 +14,12 @@ pub async fn run_command(ctx: &Ctx, a: RunArgs) -> Result<()> {
             let items: Vec<String> = cat
                 .commands
                 .iter()
-                .map(|c| format!("{}  {}", c.label, output::dim(&c.usage())))
+                .map(|c| {
+                    let status = c
+                        .unavailable()
+                        .unwrap_or_else(|| crate::i18n::t(&format!("run.risk.{}", c.risk.key())));
+                    format!("[{}] {}  {}  {status}", c.section(), c.label, output::dim(&c.usage()))
+                })
                 .collect();
             match ctx.ask.select(&t!("run.pick", name = sv.name), &items, 0)? {
                 Some(i) => cat.commands[i].name.clone(),
@@ -25,22 +30,108 @@ pub async fn run_command(ctx: &Ctx, a: RunArgs) -> Result<()> {
     exec(ctx, &sv, &cat, &name, &a.args).await
 }
 
-/// 콘솔에 친 한 줄. 정의된 명령이면 인자를 나눠 묶고, 아니면 친 그대로 보낸다
-/// (따옴표·JSON이 든 게임 명령을 다시 이어 붙이면 모양이 바뀐다)
-pub async fn exec_line(ctx: &Ctx, sv: &Server, cat: &Catalog, text: &str) -> Result<()> {
-    let words = shlex::split(text).unwrap_or_else(|| text.split_whitespace().map(str::to_string).collect());
-    let name = words.first().map(String::as_str).unwrap_or_default();
-    if cat.find(name).is_none() && cat.accepts_raw() {
-        let r = ctx.api.command(&sv.id, text, Value::Null).await?;
-        return finish(ctx, &r);
+/// 양식으로 해석할 수 없는 원문과 명시적인 :raw 입력은 따옴표와 공백을 보존한다.
+pub async fn exec_line(ctx: &Ctx, sv: &Server, cat: &mut Catalog, text: &str) -> Result<()> {
+    // 붙어 있는 동안 서버가 다시 켜지거나 설정이 바뀐다. 입력할 때만 목록을 갱신한다.
+    if ctx.attached {
+        *cat = catalog_for_server(ctx, sv).await?;
     }
-    let (name, rest) = words.split_first().map(|(n, r)| (n.clone(), r.to_vec())).unwrap_or_default();
-    exec(ctx, sv, cat, &name, &rest).await
+    let text = text.trim_start();
+    if let Some(raw) = text.strip_prefix(":raw ") {
+        return raw_line(ctx, sv, cat, raw, Route::Console).await;
+    }
+    if let Some(search) = text
+        .strip_prefix(":commands")
+        .filter(|tail| tail.is_empty() || tail.starts_with(' '))
+    {
+        let mut filtered = cat.clone();
+        filtered.commands.retain(|c| c.matches(search.trim()));
+        return print_commands(ctx, &sv.module, &filtered);
+    }
+    if let Some(def) = cat.subcommand(text) {
+        return inline_form(ctx, sv, def, text).await;
+    }
+    let first = text.split_whitespace().next().unwrap_or_default();
+    let Some(def) = cat.resolve(first)? else {
+        if cat.accepts_raw() {
+            return raw_line(ctx, sv, cat, text, Route::Console).await;
+        }
+        return exec(ctx, sv, cat, first, &[]).await;
+    };
+    let tail = text.trim_start()[first.len()..].trim_start();
+    let named = tail.split_whitespace().any(|w| {
+        w.split_once('=')
+            .is_some_and(|(key, _)| def.inputs.iter().any(|i| i.name.eq_ignore_ascii_case(key)))
+    });
+    // 선언된 인용 규칙과 꼬리 문자열은 데몬이 한 번만 해석한다.
+    if !tail.is_empty() && !named && def.inputs.iter().any(|i| i.syntax.is_some()) {
+        let line = format!("{} {tail}", def.name);
+        return inline_form(ctx, sv, def, &line).await;
+    }
+    let words = crate::shell::split(tail).ok_or_else(|| usage(t!("shell.bad_quotes")))?;
+    exec(ctx, sv, cat, &def.name, &words).await
+}
+
+async fn inline_form(ctx: &Ctx, sv: &Server, def: &Command, line: &str) -> Result<()> {
+    ready(def)?;
+    confirm(ctx, sv, def)?;
+    finish(
+        ctx,
+        ctx.api.command(&sv.id, "form", line, Value::Null).await,
+        def.sensitive,
+    )
+}
+
+fn ready(def: &Command) -> Result<()> {
+    match def.unavailable() {
+        Some(reason) => Err(CliError::Failed(format!("{} · {reason}", def.label)).into()),
+        None => Ok(()),
+    }
+}
+
+fn confirm(ctx: &Ctx, sv: &Server, def: &Command) -> Result<()> {
+    if def.risk == Risk::Danger {
+        ctx.ask
+            .ensure(&t!("run.confirm_danger", label = def.label, name = sv.name))?;
+    }
+    Ok(())
+}
+
+enum Route {
+    Console,
+    Stdin,
+    Rcon,
+}
+
+async fn raw_line(ctx: &Ctx, sv: &Server, cat: &Catalog, line: &str, route: Route) -> Result<()> {
+    if !cat.accepts_raw() && matches!(route, Route::Console) {
+        return Err(CliError::Failed(t!("run.reason.no_command_path")).into());
+    }
+    if let Some(def) = cat
+        .subcommand(line)
+        .or_else(|| cat.raw_matches(line).max_by_key(|c| c.risk))
+    {
+        confirm(ctx, sv, def)?;
+    }
+    let sensitive = cat.raw_matches(line).any(|c| c.sensitive);
+    let reply = match route {
+        Route::Console => ctx.api.command(&sv.id, "console", line, Value::Null).await,
+        Route::Stdin => ctx.api.stdin(&sv.id, line).await,
+        Route::Rcon => ctx.api.rcon(&sv.id, line).await,
+    };
+    finish(ctx, reply, sensitive)
 }
 
 /// 명령 하나 실행 (콘솔 입력에서도 쓴다)
 pub async fn exec(ctx: &Ctx, sv: &Server, cat: &Catalog, name: &str, words: &[String]) -> Result<()> {
-    let Some(def) = cat.find(name) else {
+    let Some(def) = cat.resolve(name)? else {
+        let line = std::iter::once(name.to_owned())
+            .chain(words.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Some(sub) = cat.subcommand(&line) {
+            return inline_form(ctx, sv, sub, &line).await;
+        }
         if !cat.accepts_raw() {
             let found = resolve::find(&cat.names(), name, |n| vec![n.clone()], |n| n.clone());
             let suggestions = match found {
@@ -55,39 +146,69 @@ pub async fn exec(ctx: &Ctx, sv: &Server, cat: &Catalog, name: &str, words: &[St
             }
             .into());
         }
-        // 정의에 없는 명령은 한 줄 그대로 (데몬이 콘솔로 보낸다)
-        let line = std::iter::once(name.to_string())
-            .chain(words.iter().cloned())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let r = ctx.api.command(&sv.id, &line, Value::Null).await?;
-        return finish(ctx, &r);
+        return raw_line(ctx, sv, cat, &line, Route::Console).await;
     };
+    ready(def)?;
     let (mut args, missing) = def.bind(words).map_err(usage)?;
     for input in missing {
         let v = ask_input(&ctx.ask, def, &input)?;
         args.insert(input.name.clone(), input.coerce(v).map_err(usage)?);
     }
-    if def.risk == Risk::Danger {
-        ctx.ask
-            .ensure(&t!("run.confirm_danger", label = def.label, name = sv.name))?;
-    }
-    let r = ctx.api.command(&sv.id, &def.name, Value::Object(args)).await?;
-    finish(ctx, &r)
+    confirm(ctx, sv, def)?;
+    finish(
+        ctx,
+        ctx.api.command(&sv.id, "form", &def.name, Value::Object(args)).await,
+        def.sensitive,
+    )
 }
 
-/// 명령 답을 보이고, 서버가 거절한 명령(모듈 `failure_patterns`에 맞은 답, 데몬이 싣는 `rejected {reason}`)이면 실패로 끝낸다.
-/// 사람용 출력에는 서버 답을 먼저 보인다. `--json`은 실패 문서 하나만 낸다
-fn finish(ctx: &Ctx, r: &Value) -> Result<()> {
-    let Some(rejected) = r.get("rejected") else {
-        print_result(ctx, r);
-        return Ok(());
+/// 확인되지 않은 응답을 완료로 표시하지 않는다. 실패한 JSON도 민감한 입력을 돌려주지 않는다.
+fn finish(ctx: &Ctx, reply: Result<Value>, sensitive: bool) -> Result<()> {
+    let mut r = match reply {
+        Ok(body) => body,
+        Err(mut err) => {
+            if let Some(CliError::Api { message, body, .. }) = err.downcast_mut::<CliError>() {
+                if sensitive || body["sensitive"] == true {
+                    redact(body);
+                    *message = t!("run.failed");
+                }
+                if body["outcome"] == "sent" || body.pointer("/data/outcome").is_some_and(|v| v == "unknown") {
+                    *message = t!("run.sent");
+                }
+            }
+            return Err(err);
+        }
     };
-    if !ctx.out.json {
-        print_result(ctx, r);
+    if sensitive || r["sensitive"] == true {
+        redact(&mut r);
     }
-    let reason = rejected.get("reason").and_then(Value::as_str).filter(|s| !s.trim().is_empty());
-    Err(CliError::Failed(reason.map_or_else(|| t!("run.rejected"), str::to_string)).into())
+    if r["outcome"] == "rejected" || !r["rejected"].is_null() {
+        let reason = r
+            .pointer("/rejected/reason")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty());
+        return Err(CliError::Failed(reason.map_or_else(|| t!("run.rejected"), str::to_string)).into());
+    }
+    if r["outcome"] == "failed" {
+        return Err(CliError::Failed(t!("run.failed")).into());
+    }
+    print_result(ctx, &r);
+    Ok(())
+}
+
+fn redact(body: &mut Value) {
+    if let Some(map) = body.as_object_mut() {
+        map.retain(|k, _| {
+            matches!(
+                k.as_str(),
+                "success" | "error_code" | "protocol" | "outcome" | "rejected"
+            )
+        });
+        if map.contains_key("rejected") {
+            map.insert("rejected".into(), json!({"reason":null}));
+        }
+        map.insert("sensitive".into(), Value::Bool(true));
+    }
 }
 
 /// 시작·재시작 답의 `port_moved: [{field, from, to}]` → 알릴 줄
@@ -148,7 +269,7 @@ pub(super) fn api_code(e: &anyhow::Error) -> Option<&str> {
 
 pub(super) fn ask_input(ask: &crate::prompt::Prompt, def: &Command, input: &Input) -> Result<Value> {
     let missing = || usage(t!("run.missing_arg", label = input.label, usage = def.usage()));
-    if !input.options.is_empty() {
+    if !def.hides(input) && !input.options.is_empty() {
         return match ask.select(&input.label, &input.options, 0)? {
             Some(i) => Ok(Value::String(input.options[i].clone())),
             None => Err(missing()),
@@ -158,8 +279,8 @@ pub(super) fn ask_input(ask: &crate::prompt::Prompt, def: &Command, input: &Inpu
         Some(p) => format!("{} {}", input.label, output::dim(&format!("({})", p))),
         None => input.label.clone(),
     };
-    // 비밀번호 칸은 화면에 보이지 않게 묻는다
-    let answer = if input.kind == "password" {
+    // 별도의 비밀번호 칸이 없는 민감 명령은 입력 전체를 가린다.
+    let answer = if def.hides(input) {
         ask.secret(&prompt)?.filter(|v| !v.is_empty())
     } else {
         ask.text(&prompt, None, false)?
@@ -183,11 +304,22 @@ pub(super) fn sync_failure(r: &Value) -> Option<String> {
 
 /// 명령 응답을 사람이 읽게: 문자열 → 그대로, 객체 배열 → 표, 객체 → 이름: 값
 pub fn print_result(ctx: &Ctx, r: &Value) {
-    // 콘솔에 붙어 있으면 stdin 답은 콘솔 줄로 이미 보인다
-    if ctx.attached && !ctx.out.json && s(r, "protocol") == "stdin" {
-        return;
-    }
     ctx.out.data(r, |r| {
+        let status = match s(r, "outcome") {
+            "confirmed" => Some(t!("run.confirmed")),
+            "unchanged" => Some(t!("run.unchanged")),
+            "sent" => Some(t!("run.sent")),
+            _ => None,
+        };
+        if let Some(line) = &status {
+            say!("{}", line);
+        }
+        if r["sensitive"] == true || ctx.attached && s(r, "protocol") == "stdin" {
+            if status.is_none() && r["sensitive"] == true {
+                say!("{}", t!("run.sent"));
+            }
+            return;
+        }
         // 데몬이 정리한 결과(값으로 답한 조회): 앱·디스코드와 같은 내용
         if let Some(output) = r.get("output").filter(|o| o.is_object()) {
             print_output(output);
@@ -210,7 +342,8 @@ pub fn print_result(ctx: &Ctx, r: &Value) {
         });
         match data.filter(|_| !empty_reply) {
             Some(d) => print_value(d),
-            None => say!("{} {}", console::style("✓").green().bold(), t!("run.sent")),
+            None if status.is_none() => say!("{}", t!("run.sent")),
+            None => {}
         }
     });
 }
@@ -293,9 +426,12 @@ pub fn print_value(v: &Value) {
     }
 }
 
-pub(super) async fn commands(ctx: &Ctx, query: Option<&str>) -> Result<()> {
+pub(super) async fn commands(ctx: &Ctx, query: Option<&str>, search: Option<&str>) -> Result<()> {
     let sv = resolve::server(ctx, query).await?;
-    let cat = catalog_for_server(ctx, &sv).await?;
+    let mut cat = catalog_for_server(ctx, &sv).await?;
+    if let Some(query) = search {
+        cat.commands.retain(|c| c.matches(query));
+    }
     print_commands(ctx, &sv.module, &cat)
 }
 
@@ -306,36 +442,57 @@ pub fn print_commands(ctx: &Ctx, module: &str, cat: &Catalog) -> Result<()> {
         .map(|c| {
             json!({
                 "name": c.name, "label": c.label, "description": c.description, "risk": c.risk.key(),
-                "method": c.method, "aliases": c.aliases, "usage": c.usage(), "extension": c.extension,
+                "method": c.method, "transport": c.transport, "aliases": c.aliases, "usage": c.usage(), "extension": c.extension,
+                "ready": c.ready, "reason": c.reason, "group": c.group, "sensitive": c.sensitive,
+                "source": if c.extension.is_some() { "extension" } else { "module" },
+                "console_heads": c.console_heads, "console_template": c.console_template,
                 "inputs": c.inputs.iter().map(|i| json!({
                     "name": i.name, "label": i.label, "type": i.kind, "required": i.required,
-                    "default": i.default, "options": i.options, "min": i.min, "max": i.max,
+                    "default": i.default.as_ref().filter(|_| !c.sensitive), "options": i.options, "min": i.min, "max": i.max,
+                    "syntax": i.syntax, "pattern": i.pattern, "placeholder": i.placeholder,
                 })).collect::<Vec<_>>(),
             })
         })
         .collect();
-    let v = json!({ "module": module, "accepts_raw": cat.accepts_raw(), "commands": v });
+    let v = json!({ "module": module, "accepts_raw": cat.accepts_raw(), "console": cat.accepts_raw(), "commands": v });
     ctx.out.data(&v, |_| {
         if cat.commands.is_empty() {
             say!("{}", output::dim(&t!("run.no_commands")));
         } else {
-            let mut t = output::table(&[t!("col.command"), t!("col.what"), t!("col.aliases")]);
+            let mut groups = std::collections::BTreeMap::new();
             for c in &cat.commands {
-                let mut usage = c.usage();
-                if c.risk == Risk::Danger {
-                    usage.push_str(&console::style(" ⚠").red().to_string());
-                }
-                let mut what = if c.description.is_empty() || c.description == c.label {
-                    c.label.clone()
-                } else {
-                    format!("{} — {}", c.label, c.description)
-                };
-                if let Some(ext) = &c.extension {
-                    what.push_str(&output::dim(&format!("  [{}]", ext)));
-                }
-                t.add_row(vec![usage, what, output::dim(&c.aliases.join(", "))]);
+                groups
+                    .entry(c.group.as_ref().or(c.extension.as_ref()))
+                    .or_insert_with(Vec::new)
+                    .push(c);
             }
-            output::print_table(t);
+            for commands in groups.values() {
+                output::heading(&commands[0].section());
+                let mut table = output::table(&[
+                    t!("col.command"),
+                    t!("col.what"),
+                    t!("col.aliases"),
+                    t!("run.risk_label"),
+                ]);
+                for c in commands {
+                    let mut what = if c.description.is_empty() || c.description == c.label {
+                        c.label.clone()
+                    } else {
+                        format!("{} — {}", c.label, c.description)
+                    };
+                    if let Some(reason) = c.unavailable() {
+                        what.push_str(&format!(" · {reason}"));
+                    }
+                    let risk = crate::i18n::t(&format!("run.risk.{}", c.risk.key()));
+                    let risk = match c.risk {
+                        Risk::Safe => risk,
+                        Risk::Caution => console::style(risk).yellow().to_string(),
+                        Risk::Danger => console::style(format!("⚠ {risk}")).red().to_string(),
+                    };
+                    table.add_row(vec![c.usage(), what, output::dim(&c.aliases.join(", ")), risk]);
+                }
+                output::print_table(table);
+            }
         }
         if cat.accepts_raw() {
             say!();
@@ -347,9 +504,8 @@ pub fn print_commands(ctx: &Ctx, module: &str, cat: &Catalog) -> Result<()> {
 
 pub(super) async fn send(ctx: &Ctx, query: &str, line: &str) -> Result<()> {
     let sv = resolve::server(ctx, Some(query)).await?;
-    let r = ctx.api.stdin(&sv.id, line).await?;
-    print_result(ctx, &r);
-    Ok(())
+    let cat = catalog_for_server(ctx, &sv).await?;
+    raw_line(ctx, &sv, &cat, line, Route::Stdin).await
 }
 
 pub(super) async fn chat(ctx: &Ctx, query: &str, name: &str, text: &str) -> Result<()> {
@@ -361,23 +517,25 @@ pub(super) async fn chat(ctx: &Ctx, query: &str, name: &str, text: &str) -> Resu
 
 pub(super) async fn rcon(ctx: &Ctx, query: &str, line: &str) -> Result<()> {
     let sv = resolve::server(ctx, Some(query)).await?;
-    let r = ctx.api.rcon(&sv.id, line).await?;
-    print_result(ctx, &r);
-    Ok(())
+    let cat = catalog_for_server(ctx, &sv).await?;
+    raw_line(ctx, &sv, &cat, line, Route::Rcon).await
 }
 
 pub(super) async fn players(ctx: &Ctx, query: Option<&str>) -> Result<()> {
     let sv = resolve::server(ctx, query).await?;
     let r = ctx.api.players(&sv.id).await?;
     ctx.out.data(&r, |r| {
-        let online = r.get("online").and_then(Value::as_u64).unwrap_or(0);
-        let count = match r.get("max").and_then(Value::as_u64) {
-            Some(max) => format!("{online}/{max}"),
-            None => online.to_string(),
+        let (names, missing) = output::player_names(r);
+        let online = r["online"].as_u64().filter(|n| *n >= names.len() as u64);
+        let count = match (online, r["max"].as_u64()) {
+            (Some(n), Some(max)) => format!("{n}/{max}"),
+            (Some(n), None) => n.to_string(),
+            _ => "?".to_string(),
         };
         output::heading(&t!("players.title", server = sv.name, count = count));
-        let names: Vec<&str> = r.get("players").and_then(Value::as_array).into_iter().flatten().map(|p| s(p, "name")).filter(|n| !n.is_empty()).collect();
-        if names.is_empty() && online == 0 {
+        if let Some(note) = missing {
+            say!("{}", output::dim(&note));
+        } else if names.is_empty() {
             say!("{}", output::dim(&t!("players.none")));
         }
         for n in names {

@@ -367,6 +367,7 @@ export function UpdatePill() {
                 onClick={onPillClick}
                 icon={pillIcon(drawn)}
                 label={t(LABEL_KEYS[drawn])}
+                data-tooltip={t(LABEL_KEYS[drawn])}
                 after={popover}
             />
             {dialog}

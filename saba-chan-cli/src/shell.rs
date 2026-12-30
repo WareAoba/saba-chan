@@ -19,7 +19,7 @@ pub struct ShellHelper {
     /// "server start" 같은 명령 경로
     paths: Vec<String>,
     /// 어디서나 채울 수 있는 단어 (서버·모듈 이름, 게임 명령)
-    words: Vec<String>,
+    pub(crate) words: Vec<String>,
 }
 
 impl ShellHelper {
@@ -164,7 +164,9 @@ pub async fn run(ctx: &Ctx) -> Result<()> {
         if text.is_empty() {
             continue;
         }
-        let _ = rl.add_history_entry(text);
+        if command_preview(text).is_none() {
+            let _ = rl.add_history_entry(text);
+        }
         if matches!(text, "exit" | "quit" | "q" | "종료" | "나가기") {
             break;
         }
@@ -196,6 +198,20 @@ pub async fn run(ctx: &Ctx) -> Result<()> {
     }
     tell!("{}", crate::output::dim(&t!("shell.bye")));
     Ok(())
+}
+
+/// 최상위 셸은 대상 서버의 양식을 아직 모른다. 서버 명령의 인자는 이력과 제목에 남기지 않는다.
+pub fn command_preview(text: &str) -> Option<String> {
+    let words = split(text).unwrap_or_else(|| text.split_whitespace().map(str::to_owned).collect());
+    let index = words
+        .iter()
+        .position(|w| matches!(w.as_str(), "run" | "exec" | "send" | "rcon"))?;
+    let command = words.get(index + 2)?;
+    let head = command.split_whitespace().next()?;
+    if words.len() == index + 3 && head == command {
+        return None;
+    }
+    Some(format!("{} {head} ••••", words[..index + 2].join(" ")))
 }
 
 /// 명령 줄을 낱말로 나눈다 (셸·TUI 명령 줄). 따옴표가 맞지 않으면 None.

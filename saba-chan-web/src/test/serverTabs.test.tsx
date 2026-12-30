@@ -43,6 +43,32 @@ describe('웹 서버 탭', () => {
     beforeAll(() => initI18n('en'));
     beforeEach(() => useData.setState({ modules: asModules([minecraft]), modulesLoaded: true }));
 
+    it('좁은 화면에서도 모든 서버 탭에 접근하고, 고른 탭은 너비가 바뀌어도 표시한다', async () => {
+        vi.stubGlobal('innerWidth', 320);
+        try {
+            const server = asServer({ id: 's1', name: 'MC', module: 'minecraft', status: 'running' });
+            await act(async () => render(<ServerDetail api={apiWith()} server={server} />));
+            expect(tabNames()).toEqual(['Console', 'Commands', 'Settings']);
+            const more = screen.getByRole('button', { name: /Server menu/ });
+            fireEvent.keyDown(more, { key: 'Enter' });
+            const extra = await screen.findAllByRole('menuitem');
+            expect(extra.map((item) => item.textContent)).toEqual(['Saba-chan', 'Backups', 'Discord', 'Info']);
+            expect(document.activeElement).toBe(extra[0]);
+            await act(async () => fireEvent.click(extra[3]));
+            expect(screen.getByRole('tab', { selected: true }).textContent).toBe('Info');
+            vi.stubGlobal('innerWidth', 390);
+            act(() => window.dispatchEvent(new Event('resize')));
+            expect(tabNames()).toEqual(['Console', 'Commands', 'Settings', 'Info']);
+            vi.stubGlobal('innerWidth', 980);
+            act(() => window.dispatchEvent(new Event('resize')));
+            expect(tabNames()).toHaveLength(7);
+            expect(screen.getByRole('tab', { selected: true }).textContent).toBe('Info');
+            expect(screen.queryByRole('button', { name: /Server menu/ })).toBeNull();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('앱과 같은 이름·순서 (기록 탭은 PC에만 있어 빼고, 플레이어·점검 탭은 없다)', async () => {
         const server = asServer({ id: 's1', name: 'MC', module: 'minecraft', status: 'stopped' });
         await act(async () => render(<ServerDetail api={apiWith()} server={server} />));
@@ -77,6 +103,7 @@ describe('웹 서버 탭', () => {
         await act(async () => render(<ServerDetail api={apiWith({ instancePlayers })} server={server} />));
         await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Players 2/10' })));
         expect(screen.getByText('Players 2')).toBeTruthy();
+        expect(screen.getByText('2 online · names unavailable')).toBeTruthy();
         expect(screen.queryByText('Nobody online')).toBeNull();
         await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh' })));
         expect(screen.getByText('Nobody online')).toBeTruthy();

@@ -126,9 +126,7 @@ fn module_info(
     let unsupported_reason = m.metadata.unsupported_on(std::env::consts::OS, std::env::consts::ARCH).map(str::to_string);
     let mut meta = std::sync::Arc::unwrap_or_clone(m.metadata);
     crate::chat::api::push_words(&mut meta.module_aliases, localized.module.into_iter());
-    for (cmd, words) in localized.commands {
-        crate::chat::api::push_words(&mut meta.command_aliases.entry(cmd).or_default().aliases, words.into_iter());
-    }
+    meta.command_aliases = crate::commands::aliases(&meta, localized.commands, &[]);
     ModuleInfo {
         platforms: meta.platforms,
         architectures: meta.architectures,

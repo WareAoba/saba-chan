@@ -252,6 +252,7 @@ impl LogBuffer {
 /// 데몬이 콘솔을 쥔 서버 프로세스
 pub struct ManagedProcess {
     stdin_tx: mpsc::Sender<StdinLine>,
+    pub(crate) reply_gate: Mutex<()>,
     log_buffer: Arc<Mutex<LogBuffer>>,
     pub pid: u32,
     running_rx: watch::Receiver<bool>,
@@ -468,6 +469,7 @@ impl ManagedProcess {
 
         Ok(Self {
             stdin_tx,
+            reply_gate: Mutex::new(()),
             log_buffer,
             pid,
             running_rx,
@@ -490,6 +492,11 @@ impl ManagedProcess {
     /// (그대로 보내면 서버가 두 번째 명령으로 읽는다).
     /// 서버가 입력을 읽지 않아 대기열이 차면 기다리지 않고 실패한다: 호출하는 쪽이 데몬 락을 쥐고 있을 수 있다
     pub async fn send_command(&self, command: &str) -> Result<()> {
+        self.send_command_as(command, command.trim_end_matches(['\r', '\n']))
+            .await
+    }
+
+    pub(crate) async fn send_command_as(&self, command: &str, display: &str) -> Result<()> {
         let command = command.trim_end_matches(['\r', '\n']);
         if crate::commands::has_line_break(command) {
             anyhow::bail!("command must be a single line");
@@ -504,7 +511,7 @@ impl ManagedProcess {
             // 이 뒤에 요청이 취소돼도 명령 기록은 남는다. 거절된 명령은 되풀이로 등록하지 않는다.
             log.expect_echo(command);
             let origin = crate::audit::current();
-            let mut line = LogLine::new(LogSource::Input, command.to_string(), LogLevel::Info);
+            let mut line = LogLine::new(LogSource::Input, display.to_string(), LogLevel::Info);
             line.by = Some(InputBy { source: origin.source, user_name: origin.user_name });
             log.record(line, None);
         }
@@ -602,6 +609,7 @@ impl ManagedProcess {
 
         Ok(Self {
             stdin_tx,
+            reply_gate: Mutex::new(()),
             log_buffer,
             pid,
             running_rx,
@@ -717,6 +725,7 @@ impl ManagedProcess {
 
         Self {
             stdin_tx,
+            reply_gate: Mutex::new(()),
             log_buffer,
             pid,
             running_rx,

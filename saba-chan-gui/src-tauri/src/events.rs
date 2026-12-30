@@ -1,7 +1,7 @@
 //! 데몬 이벤트 스트림(GET /api/events, SSE)과 업데이트 알림 확인
 //!
 //! 연결 하나를 유지하고 받은 이벤트를 `events:message`({id, type, data})로 넘긴다.
-//! 끊기면 마지막 번호(Last-Event-ID)로 3초 뒤 다시 붙는다. 놓친 건이 있으면 데몬이 `resync`를 보낸다.
+//! 끊기면 마지막 번호(Last-Event-ID)로 3초 뒤 다시 붙는다. 번호가 없을 때만 셸이 데몬 대신 `resync`를 보낸다.
 //! 아무것도 오지 않은 채 `EVENTS_IDLE`이 지나면 반쯤 끊긴 연결(원격 중계·절전 복귀)로 보고 다시 붙는다.
 //! 붙었는지(`live`)를 알려 화면이 붙지 못하는 동안 폴링으로 메우게 한다.
 //! 원격 데몬을 고른 동안에는 이 PC 데몬에도 따로 붙어 중대 알림을 놓치지 않는다 (`Feed`).
@@ -123,7 +123,7 @@ pub fn events_request(client: &DaemonClient, source: Option<&str>) -> reqwest::R
 }
 
 /// 멈출 때까지 스트림을 유지한다. `emit`은 이벤트와 그 이벤트를 낸 데몬(None = 이 PC)을 받는다.
-/// `live`는 붙을 때마다 붙었는지(200을 받았는지)를 받는다. 붙지 못하는 동안 다시 시도할 때마다 false가 온다
+/// `live`는 연결 시 true, 연결 실패와 스트림 끊김에 false를 받는다. 대상 전환과 종료는 끊김이 아니다
 pub async fn run_event_stream<F: Fn(SseEvent, Option<&str>), L: Fn(bool)>(
     client: Arc<DaemonClient>,
     stop: Arc<AtomicBool>,
@@ -131,20 +131,25 @@ pub async fn run_event_stream<F: Fn(SseEvent, Option<&str>), L: Fn(bool)>(
     emit: F,
     live: L,
 ) {
-    let mut last_id: Option<u64> = None;
+    struct Retry {
+        source: Option<String>,
+        last_id: Option<u64>,
+    }
+    let mut retry: Option<Retry> = None;
     // 다룰 데몬이 바뀌어 붙을 데몬이 달라지면 끊고 바로 새 대상에 붙는다. 번호는 데몬마다 따로라 처음부터 받는다
     let mut target = client.watch_target();
-    while !stop.load(Ordering::SeqCst) {
-        let mut switched = false;
+    'connect: while !stop.load(Ordering::SeqCst) {
         let Some(source) = feed.source(client.target()) else {
             // 이 PC를 골랐다: 고른 스트림이 이 PC의 것을 받는다
             tokio::select! {
                 _ = tokio::time::sleep(EVENTS_RETRY) => {}
                 _ = target.changed() => {}
             }
-            last_id = None;
+            retry = None;
             continue;
         };
+        let previous = retry.take().filter(|r| r.source == source);
+        let mut last_id = previous.as_ref().and_then(|r| r.last_id);
         let mut req = events_request(&client, source.as_deref());
         if let Some(id) = last_id {
             req = req.header("Last-Event-ID", id.to_string());
@@ -154,21 +159,34 @@ pub async fn run_event_stream<F: Fn(SseEvent, Option<&str>), L: Fn(bool)>(
         tokio::pin!(send);
         let sent = loop {
             tokio::select! {
-                r = &mut send => break Some(r),
+                r = &mut send => break r,
                 _ = target.changed() => {
                     if feed.moves(&source, client.target()) {
-                        break None;
+                        continue 'connect;
                     }
                 }
             }
         };
-        let Some(sent) = sent else {
-            last_id = None;
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        if feed.moves(&source, client.target()) {
             continue;
-        };
+        }
         match sent {
             Ok(res) if res.status().as_u16() == 200 => {
                 live(true);
+                // 번호 없이 구독하면 데몬은 놓친 이벤트를 다시 보내지 않는다.
+                if feed == Feed::Chosen && previous.is_some() && last_id.is_none() {
+                    emit(
+                        SseEvent {
+                            id: None,
+                            kind: "resync".into(),
+                            data: json!({}),
+                        },
+                        source.as_deref(),
+                    );
+                }
                 let mut stream = res.bytes_stream();
                 let mut buf = SseBuffer::default();
                 loop {
@@ -178,11 +196,10 @@ pub async fn run_event_stream<F: Fn(SseEvent, Option<&str>), L: Fn(bool)>(
                         _ = tokio::time::sleep(EVENTS_IDLE) => break,
                         _ = target.changed() => {
                             // 원격 데몬끼리 바꿔도 이 PC 감시는 같은 데몬이다: 끊지 않는다
-                            if !feed.moves(&source, client.target()) {
-                                continue;
+                            if feed.moves(&source, client.target()) {
+                                continue 'connect;
                             }
-                            switched = true;
-                            break;
+                            continue;
                         }
                     };
                     let Some(chunk) = chunk else { break };
@@ -198,23 +215,23 @@ pub async fn run_event_stream<F: Fn(SseEvent, Option<&str>), L: Fn(bool)>(
                     }
                 }
             }
-            Ok(res) => {
-                live(false);
-                // 토큰이 바뀌었을 수 있다 (데몬 재시작)
-                if res.status().as_u16() == 401 {
-                    client.load_token();
-                }
+            // 토큰이 바뀌었을 수 있다 (데몬 재시작)
+            Ok(res) if res.status().as_u16() == 401 => {
+                client.load_token();
             }
-            Err(_) => live(false),
+            _ => {}
         }
-        if !switched {
-            tokio::select! {
-                _ = tokio::time::sleep(EVENTS_RETRY) => {}
-                _ = target.changed() => switched = feed.moves(&source, client.target()),
-            }
+        if stop.load(Ordering::SeqCst) {
+            return;
         }
-        if switched {
-            last_id = None;
+        if feed.moves(&source, client.target()) {
+            continue;
+        }
+        live(false);
+        retry = Some(Retry { source, last_id });
+        tokio::select! {
+            _ = tokio::time::sleep(EVENTS_RETRY) => {}
+            _ = target.changed() => {}
         }
     }
 }
@@ -332,27 +349,55 @@ mod tests {
     use tokio::net::TcpListener;
     use tokio::sync::mpsc;
 
-    /// 고른 데몬(이 PC)의 스트림을 띄우고, 붙었는지(`live`)를 차례로 받는 통로를 돌려준다
-    fn spawn_stream(
-        base: String,
-    ) -> (
-        tokio::task::JoinHandle<()>,
-        mpsc::UnboundedReceiver<bool>,
-        tempfile::TempDir,
-    ) {
+    struct StreamProbe {
+        task: tokio::task::JoinHandle<()>,
+        live: mpsc::UnboundedReceiver<bool>,
+        events: mpsc::UnboundedReceiver<(SseEvent, Option<String>)>,
+        client: Arc<DaemonClient>,
+        stop: Arc<AtomicBool>,
+        _dir: tempfile::TempDir,
+    }
+
+    fn spawn_stream(base: String, feed: Feed) -> StreamProbe {
         let dir = tempfile::tempdir().unwrap();
         let client = Arc::new(DaemonClient::new(base, dir.path().join(".ipc_token")));
-        let (tx, rx) = mpsc::unbounded_channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, live) = mpsc::unbounded_channel();
+        let (event_tx, events) = mpsc::unbounded_channel();
         let task = tokio::spawn(run_event_stream(
-            client,
-            Arc::new(AtomicBool::new(false)),
-            Feed::Chosen,
-            |_, _| {},
+            client.clone(),
+            stop.clone(),
+            feed,
+            move |ev, source| {
+                let _ = event_tx.send((ev, source.map(str::to_owned)));
+            },
             move |up| {
                 let _ = tx.send(up);
             },
         ));
-        (task, rx, dir)
+        StreamProbe {
+            task,
+            live,
+            events,
+            client,
+            stop,
+            _dir: dir,
+        }
+    }
+
+    async fn respond(listener: &TcpListener, response: &str) -> tokio::net::TcpStream {
+        let (mut socket, _) = tokio::time::timeout(EVENTS_RETRY + Duration::from_secs(5), listener.accept())
+            .await
+            .expect("no connection")
+            .unwrap();
+        let mut buf = [0u8; 4096];
+        let read = tokio::time::timeout(WAIT, socket.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(read > 0);
+        socket.write_all(response.as_bytes()).await.unwrap();
+        socket
     }
 
     async fn next<T>(rx: &mut mpsc::UnboundedReceiver<T>, within: Duration) -> T {
@@ -362,7 +407,74 @@ mod tests {
             .expect("closed")
     }
 
-    /// 200을 받은 뒤 ping까지 끊긴 연결: `EVENTS_IDLE`이 지나면 마지막 번호를 실어 다시 붙고, 붙을 때마다 live(true)
+    const OK: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+    const WAIT: Duration = Duration::from_secs(5);
+
+    #[tokio::test]
+    async fn unnumbered_eof_after_switch_resyncs_only_the_new_pc() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut probe = spawn_stream(format!("http://{}", listener.local_addr().unwrap()), Feed::Chosen);
+        let _old = respond(&listener, &format!("{OK}id: 7\nevent: servers.changed\ndata: {{}}\n\n")).await;
+        assert!(next(&mut probe.live, WAIT).await);
+        assert_eq!(next(&mut probe.events, WAIT).await.0.id, Some(7));
+        probe.client.set_target(Some("next-pc".into()));
+        let current = respond(&listener, OK).await;
+        assert!(next(&mut probe.live, WAIT).await);
+        assert!(probe.events.try_recv().is_err());
+
+        drop(current);
+        assert!(!next(&mut probe.live, WAIT).await);
+        let restored = respond(&listener, &format!("{OK}id: 1\nevent: servers.changed\ndata: {{}}\n\n")).await;
+        assert!(next(&mut probe.live, WAIT).await);
+        let (event, source) = next(&mut probe.events, WAIT).await;
+        assert_eq!(source.as_deref(), Some("next-pc"));
+        assert_eq!(event, parse_sse_block("event: resync\ndata: {}").unwrap());
+        assert_eq!(next(&mut probe.events, WAIT).await.0.id, Some(1));
+
+        probe.stop.store(true, Ordering::SeqCst);
+        drop(restored);
+        tokio::time::timeout(WAIT, probe.task).await.unwrap().unwrap();
+        assert!(probe.live.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_failed_first_connection_resyncs_once_but_switching_during_retry_does_not() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut probe = spawn_stream(format!("http://{}", listener.local_addr().unwrap()), Feed::Chosen);
+        drop(respond(&listener, "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n").await);
+        assert!(!next(&mut probe.live, WAIT).await);
+        let restored = respond(&listener, OK).await;
+        assert!(next(&mut probe.live, WAIT).await);
+        assert_eq!(
+            next(&mut probe.events, WAIT).await.0,
+            parse_sse_block("event: resync\ndata: {}").unwrap()
+        );
+        drop(restored);
+        assert!(!next(&mut probe.live, WAIT).await);
+        probe.client.set_target(Some("new-pc".into()));
+        let _new = respond(&listener, &format!("{OK}id: 9\nevent: servers.changed\ndata: {{}}\n\n")).await;
+        assert!(next(&mut probe.live, WAIT).await);
+        assert_eq!(next(&mut probe.events, WAIT).await.0.id, Some(9));
+        probe.task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_truncated_local_watch_reports_the_break_without_resyncing_the_remote_screen() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let mut probe = spawn_stream(base, Feed::LocalWhileRemote);
+        probe.client.set_target(Some("remote".into()));
+        let truncated = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n: ping\n\n";
+        drop(respond(&listener, truncated).await);
+        assert!(next(&mut probe.live, WAIT).await);
+        assert!(!next(&mut probe.live, WAIT).await);
+        let _new = respond(&listener, &format!("{OK}id: 2\nevent: servers.changed\ndata: {{}}\n\n")).await;
+        assert!(next(&mut probe.live, WAIT).await);
+        assert_eq!(next(&mut probe.events, WAIT).await.0.id, Some(2));
+        probe.task.abort();
+    }
+
+    /// 200을 받은 뒤 ping까지 끊기면 화면에 알리고 마지막 번호를 실어 다시 붙는다
     #[tokio::test]
     async fn a_silent_stream_reconnects_with_the_last_event_id() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -386,13 +498,17 @@ mod tests {
                 held.push(sock);
             }
         });
-        let (task, mut live, _dir) = spawn_stream(base);
+        let mut probe = spawn_stream(base, Feed::Chosen);
         assert_eq!(next(&mut seen, Duration::from_secs(5)).await, None);
-        assert!(next(&mut live, Duration::from_secs(5)).await);
+        assert!(next(&mut probe.live, Duration::from_secs(5)).await);
+        assert!(!next(&mut probe.live, EVENTS_IDLE + EVENTS_RETRY + Duration::from_secs(5)).await);
         let again = next(&mut seen, EVENTS_IDLE + EVENTS_RETRY + Duration::from_secs(5)).await;
         assert_eq!(again.as_deref(), Some("7"));
-        assert!(next(&mut live, Duration::from_secs(5)).await);
-        task.abort();
+        assert!(next(&mut probe.live, Duration::from_secs(5)).await);
+        for _ in 0..2 {
+            assert_eq!(next(&mut probe.events, Duration::from_secs(5)).await.0.id, Some(7));
+        }
+        probe.task.abort();
     }
 
     /// 200이 아니거나 붙지 못하면 live(false): 화면이 그동안 폴링으로 메운다
@@ -409,17 +525,17 @@ mod tests {
                     .await;
             }
         });
-        let (task, mut live, _dir) = spawn_stream(base);
-        assert!(!next(&mut live, Duration::from_secs(5)).await);
-        task.abort();
+        let mut probe = spawn_stream(base, Feed::Chosen);
+        assert!(!next(&mut probe.live, Duration::from_secs(5)).await);
+        probe.task.abort();
 
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", closed.local_addr().unwrap());
         drop(closed);
-        let (task, mut live, _dir) = spawn_stream(base);
+        let mut probe = spawn_stream(base, Feed::Chosen);
         // Windows는 닫힌 로컬 포트의 거부까지 2초쯤 걸린다
-        assert!(!next(&mut live, Duration::from_secs(10)).await);
-        task.abort();
+        assert!(!next(&mut probe.live, Duration::from_secs(10)).await);
+        probe.task.abort();
     }
 
     /// 꼭 알아야 할 일만 OS 알림으로: 크래시·원인 모를 종료·재시작 실패·사바쨩 밖의 시작·자동 백업 실패.

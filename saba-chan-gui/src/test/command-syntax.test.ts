@@ -4,7 +4,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { CommandField } from '../utils/commandRisk';
-import { applySuggestion, readCommandLine } from '../utils/commandSyntax';
+import { applySuggestion, commandArgs, readCommandLine } from '../utils/commandSyntax';
+import { consoleCommand, needsConfirm } from '../utils/commandRisk';
 
 const input = (name: string, extra: object = {}) => ({
     name,
@@ -38,6 +39,47 @@ const kinds = (text: string) =>
         .map((t) => `${t.text}:${t.kind}`);
 
 describe('명령 줄 읽기', () => {
+    it('같은 상위 명령의 다른 하위 명령에 경고나 민감 표시를 잘못 붙이지 않는다', () => {
+        const fields = [
+            { name: 'remove', console_template: 'tools remove {id}', risk: 'danger' },
+            { name: 'key', console_template: 'tools key {password}', sensitive: true },
+            { name: 'show', console_template: 'tools show {name}', risk: 'safe' },
+        ] as CommandField[];
+        expect(consoleCommand(fields, 'tools remove value')?.risk).toBe('danger');
+        expect(consoleCommand(fields, 'tools key value')?.sensitive).toBe(true);
+        expect(consoleCommand(fields, 'tools show value')?.risk).toBe('safe');
+    });
+    it('고정된 하위 문법은 위험 경고와 인자 안내에 반영한다', () => {
+        const fields = [
+            { name: 'tool', method: 'console', console_template: 'tool', inputs: [] },
+            {
+                name: 'reset',
+                method: 'console',
+                console_template: 'tool reset {user}',
+                inputs: [input('user')],
+                risk: 'danger',
+            },
+        ] as CommandField[];
+        expect(needsConfirm(fields, 'tool reset Alex')).toBe(true);
+        expect(readCommandLine('tool reset ', fields).missing?.name).toBe('user');
+        expect(readCommandLine('tool reset Alex', fields).problem).toBeNull();
+    });
+
+    it('이름에 포함된 공백과 정수, 문자열 끝 공백을 구분한다', () => {
+        const inputs = [
+            input('who', { syntax: 'quoted' }),
+            input('count', { type: 'integer' }),
+            input('reason', { syntax: 'rest' }),
+        ];
+        const fields = [{ name: 'act', inputs }] as CommandField[];
+        expect(readCommandLine('act "A B" 2 hello', fields).problem).toBeNull();
+        expect(readCommandLine('act "A B" 2.5 hello', fields).problem?.rule).toBe('not_integer');
+        expect(commandArgs(inputs, { who: 'A B', count: '2', reason: 'one  two ' })).toEqual({
+            who: 'A B',
+            count: 2,
+            reason: 'one  two ',
+        });
+    });
     it('이름과 맞는 칸을 색으로 나눈다', () => {
         expect(kinds('give Steve diamond 10')).toEqual(['give:name', 'Steve:ok', 'diamond:ok', '10:ok']);
         expect(readCommandLine('give Steve diamond 10', COMMANDS)).toMatchObject({ problem: null, missing: null });

@@ -444,7 +444,13 @@ export function PageFindButton() {
     const { t } = useTranslation('gui');
     const setOpen = usePageFindStore((s) => s.setOpen);
     return (
-        <button type="button" className="page-find-btn" onClick={() => setOpen(true)} aria-label={t('find.label')}>
+        <button
+            type="button"
+            className="page-find-btn"
+            onClick={() => setOpen(true)}
+            data-tooltip={t('find.label')}
+            aria-keyshortcuts={isMac ? 'Meta+F' : 'Control+F'}
+        >
             <Icon name="search" size="sm" />
             <span>{t('find.button')}</span>
             <kbd>{isMac ? '⌘F' : 'Ctrl F'}</kbd>

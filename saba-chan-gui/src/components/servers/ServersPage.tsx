@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import type { useDragReorder } from '../../hooks/useDragReorder';
@@ -117,17 +117,8 @@ export function ServersPage({
         if (activeTab === 'servers') useGuideStore.getState().refreshGuides();
     }, [servers.length, runningCount, modules.length, activeTab, i18n.language]);
     const guideStep = useGuideStore((s) => s.step);
-    // 가이드를 연 채(갈림길 등) 다른 곳에서 서버가 생기면 가이드를 접는다 (모듈 받기는 원래 하던 곳으로 이어 가므로 둔다)
-    const serverCount = useRef(servers.length);
-    useEffect(() => {
-        const grew = servers.length > serverCount.current;
-        serverCount.current = servers.length;
-        const step = useGuideStore.getState().step;
-        if (grew && step && step !== 'modules') useGuideStore.getState().setStep(null);
-    }, [servers.length]);
     const firstRunClosed = useSettingsStore((s) => s.closedGuides.includes('firstRun'));
     const settingsReady = useSettingsStore((s) => s.settingsReady);
-    const discordDone = useGuideStore((s) => s.onboarding?.steps.find((x) => x.id === 'discord')?.done);
 
     // 선택이 비었거나 사라졌으면 첫 서버를 고른다 (가이드가 서버를 고르게 하는 동안은 비워 둔다)
     const guidePick = useGuideStore((s) => s.active?.pick === 'server');
@@ -157,10 +148,9 @@ export function ServersPage({
     // 데몬이 꺼져 있으면 목록이 비어 보여도 서버가 없는 게 아니다
     if (servers.length === 0 && isDaemonDown) return <DaemonDownState />;
 
-    // 가이드를 열었거나, 서버가 없고 처음 시작하기를 닫지 않았으면 가이드 화면
-    if (guideStep) return <FirstRunGuide step={guideStep} />;
-    if (servers.length === 0 && settingsReady && !firstRunClosed) {
-        return <FirstRunGuide step={discordDone ? 'fork' : 'welcome'} />;
+    // 다른 곳에서 서버가 생기면 첫 화면을 접는다. 모듈 받기는 원래 고른 흐름으로 이어 간다.
+    if (guideStep === 'modules' || (servers.length === 0 && settingsReady && !firstRunClosed)) {
+        return <FirstRunGuide step={guideStep ?? 'welcome'} />;
     }
 
     if (servers.length === 0) {
@@ -236,13 +226,12 @@ export function ServersPage({
                             </Disclosure>
                         </div>
                     )}
-                    <div
+                    <ul
                         data-spot="servers.list"
                         className={clsx('server-list', { 'has-branches': servers.some((s) => branchParentOf(s, servers)) })}
-                        role="listbox"
                         aria-label={t('shell.nav_servers')}
                     >
-                        {visible.length === 0 && <p className="muted pad">{t('shell.no_match')}</p>}
+                        {visible.length === 0 && <li className="muted pad">{t('shell.no_match')}</li>}
                         {visible.map((server) => {
                             const parent = branchParentOf(server, servers);
                             return (
@@ -275,7 +264,7 @@ export function ServersPage({
                             />
                             );
                         })}
-                    </div>
+                    </ul>
                     {unified && daemonTarget !== undefined && <OtherDaemons currentTarget={daemonTarget} />}
                     <GuideCard />
                 </aside>

@@ -163,6 +163,7 @@ pub struct RunnerLaunch<'a> {
     pub line_start: Option<&'a str>,
     /// `[extensions.saba-core] progress_patterns` → `--progress`
     pub progress_patterns: &'a [String],
+    pub redact_patterns: &'a [String],
 }
 
 impl ManagedProcess {
@@ -207,6 +208,9 @@ impl ManagedProcess {
         }
         for pattern in launch.progress_patterns {
             cmd.arg("--progress").arg(pattern);
+        }
+        for pattern in launch.redact_patterns {
+            cmd.arg("--redact").arg(pattern);
         }
         cmd.arg("--")
             .arg(program)
@@ -384,6 +388,7 @@ impl ManagedProcess {
 
         Self {
             stdin_tx,
+            reply_gate: Mutex::new(()),
             log_buffer,
             pid: info.pid,
             running_rx,

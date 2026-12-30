@@ -73,7 +73,8 @@ export function RuntimePreflight({ daemonStatus }: { daemonStatus?: string }) {
                     t('shell.preflight_failed_short')
                 ) : (
                     <>
-                        {t('shell.preflight_short')} {percent > 0 && <span className="appbar-preflight-pct">{percent}%</span>}
+                        <span className="appbar-preflight-name">{t('shell.preflight_short')}</span>{' '}
+                        {percent > 0 && <span className="appbar-preflight-pct">{percent}%</span>}
                     </>
                 )
             }

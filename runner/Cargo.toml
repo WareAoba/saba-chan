@@ -1,6 +1,6 @@
 [package]
 name = "saba-runner"
-version = "0.1.14-rc.2"
+version = "0.1.14-rc.3"
 edition = "2024"
 authors = ["WareAoba"]
 description = "Keeps one game server's console alive across daemon restarts"
@@ -21,7 +21,7 @@ required-features = ["bin"]
 # 데몬은 프로토콜(lib)만 쓴다: `default-features = false`
 [features]
 default = ["bin"]
-bin = ["dep:portable-pty", "dep:unicode-width", "dep:windows-sys", "dep:regex", "dep:libc"]
+bin = ["dep:portable-pty", "dep:unicode-width", "dep:windows-sys", "dep:libc"]
 
 [build-dependencies]
 # exe 아이콘·버전 정보 (Windows에서만 동작)
@@ -36,7 +36,7 @@ portable-pty = { version = "0.9", optional = true }
 # 의사 콘솔 줄을 화면 모양으로 옮길 때 넓은 글자(한자·한글)는 두 칸 (`screen.rs`)
 unicode-width = { version = "0.2", optional = true }
 # --line-start: 데몬(module.toml 검증)과 같은 정규식 문법
-regex = { version = "1", optional = true }
+regex = "1"
 
 [target.'cfg(windows)'.dependencies]
 # Job Object: 러너가 끝나면(강제 종료 포함) 서버 프로세스 트리도 끝난다. 메모리 상한과 그 알림(완료 포트)

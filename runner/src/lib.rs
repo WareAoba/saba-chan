@@ -35,6 +35,30 @@ pub const SESSION_LOG_MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// 한 세션에 남기는 앞 조각 수 (`.1`이 가장 최근). 더 오래된 조각은 지운다
 pub const SESSION_LOG_PIECES: u32 = 3;
 
+/// 저장하기 직전에 입력·출력에서 선언한 비밀 부분만 가린다. 그룹이 없으면 일치 전체를 가린다.
+pub fn redact_line<'a, 'b>(
+    line: &'a str,
+    rules: impl IntoIterator<Item = &'b regex::Regex>,
+) -> std::borrow::Cow<'a, str> {
+    use std::borrow::Cow;
+    let mut text = Cow::Borrowed(line);
+    for pattern in rules {
+        let changed = pattern.replace_all(&text, |caps: &regex::Captures| {
+            let Some(secret) = caps.name("secret") else {
+                return "***".to_string();
+            };
+            let whole = caps.get(0).expect("matched");
+            let mut masked = whole.as_str().to_owned();
+            masked.replace_range(secret.start() - whole.start()..secret.end() - whole.start(), "***");
+            masked
+        });
+        if let Cow::Owned(masked) = changed {
+            text = Cow::Owned(masked);
+        }
+    }
+    text
+}
+
 /// 세션 로그 `log`의 `n`번째 앞 조각 (`<log>.<n>`)
 pub fn session_log_piece(log: &Path, n: u32) -> PathBuf {
     let mut name = log.as_os_str().to_os_string();

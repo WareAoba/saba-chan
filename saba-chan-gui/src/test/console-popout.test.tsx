@@ -202,6 +202,22 @@ describe('useMultiConsole 콘솔 입력', () => {
         return sent;
     }
 
+    it('민감한 콘솔 입력은 전송 뒤 재호출·대체 출력에 남기지 않는다', async () => {
+        window.api.managedStdin = vi.fn().mockResolvedValue({ error_code: 'no_command_path' }) as never;
+        window.api.executeCommand = vi
+            .fn()
+            .mockResolvedValue({ outcome: 'sent', sensitive: true, data: { response: 'private' } }) as never;
+        const { result } = renderHook(() =>
+            useMultiConsole({ isPopoutMode: false, popoutParams: null, consoleBufferRef: { current: 2000 } }),
+        );
+        act(() => result.current.openConsole('sec', 'S'));
+        act(() => result.current.setConsoleInput('sec', 'account user private'));
+        await act(async () => result.current.sendConsoleCommand('sec'));
+        expect(JSON.stringify(useConsoleStore.getState().consoles.sec)).not.toContain('private');
+        expect(window.api.executeCommand).toHaveBeenCalledWith('sec', expect.objectContaining({ mode: 'console' }));
+        act(() => result.current.closeConsole('sec'));
+    });
+
     it.each([
         { status: 0, code: 'ETIMEDOUT' },
         { status: 0, code: 'EOTHER' },

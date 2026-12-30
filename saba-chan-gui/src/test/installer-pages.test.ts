@@ -155,6 +155,48 @@ describe('설치기 창', () => {
         return { ...page, flow };
     }
 
+    it('설정에서 숨은 단계를 건너뛰고 Esc로 돌아오면 다음 버튼에 초점을 돌려준다', async () => {
+        const { doc } = mount('index.html', invokes);
+        await wait();
+        const next = byId(doc, 'btn-next');
+        const sheet = byId(doc, 'bottom-sheet');
+        const done = byId(doc, 'complete-actions');
+        expect(done).toHaveAttribute('inert');
+        expect(sheet).toHaveAttribute('inert');
+        next.click();
+        expect(doc.activeElement).toBe(byId(doc, 'install-path'));
+        expect(next.closest('[inert]')).not.toBeNull();
+        expect(done).toHaveAttribute('inert');
+        expect(sheet).not.toHaveAttribute('inert');
+        const win = doc.defaultView;
+        if (!win) throw new Error('창 없음');
+        byId(doc, 'install-path').dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        expect(byId(doc, 'flow').dataset.step).toBe('start');
+        expect(doc.activeElement).toBe(next);
+        expect(sheet).toHaveAttribute('inert');
+    });
+
+    it('게임 체크박스에 게임명이 있고 이전 화면에 다녀와도 선택한 개수를 알린다', async () => {
+        const { doc } = mount('index.html', {
+            ...invokes,
+            get_available_modules: [{ id: 'a', name: 'Sample', description: 'Sample game' }],
+        });
+        await wait();
+        byId(doc, 'btn-next').click();
+        const game = byId(doc, 'module-list').querySelector('input');
+        expect(game).toHaveAccessibleName('Sample');
+        expect(game).toHaveAccessibleDescription('Sample game');
+        const summary = byId(doc, 'module-summary');
+        const empty = summary.textContent;
+        game?.click();
+        expect(summary.textContent).toContain('1');
+        byId(doc, 'btn-back').click();
+        byId(doc, 'btn-next').click();
+        expect(summary.textContent).toContain('1');
+        game?.click();
+        expect(summary.textContent).toBe(empty);
+    });
+
     it('[설치]를 누르면 바로 진행 줄이 있는 단계로 넘어간다', async () => {
         const { flow } = await toInstall();
         expect(['expand', 'install']).toContain(flow.dataset.step);
@@ -162,6 +204,14 @@ describe('설치기 창', () => {
 
     it('관리자 권한 확인(설치 폴더 준비)이 끝나기 전에는 그림·설치를 시작하지 않는다', async () => {
         const { flow } = await toInstall({ prepare_install: never });
+        expect(flow.dataset.step).toBe('sheet');
+    });
+
+    it('경로를 확인하는 도중 이전을 눌러도 시작 화면 뒤에서 설치가 이어지지 않는다', async () => {
+        const { doc, flow } = await toInstall({ set_install_path: never });
+        const back = byId(doc, 'btn-back');
+        expect(back).toBeDisabled();
+        back.click();
         expect(flow.dataset.step).toBe('sheet');
     });
 
@@ -173,6 +223,7 @@ describe('설치기 창', () => {
         const err = byId(doc, 'install-error');
         expect(err.hidden).toBe(false);
         expect(err.textContent).not.toBe('');
+        expect(byId(doc, 'btn-back')).toBeEnabled();
         expect((byId(doc, 'btn-install') as HTMLButtonElement).disabled).toBe(false);
     });
 
@@ -184,6 +235,8 @@ describe('설치기 창', () => {
         expect(flow.classList.contains('failed')).toBe(false);
         expect(byId(doc, 'glow-ring').classList.contains('ok')).toBe(true);
         expect(byId(doc, 'btn-launch').hidden).toBe(false);
+        expect(byId(doc, 'btn-launch').closest('[inert]')).toBeNull();
+        expect(byId(doc, 'bottom-sheet')).toHaveAttribute('inert');
         expect(byId(doc, 'btn-retry').hidden).toBe(true);
     });
 

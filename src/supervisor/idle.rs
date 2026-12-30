@@ -81,9 +81,14 @@ pub fn observe(instance_id: &str, rule: Option<Rule>, started: u64, players: Opt
     (waited && past_grace).then_some(rule.minutes)
 }
 
+/// 두 번의 관찰 사이에 잠깐 접속해도 연속 공실 시간이 끊긴다.
+pub(super) fn reset_wait(instance_id: &str) {
+    empty_since().lock().unwrap_or_else(|e| e.into_inner()).remove(instance_id);
+}
+
 /// 꺼졌거나 지운 서버는 잊는다
 pub fn forget(instance_id: &str) {
-    empty_since().lock().unwrap_or_else(|e| e.into_inner()).remove(instance_id);
+    reset_wait(instance_id);
     given_up().lock().unwrap_or_else(|e| e.into_inner()).remove(instance_id);
 }
 

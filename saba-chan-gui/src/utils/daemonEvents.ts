@@ -1,6 +1,6 @@
 import type { TFunction } from 'i18next';
 import type { ApiBody } from '../types/daemon';
-import { type AuditEntry, auditReason, auditWhat, sourceText } from './audit';
+import { auditCommandOutcome, type AuditEntry, auditReason, auditResult, auditWhat, sourceText } from './audit';
 import { safeShowToast } from './helpers';
 
 export { sourceText };
@@ -74,11 +74,13 @@ export function historyEntryOf(d: ApiBody, t: TFunction) {
     if (!d.instanceId || !d.command || (!console && d.action !== 'command') || (!console && d.source === 'gui')) return null;
     const what = auditWhat({ ...(d as AuditEntry), action: '' }, t);
     const via = [console && t('command_modal.via_console'), d.source !== 'gui' && sourceText(d, t)].filter(Boolean).join(' · ');
+    const outcome = auditCommandOutcome(d as AuditEntry);
     const reason = d.ok ? '' : auditReason(d as AuditEntry, t);
     return {
         id: Date.now() + Math.random(),
         command: what,
-        status: d.ok ? 'success' : 'failure',
+        outcome,
+        status: outcome === 'failed' || outcome === 'rejected' ? 'failure' : 'success',
         via,
         ...(reason ? { detail: reason } : {}),
         time: new Date((d.at ? d.at * 1000 : Date.now())).toLocaleTimeString(),
@@ -126,6 +128,16 @@ export function eventToast(ev: DaemonEvent, t: TFunction, nameOf: (id: string) =
             if (d.ok && LIFECYCLE_ACTIONS.includes(d.action)) return null;
             // 출처는 문구에 이미 있다 ("디스코드에서 실행")
             const text = [d.userName || d.user, name, auditWhat(d as AuditEntry, t)].filter(Boolean).join(' · ');
+            if (d.outcome && (d.action === 'stdin' || d.action === 'command')) {
+                const result = auditResult(d as AuditEntry, t);
+                return {
+                    message: [t('events.remote_action', { text }), result.label, auditReason(d as AuditEntry, t)]
+                        .filter(Boolean)
+                        .join(' · '),
+                    type: result.tone === 'stop' ? 'warning' : 'info',
+                    duration: 5000,
+                };
+            }
             if (d.ok) return { message: t('events.remote_action', { text }), type: 'info', duration: 5000 };
             const failed = [t('events.remote_action', { text }), t('audit.failed'), auditReason(d as AuditEntry, t)];
             return { message: failed.filter(Boolean).join(' · '), type: 'warning', duration: 6000 };

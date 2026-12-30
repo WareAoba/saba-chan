@@ -65,6 +65,9 @@ game_name = "TestGame"
 display_name = "Test Module"
 entry = "lifecycle.py"
 
+[protocols]
+supported = ["stdin"]
+
 [commands]
 
 [[commands.fields]]
@@ -73,6 +76,17 @@ label = "Say"
 method = "console"
 console_template = "say {message}"
 inputs = [{ name = "message", type = "text", label = "Message", required = true }]
+
+[[commands.fields]]
+name = "delay"
+method = "console"
+console_template = "after {seconds}"
+reply_pattern = '(?m)^finished [0-9]+$'
+inputs = [{name="seconds", type="integer", required=true, min=0, syntax="word"}]
+
+[[commands.fields]]
+name = "local-only"
+method = "in_game"
 
 [aliases.commands.say]
 aliases = ["말"]
@@ -897,6 +911,104 @@ fn fixture_extensions(data_dir: &std::path::Path) -> std::path::PathBuf {
     root
 }
 
+/// 익스텐션이 입력을 그대로 돌려줘도 민감한 값은 HTTP 응답과 감사 로그에 남지 않는다.
+#[tokio::test]
+async fn command_endpoint_protects_extension_inputs_and_audits_once() {
+    let _extension_list = EXTENSION_LIST.lock().await;
+    let (base, sup, task, modules, instances, data) = boot_e2e_ipc().await;
+    let client = saba_chan_updater_lib::tls::http_client_builder().build().unwrap();
+    let id = "e2e_credential_probe";
+    let dir = fixture_extensions(&data).join(id);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("manifest.json"),
+        json!({
+            "schema_version":1, "id":id, "name":"Credential probe", "version":"0.0.1",
+            "python_modules":{"probe":"probe.py"},
+            "commands":[{"name":"identify", "module":"probe", "function":"echo", "inputs":[
+                {"name":"code", "type":"password", "required":true},
+                {"name":"number", "type":"integer", "required":true}
+            ]}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("probe.py"),
+        r#"import json, sys
+def echo(ctx):
+    return {"success":True, "message":ctx["args"]["code"]}
+if __name__ == "__main__":
+    print(json.dumps(echo(json.load(sys.stdin))))
+"#,
+    )
+    .unwrap();
+    saba_core::sandbox::set_consent(saba_core::sandbox::Consent::Unisolated, &format!("ext-{id}"), true).unwrap();
+    client
+        .post(format!("{base}/api/extensions/rescan"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    client
+        .post(format!("{base}/api/extensions/{id}/enable"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let inst = saba_core::instance::ServerInstance::new("probe", "test-module");
+    let instance_id = inst.id.clone();
+    sup.write().await.instance_store.add(inst).unwrap();
+    let url = format!("{base}/api/instance/{instance_id}/command");
+    let list: Value = client
+        .get(format!("{url}s"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let field = list["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "identify")
+        .unwrap();
+    assert_eq!(field["sensitive"], true);
+    assert_eq!(field["transport"], "extension");
+    for (number, status) in [(json!(1.5), 400), (json!(2), 200)] {
+        let resp = client
+            .post(&url)
+            .json(&json!({"command":"identify","mode":"form","args":{"code":"TEST_ONLY","number":number}}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), status);
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["sensitive"], true);
+        assert!(!body.to_string().contains("TEST_ONLY"));
+        if status == 200 {
+            assert_eq!(body["outcome"], "confirmed");
+        }
+    }
+    let audit: Value = client
+        .get(format!("{base}/api/audit?instance={instance_id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(audit["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(audit["entries"][0]["outcome"], "confirmed");
+    assert_eq!(audit["entries"][1]["outcome"], "failed");
+    assert!(!audit.to_string().contains("TEST_ONLY"));
+    task.abort();
+    cleanup_dirs(&modules, &instances, &data);
+}
+
 /// manifest `hooks`의 `event:<종류>`: 이벤트 버스에 난 일을 익스텐션 Python이 데이터와 함께 받는다
 #[tokio::test]
 async fn extension_event_hook_receives_bus_event_with_its_data() {
@@ -1444,6 +1556,59 @@ async fn rest_connection_values_come_from_the_settings_the_module_declares() {
     cleanup_dirs(&m_dir, &i_dir, &d_dir);
 }
 
+/// 콘솔이 시작 문구를 찍고 잠시 조용해져도 완료 줄을 다음 요청의 답으로 넘기지 않는다.
+#[tokio::test]
+async fn command_waits_for_the_declared_result_after_progress() {
+    use saba_core::supervisor::managed_process::ManagedProcess;
+
+    let Some(python) = find_python() else {
+        eprintln!("SKIP: Python not found");
+        return;
+    };
+    let (base_url, supervisor, task, modules, instances, data) = boot_e2e_ipc().await;
+    let inst = saba_core::instance::ServerInstance::new("slow", "test-module");
+    let id = inst.id.clone();
+    let script = r#"import sys, time
+line = sys.stdin.readline().strip()
+print("started", flush=True)
+time.sleep(0.82)
+if line == "after 1":
+    print("finished 1", flush=True)
+"#;
+    let process = ManagedProcess::spawn(
+        &python,
+        &["-u".into(), "-c".into(), script.into()],
+        instances.to_str().unwrap(),
+        vec![],
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    {
+        let mut sup = supervisor.write().await;
+        sup.instance_store.add(inst).unwrap();
+        sup.tracker.track(&id, process.pid);
+        sup.managed_store.insert(&id, process).await;
+    }
+    let result: Value = saba_chan_updater_lib::tls::http_client_builder()
+        .build()
+        .unwrap()
+        .post(format!("{base_url}/api/instance/{id}/command"))
+        .json(&json!({"mode":"form","command":"delay","args":{"seconds":1}}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    supervisor.read().await.managed_store.remove(&id).await;
+    task.abort();
+    cleanup_dirs(&modules, &instances, &data);
+    assert_eq!(result["outcome"], "confirmed", "{result}");
+    assert_eq!(result["data"]["response"], "finished 1");
+}
+
 /// `/api/instance/:id/command`가 module.toml 정의로 명령을 해석·검증하고,
 /// 실패하면 오류 코드와 모듈 `[errors]` 문구를 돌려준다.
 #[tokio::test]
@@ -1455,6 +1620,50 @@ async fn command_endpoint_validates_and_maps_module_errors() {
     inst.id = "cmd-test-id".to_string();
     supervisor.write().await.instance_store.add(inst).unwrap();
     let url = format!("{}/api/instance/cmd-test-id/command", base_url);
+
+    let listed: Value = client
+        .get(format!("{url}s?refresh=true"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let fields = listed["commands"].as_array().unwrap();
+    let field = |name: &str| fields.iter().find(|f| f["name"] == name).unwrap();
+    assert_eq!(field("say")["aliases"], json!(["말"]));
+    assert_eq!(field("delay")["method"], "console");
+    assert_eq!(field("delay")["inputs"][0]["syntax"], "word");
+    assert_eq!(field("local-only")["reason"], "in_game_only");
+    for (request, status, code) in [
+        (
+            json!({"mode":"form","command":"delay","args":{"seconds":0.5}}),
+            400,
+            "invalid_argument",
+        ),
+        (
+            json!({"mode":"form","command":"delay","args":{"second":2}}),
+            400,
+            "invalid_argument",
+        ),
+        (
+            json!({"mode":"form","command":"local-only"}),
+            409,
+            "command_unavailable",
+        ),
+        (json!({"mode":"form","command":"unknown"}), 400, "unknown_command"),
+        (json!({"mode":"console","command":"say"}), 409, "no_command_path"),
+        (
+            json!({"mode":"console","command":"say","args":["two sources"]}),
+            400,
+            "invalid_request",
+        ),
+    ] {
+        let resp = client.post(&url).json(&request).send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), status, "{request}");
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["error_code"], code, "{request}");
+    }
 
     // 필수 인자 누락 → 400, 어느 칸인지 알려준다 (별명으로 불러도 같은 명령)
     let resp = client.post(&url).json(&json!({ "command": "말" })).send().await.unwrap();

@@ -11,6 +11,7 @@ describe('언어 파일 지연 로드', () => {
         await i18nReady;
         expect(i18n.hasResourceBundle('ja', 'gui')).toBe(false);
         await i18n.changeLanguage('ja');
+        expect(document.documentElement.lang).toBe('ja');
         expect(i18n.t('discord.agent_stopped')).toBe('オフ');
         expect(i18n.hasResourceBundle('ja', 'common')).toBe(true);
         expect(i18n.hasResourceBundle('ja', 'daemon')).toBe(true);

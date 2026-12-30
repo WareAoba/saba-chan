@@ -431,9 +431,7 @@ async fn attach(ctx: &Ctx, sv: &Server, cur: Cursor) -> Result<()> {
         attached: true,
         ..ctx.clone()
     };
-    let cat = crate::cmd::server::catalog_for_server(ctx, sv)
-        .await
-        .unwrap_or_default();
+    let mut cat = crate::cmd::server::catalog_for_server(ctx, sv).await?;
     let mut rl = crate::shell::editor(cat.names())?;
     let printer = rl.create_external_printer()?;
 
@@ -480,14 +478,18 @@ async fn attach(ctx: &Ctx, sv: &Server, cur: Cursor) -> Result<()> {
         if text.is_empty() {
             continue;
         }
-        let _ = rl.add_history_entry(text);
-        if let Some(meta) = text.strip_prefix(':') {
+        let text = match text {
+            ":c" => ":commands",
+            line => line,
+        };
+        if let Some(meta) = text
+            .strip_prefix(':')
+            .filter(|_| !text.starts_with(":raw ") && text != ":commands" && !text.starts_with(":commands "))
+        {
+            let _ = rl.add_history_entry(text);
             match meta.trim() {
                 "q" | "quit" | "exit" => break,
                 "help" | "h" | "?" => tell!("{}", t!("console.meta_help")),
-                "commands" | "c" => {
-                    let _ = crate::cmd::server::print_commands(ctx, &sv.module, &cat);
-                }
                 "stop" => report(
                     ctx,
                     crate::cmd::server::stop(
@@ -517,7 +519,14 @@ async fn attach(ctx: &Ctx, sv: &Server, cur: Cursor) -> Result<()> {
             continue;
         }
         let mut cur = cursor.lock().await;
-        report(ctx, crate::cmd::server::exec_line(ctx, sv, &cat, text).await);
+        let result = crate::cmd::server::exec_line(ctx, sv, &mut cat, text).await;
+        if let Some(helper) = rl.helper_mut() {
+            helper.words = cat.names();
+        }
+        if result.is_ok() && cat.masked(text).is_none() && !text.starts_with(":raw ") {
+            let _ = rl.add_history_entry(text);
+        }
+        report(ctx, result);
         // 답이 버퍼에 들어올 틈을 조금 주고, 입력 줄을 다시 열기 전에 직접 찍는다
         tokio::time::sleep(POLL).await;
         *cur = poll_once(ctx, sv, cur.clone(), &|x: Seen| say!("{}", x.text())).await;

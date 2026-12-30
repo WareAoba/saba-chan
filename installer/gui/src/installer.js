@@ -77,6 +77,16 @@ function applyTranslations() {
     s('welcome-text', moveFirst ? 'moveFirst' : setupMode ? 'welcomeSetup' : 'welcome');
     s('welcome-setup-sub', moveFirst ? 'moveFirstSub' : 'welcomeSetupSub');
     s('btn-next-text', moveFirst ? 'btnClose' : 'btnNext');
+    s('btn-back-text', 'btnBack');
+    s('ctx-lang-text', 'btnLanguage');
+    s('ctx-theme-text', 'btnTheme');
+    for (const [id, key] of Object.entries({
+        'btn-lang': 'btnLanguage', 'btn-theme': 'btnTheme', 'btn-close': 'btnClose',
+        'btn-minimize': 'btnMinimize', 'btn-browse': 'chooseInstallPath',
+        'btn-browse-components': 'chooseComponentsPath',
+    })) {
+        document.getElementById(id).title = tr(key);
+    }
     s('mode-chip', uninstallMode ? 'modeUninstall' : setupMode ? 'modeSetup' : 'modeInstall');
     s('step-start', 'stepStart');
     s('step-settings', setupMode ? 'stepPick' : 'stepSettings');
@@ -128,6 +138,8 @@ const $msg = document.getElementById('progress-message');
 const $pct = document.getElementById('progress-percent');
 const $fill = document.getElementById('progress-fill');
 const $installPath = document.getElementById('install-path');
+const $settings = document.getElementById('bottom-sheet');
+const $back = document.getElementById('btn-back');
 
 const ring = SabaUI.ring(document.getElementById('glow-ring'));
 const matrix = SabaUI.matrix(document.getElementById('matrix'));
@@ -165,7 +177,20 @@ let currentState = 'welcome';
 function markSteps(index) {
     document.querySelectorAll('#steps b').forEach((b, i) => {
         b.className = i < index ? 'done' : i === index ? 'cur' : '';
+        if (i === index) b.setAttribute('aria-current', 'step');
+        else b.removeAttribute('aria-current');
     });
+}
+
+/** 전환 효과로 화면 밖에 남은 단계도 키보드와 보조 기술에서 바로 제외한다. */
+function syncPanels() {
+    const step = flow.step;
+    $flowEl.querySelector('.f-txt').toggleAttribute('inert', step !== 'start');
+    $flowEl.querySelector('.f-mat').toggleAttribute('inert', !['install', 'expand', 'done', 'uninstall'].includes(step));
+    document.getElementById('progress-bar').toggleAttribute('inert', step !== 'expand' && step !== 'install');
+    document.getElementById('complete-actions').toggleAttribute('inert', step !== 'done');
+    $settings.toggleAttribute('inert', step !== 'sheet');
+    document.getElementById('uninstall-sheet').toggleAttribute('inert', step !== 'uninstall');
 }
 
 function setProgress(percent, message) {
@@ -182,6 +207,7 @@ function resetProgress() {
 function enterWelcome() {
     currentState = 'welcome';
     flow.reset('start');
+    syncPanels();
     markSteps(0);
 }
 
@@ -189,13 +215,40 @@ function enterSettings() {
     currentState = 'settings';
     document.getElementById('install-error').hidden = true;
     flow.reset('sheet');
+    syncPanels();
     ring.set('idle');
     markSteps(1);
+    const first = setupMode
+        ? $settings.querySelector('.mod-chk:enabled') || document.getElementById('module-list')
+        : $installPath;
+    $settings.querySelector('.sbody').scrollTop = 0;
+    first.focus({ preventScroll: true });
 }
 
-// 시트 바깥(뒤 화면)을 누르면 설정을 닫고 시작으로 (설치 중이 아닐 때만)
-document.getElementById('sheet-overlay').addEventListener('click', () => {
-    if (currentState === 'settings') enterWelcome();
+function backToWelcome() {
+    if (currentState !== 'settings') return;
+    enterWelcome();
+    document.getElementById('btn-next').focus({ preventScroll: true });
+}
+
+$back.addEventListener('click', backToWelcome);
+document.getElementById('sheet-overlay').addEventListener('click', backToWelcome);
+$settings.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+        event.preventDefault();
+        if ($ctxMenu.classList.contains('visible')) closeContextMenu();
+        else if ($langPopup.classList.contains('visible')) closeLangPopup();
+        else backToWelcome();
+        return;
+    }
+    if (event.key !== 'Tab') return;
+    const controls = [...$settings.querySelectorAll('input:enabled, select:enabled, button:enabled, [tabindex="0"]')]
+        .filter(el => el.getClientRects().length);
+    const first = controls[0];
+    const last = controls.at(-1);
+    if (!first || (event.target !== (event.shiftKey ? first : last) && event.target.id !== 'module-list')) return;
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
 });
 
 function enterInstalling() {
@@ -211,6 +264,7 @@ function enterInstalling() {
     markSteps(2);
     // [설치]를 누른 때부터 진행 줄이 올라오고, 그림이 펼쳐졌다 접히며 매트릭스가 드러난다
     flow.reveal();
+    syncPanels();
 }
 
 /** 완료·실패 화면: 매트릭스만 끄고 링 색을 바꾼다. 진행 줄 자리에 버튼 */
@@ -218,6 +272,7 @@ function showResult(ok, { title, sub, warningTitle, lines = [], logPath, launch 
     setWorking(false);
     flow.afterReveal(() => {
         flow.go('done');
+        syncPanels();
         matrix.stop();
         $flowEl.classList.toggle('failed', !ok);
         ring.set(ok ? 'ok' : 'bad');
@@ -241,6 +296,7 @@ function showResult(ok, { title, sub, warningTitle, lines = [], logPath, launch 
         $completeLog.textContent = logPath ? tr('completeLog', { path: logPath }) : '';
         $btnLaunch.hidden = !launch;
         $btnRetry.hidden = !retry;
+        (retry ? $btnRetry : launch ? $btnLaunch : document.getElementById('btn-close-installer')).focus({ preventScroll: true });
     });
 }
 
@@ -331,10 +387,12 @@ const $componentsError = document.getElementById('components-error');
 async function setComponentsDir(path) {
     try {
         $componentsPath.value = await invoke('set_components_dir', { path });
+        $componentsPath.removeAttribute('aria-invalid');
         $componentsError.hidden = true;
         return true;
     } catch (code) {
         $componentsError.textContent = tr(COMPONENT_DIR_KEYS[code] || 'compInvalid');
+        $componentsPath.setAttribute('aria-invalid', 'true');
         $componentsError.hidden = false;
         return false;
     }
@@ -367,6 +425,12 @@ $installPath?.addEventListener('change', async () => {
 
 // 모듈
 let selectedModules = new Set();
+
+function updateModuleSummary() {
+    const count = selectedModules.size;
+    document.getElementById('module-summary').textContent = count
+        ? tr('modulesSelected', { count }) : tr('noModulesSelected');
+}
 
 /** 앱 언어의 이름·설명 (카탈로그 번역). 없으면 기본값 */
 function localized(map, fallback) {
@@ -406,35 +470,38 @@ function renderModules() {
         note.className = 'module-desc';
         note.textContent = tr('modulesUnavailable');
         $list.appendChild(note);
+        updateModuleSummary();
         return;
     }
     // 돌릴 수 있는 것이 먼저
     const mods = [...availableModules].sort((a, b) => Number(!!a.unsupported_reason) - Number(!!b.unsupported_reason));
-    for (const m of mods) {
+    for (const [index, m] of mods.entries()) {
         const why = unsupportedLabel(m);
         const name = localized(m.display_names, m.name);
-        const card = document.createElement('div');
+        const card = document.createElement('label');
         card.className = 'module-card';
         card.dataset.id = m.id;
         // 의존 익스텐션 표시 (돌지 않는 모듈은 이유만)
         const extBadges = !why && (m.required_extensions || []).length > 0
-            ? `<div class="module-extensions">${(m.required_extensions || []).map(e => `<span class="ext-badge">${esc(e)}</span>`).join(' ')}</div>`
+            ? `<span class="module-extensions">${m.required_extensions.map(e => `<span class="ext-badge">${esc(e)}</span>`).join(' ')}</span>`
             : '';
         card.innerHTML = `
-            <div class="module-icon"></div>
-            <div class="module-info">
-                <div class="module-name">${esc(name)}</div>
-                <div class="module-desc">${esc(localized(m.descriptions, m.description))}</div>
-                ${why ? `<span class="module-why">${esc(why)}</span>` : extBadges}
-            </div>
-            <div class="module-check">
-                <input type="checkbox" class="mod-chk" data-id="${esc(m.id)}" ${why ? 'disabled' : ''} />
+            <span class="module-icon" aria-hidden="true"></span>
+            <span class="module-info">
+                <span class="module-name" id="name-${index}">${esc(name)}</span>
+                <span id="description-${index}">
+                    <span class="module-desc">${esc(localized(m.descriptions, m.description))}</span>
+                    ${why ? `<span class="module-why">${esc(why)}</span>` : extBadges}
+                </span>
+            </span>
+            <span class="module-check">
+                <input type="checkbox" class="mod-chk" aria-labelledby="name-${index}" aria-describedby="description-${index}" ${why ? 'disabled' : ''} />
                 <span class="box" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><path d="M4 8.2 6.8 11 12 5"/></svg></span>
-            </div>`;
+            </span>`;
         // 아이콘: img를 먼저 만들고 error 핸들러 연결 후 src 설정
         const iconContainer = card.querySelector('.module-icon');
         const iconImg = document.createElement('img');
-        iconImg.alt = name;
+        iconImg.alt = '';
         iconImg.addEventListener('error', () => {
             iconImg.remove();
             iconContainer.classList.add('icon-fallback');
@@ -443,77 +510,78 @@ function renderModules() {
         iconImg.src = m.icon;
         iconContainer.appendChild(iconImg);
         const cb = card.querySelector('.mod-chk');
+        cb.dataset.id = m.id;
         if (why) {
             card.classList.add('unsupported');
             selectedModules.delete(m.id);
         } else {
             cb.checked = selectedModules.has(m.id);
-            card.classList.toggle('selected', cb.checked);
-            card.addEventListener('click', (e) => {
-                if (e.target.tagName === 'INPUT') return;
-                cb.checked = !cb.checked;
-                toggleMod(m.id, cb.checked);
+            cb.addEventListener('change', () => {
+                cb.checked ? selectedModules.add(m.id) : selectedModules.delete(m.id);
+                updateModuleSummary();
             });
-            cb.addEventListener('change', (e) => toggleMod(m.id, e.target.checked));
         }
         $list.appendChild(card);
     }
-}
-
-function toggleMod(id, on) {
-    on ? selectedModules.add(id) : selectedModules.delete(id);
-    document.querySelectorAll('.module-card').forEach(c => {
-        c.classList.toggle('selected', selectedModules.has(c.dataset.id));
-    });
+    updateModuleSummary();
 }
 
 const $installError = document.getElementById('install-error');
 const $btnInstall = document.getElementById('btn-install');
 
-/** 설치 폴더를 만들고 쓸 수 있는지 확인한다 (필요하면 UAC). 실패하면 시트에 남아 이유를 보인다 */
+/** 첫 경로 확인부터 이전·중복 설치를 막는다. 실패하면 같은 시트에서 다시 고를 수 있다. */
 async function prepareInstall() {
     currentState = 'preparing';
     setWorking(true);
     $installError.hidden = true;
     $btnInstall.disabled = true;
+    $back.disabled = true;
+    let ready = false;
     try {
-        await invoke('prepare_install');
+        if (!setupMode) {
+            $installPath.value = await invoke('set_install_path', { path: $installPath.value });
+            if (!(await setComponentsDir($componentsPath.value))) return false;
+        }
+        await invoke('set_language', { language: lang });
+        if (!setupMode) {
+            await invoke('set_shortcut_options', {
+                desktop: document.getElementById('chk-desktop').checked,
+                startMenu: document.getElementById('chk-startmenu').checked,
+            });
+            if ($channel?.value) await invoke('set_update_channel', { channel: $channel.value });
+        }
+        await invoke('set_selected_modules', { modules: Array.from(selectedModules) });
+        // 설치 폴더 권한 확인이 필요한 경우 이 시점에만 UAC를 띄운다.
+        if (!setupMode) await invoke('prepare_install');
+        ready = true;
         return true;
     } catch (e) {
-        currentState = 'settings';
-        setWorking(false);
         const key = ERROR_KEYS[e?.error_code];
         $installError.textContent = key ? tr(key) : (e?.message ?? String(e));
         $installError.hidden = false;
         return false;
     } finally {
         $btnInstall.disabled = false;
+        $back.disabled = false;
+        if (!ready) {
+            currentState = 'settings';
+            setWorking(false);
+            ($componentsError.hidden ? $btnInstall : $componentsPath).focus();
+        }
     }
 }
 
 // 설치 버튼
-document.getElementById('btn-install')?.addEventListener('click', async () => {
+$btnInstall.addEventListener('click', async () => {
     if (currentState !== 'settings') return;
-    if (setupMode) {
-        await startSetup();
-        return;
-    }
-    // 옵션 저장
-    $installPath.value = await invoke('set_install_path', { path: $installPath.value });
-    if (!(await setComponentsDir($componentsPath.value))) return;
-    await invoke('set_language', { language: lang }); // 설치 직전 최종 동기화
-    await invoke('set_shortcut_options', {
-        desktop: document.getElementById('chk-desktop').checked,
-        startMenu: document.getElementById('chk-startmenu').checked,
-    });
-    if ($channel?.value) await invoke('set_update_channel', { channel: $channel.value });
-    await invoke('set_selected_modules', { modules: Array.from(selectedModules) });
-
-    // 설치 폴더 준비: 관리자 권한(UAC)이 필요하면 여기서 끝낸 뒤에 그림과 설치를 시작한다
     if (!(await prepareInstall())) return;
 
     // 설치 모드 진입
     enterInstalling();
+    if (setupMode) {
+        await startSetup();
+        return;
+    }
 
     // 릴리즈 체크
     $msg.textContent = tr('fetchingRelease');
@@ -534,11 +602,8 @@ document.getElementById('btn-install')?.addEventListener('click', async () => {
     }
 });
 
-/** 준비 모드: 설치 폴더는 이 앱 자리 그대로라 준비할 것이 없다. 고른 모듈과 언어만 넘기고 시작한다 */
+/** 준비 모드: 설치 폴더는 이 앱 자리 그대로다. */
 async function startSetup() {
-    await invoke('set_language', { language: lang });
-    await invoke('set_selected_modules', { modules: Array.from(selectedModules) });
-    enterInstalling();
     try {
         await invoke('start_setup');
     } catch (e) {
@@ -611,6 +676,8 @@ async function enterUninstallMode() {
     document.getElementById('steps').hidden = true;
     document.getElementById('mode-chip').textContent = tr('modeUninstall');
     flow.reset('uninstall');
+    syncPanels();
+    document.getElementById('btn-cancel').focus({ preventScroll: true });
 
     try {
         const st = await invoke('get_installer_state');
@@ -636,6 +703,7 @@ document.getElementById('btn-uninstall')?.addEventListener('click', async () => 
     $statusSub.textContent = tr('uninstallSub');
     ring.set('spin');
     flow.go('install');
+    syncPanels();
     matrix.start();
 
     const keepSettings = document.getElementById('chk-keep-settings')?.checked ?? true;

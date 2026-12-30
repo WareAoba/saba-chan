@@ -1,7 +1,12 @@
 import type { TFunction } from 'i18next';
 import { type InputHTMLAttributes, type Ref, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { CommandInput } from '../../types/daemon';
+import type { CommandComponent } from '../../hooks/useInstanceCommands';
+import type { CommandInput, CommandMode } from '../../types/daemon';
+import { unavailableText } from '../../utils/commandReply';
+import { sensitiveCommand } from '../../utils/commandRisk';
+import CustomDropdown from '../CustomDropdown/CustomDropdown';
+import { Segmented } from './StatusChip';
 import { applySuggestion, type LineProblem, type LineState } from '../../utils/commandSyntax';
 import { commandInputLabel, commandText } from '../../utils/serverView';
 import { Icon } from '../Icon';
@@ -20,6 +25,7 @@ interface FieldProps extends InputHTMLAttributes<HTMLInputElement> {
 /** 친 글자를 색으로 나눠 보이는 입력 칸: 같은 글자를 색칠한 줄을 뒤에 깔고 칸의 글자는 투명하게 둔다 */
 export function CommandLineField({ state, inputRef, className, onScroll, ...props }: FieldProps) {
     const hl = useRef<HTMLPreElement>(null);
+    const hidden = props.type === 'password' || sensitiveCommand(state.command);
     const follow = (el: HTMLInputElement) => {
         if (hl.current) hl.current.scrollLeft = el.scrollLeft;
     };
@@ -28,20 +34,23 @@ export function CommandLineField({ state, inputRef, className, onScroll, ...prop
             <pre className="cmdline-hl" aria-hidden="true" ref={hl}>
                 {/* 한 줄로 묶는다: flex 상자 바로 아래의 빈칸만 있는 글자는 그려지지 않아 낱말이 붙어 버린다 */}
                 <span className="cmdline-hl-text">
-                    {state.tokens.map((tk, i) =>
-                        tk.kind === 'space' ? (
-                            tk.text
-                        ) : (
-                            // biome-ignore lint/suspicious/noArrayIndexKey: 친 줄을 낱말로 나눈 것이라 자리가 곧 이름이다
-                            <span key={i} className={`tok-${tk.kind}`}>
-                                {tk.text}
-                            </span>
-                        ),
-                    )}
+                    {!hidden &&
+                        state.tokens.map((tk, i) =>
+                            tk.kind === 'space' ? (
+                                tk.text
+                            ) : (
+                                // biome-ignore lint/suspicious/noArrayIndexKey: 친 줄을 낱말로 나눈 것이라 자리가 곧 이름이다
+                                <span key={i} className={`tok-${tk.kind}`}>
+                                    {tk.text}
+                                </span>
+                            ),
+                        )}
                 </span>
             </pre>
             <input
                 {...props}
+                type={hidden ? 'password' : 'text'}
+                autoComplete={hidden ? 'new-password' : 'off'}
                 ref={inputRef}
                 className={className ? `cmdline-input ${className}` : 'cmdline-input'}
                 onScroll={(e) => {
@@ -94,8 +103,14 @@ export function CommandLineHelp({ text, state, moduleName, onPick }: HelpProps) 
 
     let tone = 'neutral';
     let message: string;
-    if (!command) message = t(suggestions ? 'command_syntax.more_commands' : 'command_syntax.unknown');
-    else if (problem) {
+    if (!command) message = t(suggestions ? 'command_syntax.more_commands' : 'command_modal.no_match');
+    else if (command.ready === false) {
+        tone = 'bad';
+        message = unavailableText(command.reason, t);
+    } else if (sensitiveCommand(command)) {
+        tone = 'need';
+        message = t('command_modal.private_input');
+    } else if (problem) {
         tone = 'bad';
         message = problemText(problem, problem.input ? labelOf(problem.input) : '', t);
     } else if (state.picking) {
@@ -150,5 +165,100 @@ export function CommandLineHelp({ text, state, moduleName, onPick }: HelpProps) 
                 </div>
             )}
         </div>
+    );
+}
+
+interface CatalogToolsProps {
+    group: string;
+    onGroup: (group: string) => void;
+    refresh: () => void;
+    refreshing: boolean;
+}
+
+/** 명령을 조회할 뿐 게임 콘솔에는 아무것도 보내지 않는다. */
+export function CatalogTools({ group, onGroup, refresh, refreshing }: CatalogToolsProps) {
+    const { t } = useTranslation('gui');
+    return (
+        <div className="cmdline-tools">
+            <Segmented
+                items={[
+                    { id: 'server', label: t('command_modal.server_commands') },
+                    { id: 'plugin', label: t('command_modal.plugins') },
+                ]}
+                value={group}
+                onChange={onGroup}
+                ariaLabel={t('command_modal.command_label')}
+            />
+            <button
+                type="button"
+                className="icon-btn"
+                onClick={refresh}
+                disabled={refreshing}
+                aria-label={t('command_modal.refresh')}
+                data-tooltip={t('command_modal.refresh')}
+            >
+                <Icon name="refresh" size="sm" />
+            </button>
+        </div>
+    );
+}
+
+export function PluginStatus({ components }: { components: CommandComponent[] }) {
+    const { t } = useTranslation('gui');
+    const limited = components.filter(
+        (c) => c?.name && (c.enabled === false || ['unverified', 'disabled', 'incompatible'].includes(c.status || '')),
+    );
+    if (!limited.length) return null;
+    return (
+        <div className="cmdline-components">
+            {limited.map((c) => {
+                const kind = c.status === 'unverified' || c.status === 'incompatible' ? c.status : 'disabled';
+                return (
+                    <span key={c.name}>
+                        {c.name} · {t('command_modal.' + kind)}
+                    </span>
+                );
+            })}
+        </div>
+    );
+}
+
+/** 서버가 요구하는 형식을 안내만 한다. 정규식 검증은 데몬에서 한다. */
+export function CommandInputHint({ input }: { input: CommandInput }) {
+    const { t } = useTranslation('gui');
+    if (input.type === 'password') return null;
+    const hint = input.syntax && t('command_syntax.' + input.syntax);
+    const format =
+        input.pattern && !input.placeholder && !input.options?.length
+            ? [t('command_modal.pattern'), input.pattern].join(' · ')
+            : '';
+    if (!hint && !format) return null;
+    return <small className="cmdline-format">{[hint, format].filter(Boolean).join(' · ')}</small>;
+}
+
+export function CommandModePicker({
+    mode,
+    onChange,
+    enabled,
+    busy,
+}: {
+    mode: CommandMode;
+    onChange: (mode: CommandMode) => void;
+    enabled: boolean;
+    busy: boolean;
+}) {
+    const { t } = useTranslation('gui');
+    return (
+        <CustomDropdown
+            value={mode}
+            onChange={onChange}
+            className="cmdline-mode"
+            ariaLabel={t('command_modal.mode')}
+            disabled={busy}
+            options={[
+                { value: 'form', label: t('command_modal.form') },
+                { value: 'console', label: t('command_modal.raw'), disabled: !enabled },
+            ]}
+        />
     );
 }

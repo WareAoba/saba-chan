@@ -1,7 +1,9 @@
 import { HighlightedContent } from '@gui/components/ConsoleView';
 import { useUptime } from '@gui/hooks/useUptime';
 import { sourceText } from '@gui/utils/audit';
-import { commandOf, needsConfirm } from '@gui/utils/commandRisk';
+import { useCommandCatalog } from '@gui/hooks/useInstanceCommands';
+import { commandResult } from '@gui/utils/commandReply';
+import { consoleCommand, sensitiveCommand, withCommandAliases } from '@gui/utils/commandRisk';
 import { consoleStep, type FeedRules, feedCursor, newConsoleFeed, notePid } from '@gui/utils/consoleFeed';
 import { type ConsoleLevel, consoleStamper, levelOf, rememberCommand, withoutOwnStamp } from '@gui/utils/consoleLine';
 import {
@@ -14,7 +16,8 @@ import {
     primaryAction,
     viewStatus,
 } from '@gui/utils/serverView';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { DropdownMenu } from 'radix-ui';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApp, useData } from '../store';
 import { BackupsPanel } from './BackupsPanel';
@@ -73,7 +76,7 @@ function ConsolePanel({ api, server, moduleData }: Omit<ServerPanelProps, 'runni
     const [input, setInput] = useState('');
     const [sending, setSending] = useState(false);
     const [levels, setLevels] = useState<ConsoleLevel[]>([]);
-    const [confirmText, setConfirmText] = useState<string | null>(null); // 위험 명령 확인 대기
+    const [armed, setArmed] = useState(false);
     const cursor = useRef(-1); // 기록에서 몇 번째를 보고 있는지 (-1 = 새로 입력 중)
     const draft = useRef('');
     const field = useRef<HTMLInputElement>(null);
@@ -90,18 +93,28 @@ function ConsolePanel({ api, server, moduleData }: Omit<ServerPanelProps, 'runni
         () => (levels.length ? lines.filter((line) => levels.includes(levelOf(line) as ConsoleLevel)) : lines),
         [lines, levels],
     );
-    const quick = useMemo(
-        () => consoleQuickCommands(moduleData?.commands?.fields, moduleData?.command_aliases),
-        [moduleData],
+    const catalog = useCommandCatalog(
+        api,
+        server,
+        withCommandAliases(moduleData?.commands?.fields, moduleData?.command_aliases),
     );
-    // 확인을 기다리는 위험 명령의 설명 (모듈이 준 것). 문장 끝 부호는 알림 문구가 붙인다
-    const confirmCommand = confirmText ? commandOf(moduleData?.commands?.fields, confirmText) : undefined;
+    const quick = consoleQuickCommands(catalog.commands);
+    const confirmCommand = consoleCommand(catalog.commands, input);
+    const hidden = sensitiveCommand(confirmCommand);
     const confirmWhat = confirmCommand
         ? commandText(t, server.module, confirmCommand).description.replace(/[.。!?！？\s]+$/u, '')
         : '';
     const pid = useRef(server.pid);
     pid.current = server.pid;
-    const box = useStickToBottom<HTMLPreElement>(shown);
+    const viewport = useSyncExternalStore(watchViewport, () =>
+        window.innerWidth < 768 ? `${window.innerWidth}x${window.innerHeight}` : '',
+    );
+    const box = useStickToBottom<HTMLPreElement>(useMemo(() => ({ shown, viewport }), [shown, viewport]));
+    useLayoutEffect(() => {
+        if (viewport && document.activeElement === field.current) {
+            field.current?.scrollIntoView({ block: 'nearest' });
+        }
+    }, [viewport]);
 
     useEffect(() => {
         setLines([]);
@@ -132,25 +145,36 @@ function ConsolePanel({ api, server, moduleData }: Omit<ServerPanelProps, 'runni
 
     const send = async () => {
         const command = input.trim();
-        if (!command) return;
-        // 되돌리기 어려운 명령은 한 번 더 눌러야 보낸다 (module.toml risk = "danger", 앱 콘솔과 같다)
-        if (needsConfirm(moduleData?.commands?.fields, command) && confirmText !== command) {
-            setConfirmText(command);
+        if (!command || sending || catalog.console === false) return;
+        if (confirmCommand?.risk === 'danger' && !armed) {
+            setArmed(true);
             return;
         }
-        setConfirmText(null);
-        let history = histories.get(server.id);
-        if (!history) histories.set(server.id, (history = []));
-        rememberCommand(history, command);
+        setArmed(false);
         cursor.current = -1;
+        draft.current = '';
         setSending(true);
         setInput('');
-        const res = stdin
-            ? await api.managedStdin(server.id, command)
-            : await api.executeCommand(server.id, { command });
-        setSending(false);
-        if (failed(res)) toast(errorText(t, res), 'error');
-        else if (!stdin && (res?.message || res?.text)) toast(String(res.message || res.text), 'info');
+        try {
+            const res = stdin
+                ? await api.managedStdin(server.id, command)
+                : await api.executeCommand(server.id, { mode: 'console', command });
+            const result = commandResult(res, tg, hidden);
+            if (!result.ok) {
+                toast(result.notice, 'error');
+                return;
+            }
+            if (!result.hidden) {
+                const history = histories.get(server.id) ?? [];
+                histories.set(server.id, history);
+                rememberCommand(history, command);
+            }
+            if (res.outcome) toast(result.title, result.outcome === 'confirmed' ? 'ok' : 'info');
+        } catch {
+            toast(tg('servers.stdin_unconfirmed'), 'error');
+        } finally {
+            setSending(false);
+        }
     };
 
     /** ↑/↓ 로 보냈던 명령을 다시 꺼낸다 */
@@ -158,7 +182,8 @@ function ConsolePanel({ api, server, moduleData }: Omit<ServerPanelProps, 'runni
         const history = histories.get(server.id) ?? [];
         if (!history.length || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
         e.preventDefault();
-        if (cursor.current === -1) draft.current = input;
+        setArmed(false);
+        if (cursor.current === -1) draft.current = hidden ? '' : input;
         const at = cursor.current;
         const next =
             e.key === 'ArrowUp'
@@ -197,7 +222,15 @@ function ConsolePanel({ api, server, moduleData }: Omit<ServerPanelProps, 'runni
                     </button>
                 ))}
             </fieldset>
-            <pre className="console-lines" ref={box.ref} onScroll={box.onScroll} aria-live="polite">
+            <pre
+                className="console-lines"
+                ref={box.ref}
+                onScroll={box.onScroll}
+                role="log"
+                aria-label={tg('shell.tab_console')}
+                // biome-ignore lint/a11y/noNoninteractiveTabindex: 키보드로도 긴 기록을 스크롤할 수 있어야 한다
+                tabIndex={0}
+            >
                 {lines.length === 0 ? (
                     <span className="console-empty">{t('console.empty')}</span>
                 ) : (
@@ -220,13 +253,13 @@ function ConsolePanel({ api, server, moduleData }: Omit<ServerPanelProps, 'runni
                     <div className="console-empty">{tg('console.lines_hidden', { count: lines.length - shown.length })}</div>
                 )}
             </pre>
-            {confirmText && confirmText === input.trim() && (
+            {armed && confirmCommand && (
                 <div className="banner banner-error console-confirm" role="alert">
                     <Icon name="alertTriangle" size={16} />
                     <span>
                         {confirmWhat
                             ? t('console.danger_again_described', { description: confirmWhat })
-                            : t('console.danger_again', { command: confirmText })}
+                            : t('console.danger_again', { command: confirmCommand.name })}
                     </span>
                 </div>
             )}
@@ -240,6 +273,7 @@ function ConsolePanel({ api, server, moduleData }: Omit<ServerPanelProps, 'runni
                             title={commandText(t, server.module, c).description || commandText(t, server.module, c).label}
                             onClick={() => {
                                 // 바로 보내지 않고 채워만 둔다: 인자가 필요하거나 위험한 명령도 있으니까
+                                setArmed(false);
                                 cursor.current = -1;
                                 setInput(c.inputs?.length ? `${c.name} ` : c.name);
                                 field.current?.focus();
@@ -261,18 +295,31 @@ function ConsolePanel({ api, server, moduleData }: Omit<ServerPanelProps, 'runni
                 <input
                     ref={field}
                     value={input}
+                    disabled={catalog.console === false}
+                    type={hidden ? 'password' : 'text'}
+                    autoComplete={hidden ? 'new-password' : 'off'}
                     onChange={(e) => {
                         cursor.current = -1;
+                        setArmed(false);
                         setInput(e.target.value);
                     }}
                     onKeyDown={recall}
+                    onFocus={(event) => {
+                        if (viewport) event.currentTarget.scrollIntoView({ block: 'nearest' });
+                    }}
+                    aria-label={t('console.placeholder')}
                     placeholder={t('console.placeholder')}
                     autoCapitalize="off"
                     autoCorrect="off"
                     spellCheck={false}
                     enterKeyHint="send"
                 />
-                <Button tone="accent" type="submit" busy={sending} disabled={!input.trim()}>
+                <Button
+                    tone="accent"
+                    type="submit"
+                    busy={sending}
+                    disabled={catalog.console === false || !input.trim()}
+                >
                     {t('console.send')}
                 </Button>
             </form>
@@ -280,10 +327,19 @@ function ConsolePanel({ api, server, moduleData }: Omit<ServerPanelProps, 'runni
     );
 }
 
-function Uptime({ startTime }: { startTime: number | null }) {
+function Uptime({ startTime, compact = false }: { startTime: number | null; compact?: boolean }) {
     const { t } = useTranslation();
     const text = useUptime(startTime);
-    return text ? <span className="pill">{t('detail.uptime', { time: text })}</span> : null;
+    if (!text) return null;
+    const label = t('detail.uptime', { time: text });
+    return compact ? (
+        <span title={label}>
+            <span className="sr-only">{label}</span>
+            <span aria-hidden="true">{text}</span>
+        </span>
+    ) : (
+        <span className="pill">{label}</span>
+    );
 }
 
 /** 정보 탭 아래: 이름 바꾸기, 서버 삭제 (켜져 있으면 삭제는 막는다. 앱 정보 탭처럼) */
@@ -371,6 +427,89 @@ function serverTabs(server: Server, moduleData: Module | undefined) {
     ].filter((x): x is string => !!x);
 }
 
+function watchViewport(update: () => void) {
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+}
+
+interface ServerMenuProps {
+    tabs: string[];
+    tab: string;
+    width: number;
+    onChange: (tab: string) => void;
+}
+
+function ServerMenu({ tabs, tab, width, onChange }: ServerMenuProps) {
+    const { t, i18n } = useTranslation();
+    const { t: tg } = useTranslation('gui');
+    const nav = useRef<HTMLDivElement>(null);
+    const firstExtra = useRef<HTMLDivElement>(null);
+    const [fit, setFit] = useState<{ layout: string; count: number }>();
+    const layout = `${width}:${i18n.language}:${tab}:${tabs.join(',')}`;
+    const limit = width < 390 ? 3 : width < 600 ? 4 : tabs.length;
+    const count = fit?.layout === layout ? fit.count : limit;
+    const direct = tabs.slice(0, count);
+    // 더 보기로 고른 항목은 마지막 칸에 둬서 어느 화면을 보고 있는지 항상 보인다.
+    if (!direct.includes(tab)) direct[direct.length - 1] = tab;
+    const extra = tabs.filter((id) => !direct.includes(id));
+
+    // 긴 번역은 단어가 잘리기 전에 한 칸씩 더 보기로 보낸다.
+    useLayoutEffect(() => {
+        const group = nav.current?.querySelector('[role="tablist"]');
+        if (!group || width >= 768 || count <= 1) return;
+        const measure = () => {
+            if (group.scrollWidth > group.clientWidth + 1) setFit({ layout, count: count - 1 });
+        };
+        measure();
+        const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+        for (const item of group.children) observer?.observe(item);
+        return () => observer?.disconnect();
+    }, [width, count, layout]);
+
+    return (
+        <div className="detail-tabs" ref={nav}>
+            <Segments
+                value={tab}
+                onChange={onChange}
+                scroll
+                ariaLabel={t('detail.tabs')}
+                options={direct.map((id) => ({ value: id, label: tg(`shell.tab_${id}`) }))}
+            />
+            {extra.length > 0 && (
+                <DropdownMenu.Root>
+                    <DropdownMenu.Trigger
+                        className="more-tabs"
+                        aria-label={`${tg('shell.nav_more')} · ${t('detail.tabs')}`}
+                    >
+                        {tg('shell.nav_more')} <Icon name="chevronDown" size={15} />
+                    </DropdownMenu.Trigger>
+                    <DropdownMenu.Portal>
+                        <DropdownMenu.Content
+                            className="more-choices"
+                            align="end"
+                            sideOffset={4}
+                            collisionPadding={12}
+                            onFocus={(event) => {
+                                if (event.target === event.currentTarget) firstExtra.current?.focus();
+                            }}
+                        >
+                            {extra.map((id, i) => (
+                                <DropdownMenu.Item
+                                    key={id}
+                                    ref={i === 0 ? firstExtra : undefined}
+                                    onSelect={() => onChange(id)}
+                                >
+                                    {tg(`shell.tab_${id}`)}
+                                </DropdownMenu.Item>
+                            ))}
+                        </DropdownMenu.Content>
+                    </DropdownMenu.Portal>
+                </DropdownMenu.Root>
+            )}
+        </div>
+    );
+}
+
 export function ServerDetail({ api, server }: { api: WebApi; server: Server }) {
     const { t } = useTranslation();
     const { t: tg } = useTranslation('gui');
@@ -396,6 +535,24 @@ export function ServerDetail({ api, server }: { api: WebApi; server: Server }) {
     const running = status !== 'stopped';
     const tabs = serverTabs(server, moduleData);
     const tab = view && tabs.includes(view) ? view : defaultServerTab(interactionOf(server, moduleData), server.status);
+    const width = useSyncExternalStore(watchViewport, () => window.innerWidth);
+    const compact = width < 600;
+    const presence = (
+        <>
+            <StatusDot status={status} />
+            {players && (
+                <button
+                    type="button"
+                    className="pill pill-button"
+                    aria-label={`${t('detail.players')} ${players}`}
+                    onClick={() => setPlayersOpen(true)}
+                >
+                    <Icon name="user" size={12} /> {players}
+                </button>
+            )}
+            {server.idle_stop_waiting && <span role="status">{tg('server_settings.idle_stop_waiting')}</span>}
+        </>
+    );
 
     return (
         <div className="detail">
@@ -403,28 +560,25 @@ export function ServerDetail({ api, server }: { api: WebApi; server: Server }) {
                 <Icon name="back" size={16} /> {t('servers.back')}
             </button>
             <header className="detail-head">
-                <ServerIcon module={server.module} moduleData={moduleData} size={48} />
+                <ServerIcon module={server.module} moduleData={moduleData} size={compact ? 32 : 48} />
                 <div className="detail-title">
                     <h2>{server.name}</h2>
                     <p className="card-sub">
-                        <StatusDot status={status} />
-                        {players && (
-                            <button
-                                type="button"
-                                className="pill pill-button"
-                                aria-label={`${t('detail.players')} ${players}`}
-                                onClick={() => setPlayersOpen(true)}
-                            >
-                                <Icon name="user" size={12} /> {players}
-                            </button>
-                        )}
-                        {status === 'running' && <Uptime startTime={server.start_time} />}
+                        {!compact && presence}
+                        {!compact && status === 'running' && <Uptime startTime={server.start_time} />}
                         <span>{gameNameOf(t, server.module, moduleData)}</span>
-                        {server.port ? <span className="pill">:{server.port}</span> : null}
+                        {server.port ? (
+                            <span className={compact ? undefined : 'pill'}>
+                                {compact ? `${tg('add_server_modal.port')} ` : ':'}
+                                {server.port}
+                            </span>
+                        ) : null}
+                        {compact && status === 'running' && <Uptime startTime={server.start_time} compact />}
                     </p>
                 </div>
                 {/* 앱 상세 머리처럼: 다시 시작은 아이콘, 시작·정지는 보통 크기 단추 하나 */}
                 <div className="detail-actions">
+                    {compact && <div className="card-sub">{presence}</div>}
                     {action === 'stop' && (
                         <button
                             type="button"
@@ -465,13 +619,7 @@ export function ServerDetail({ api, server }: { api: WebApi; server: Server }) {
                     <Button onClick={provision.dismiss}>{t('provision.dismiss')}</Button>
                 </div>
             )}
-            <Segments
-                value={tab}
-                onChange={setView}
-                scroll
-                ariaLabel={t('detail.tabs')}
-                options={tabs.map((id) => ({ value: id, label: tg(`shell.tab_${id}`) }))}
-            />
+            <ServerMenu tabs={tabs} tab={tab} width={width} onChange={setView} />
             {tab === 'console' && <ConsolePanel api={api} server={server} moduleData={moduleData} />}
             {tab === 'commands' && (
                 <CommandsPanel api={api} server={server} moduleData={moduleData} running={status === 'running'} />

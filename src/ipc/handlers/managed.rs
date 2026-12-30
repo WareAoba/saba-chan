@@ -245,15 +245,14 @@ pub async fn chat_handler(Path(id): Path<String>, State(state): State<IPCServer>
         cfg.insert("chat_name".to_string(), json!(name));
         cfg.insert("chat_text".to_string(), json!(text));
     }
-    crate::supervisor::game_chat::remember_sent(&id, &name, &text);
+    let pending = crate::supervisor::game_chat::remember_sent(&id, &name, &text);
     match call.timeout(crate::supervisor::players::CALL_TIMEOUT_SECS).run().await {
-        Ok(result) if result.get("success").and_then(Value::as_bool) == Some(true) => (StatusCode::OK, Json(json!({ "success": true }))).into_response(),
-        Ok(result) => {
-            crate::supervisor::game_chat::forget_sent(&id, &name, &text);
-            (StatusCode::OK, Json(result)).into_response()
+        Ok(result) if result.get("success").and_then(Value::as_bool) == Some(true) => {
+            pending.delivered();
+            (StatusCode::OK, Json(json!({ "success": true }))).into_response()
         }
+        Ok(result) => (StatusCode::OK, Json(result)).into_response(),
         Err(e) => {
-            crate::supervisor::game_chat::forget_sent(&id, &name, &text);
             tracing::warn!("Chat to '{}' failed: {}", id, e);
             (StatusCode::INTERNAL_SERVER_ERROR, Json(crate::plugin::error_response(&e))).into_response()
         }
@@ -1527,7 +1526,7 @@ mod tests {
         // 업데이트는 고른 브랜치로 받는다
         std::fs::remove_file(files.join("branch.txt")).unwrap();
         let updated = crate::service::server_update::apply::begin_server_update(&state, &id).await.ok().expect("the update starts").await.unwrap();
-        assert!(updated);
+        assert_eq!(updated, crate::service::server_update::apply::InstallResult::Installed);
         assert_eq!(std::fs::read_to_string(files.join("branch.txt")).unwrap(), "unstable");
     }
 

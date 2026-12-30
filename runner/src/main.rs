@@ -66,6 +66,7 @@ struct Args {
     line_start: Option<regex::Regex>,
     /// 진행 줄 모양 (`[extensions.saba-core] progress_patterns`). 이어지는 같은 단계는 첫·마지막 줄만 남긴다
     progress: Vec<regex::Regex>,
+    redact: Vec<regex::Regex>,
     program: String,
     program_args: Vec<String>,
 }
@@ -78,6 +79,7 @@ fn parse_args() -> Result<Args, String> {
     let mut memory_limit = None;
     let mut line_start = None;
     let mut progress = Vec::new();
+    let mut redact = Vec::new();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--run-dir" => run_dir = it.next().map(PathBuf::from),
@@ -99,6 +101,10 @@ fn parse_args() -> Result<Args, String> {
                 let value = it.next().unwrap_or_default();
                 line_start = Some(regex::Regex::new(&value).ok().filter(|re| !re.is_match("")).ok_or_else(|| format!("--line-start takes a regex that does not match the empty string, got '{}'", value))?);
             }
+            "--redact" => {
+                let pattern = it.next().ok_or("missing --redact pattern")?;
+                redact.push(regex::Regex::new(&pattern).map_err(|_| "invalid --redact pattern")?);
+            }
             "--progress" => {
                 let value = it.next().unwrap_or_default();
                 progress.push(regex::Regex::new(&value).map_err(|_| format!("--progress takes a regex, got '{}'", value))?);
@@ -117,6 +123,7 @@ fn parse_args() -> Result<Args, String> {
         memory_limit,
         line_start,
         progress,
+        redact,
         program,
         program_args: it.collect(),
     })
@@ -126,6 +133,7 @@ type Log = Arc<Mutex<SessionLog>>;
 
 /// 세션 로그 파일. 줄을 모았다가 내리고(`LOG_FLUSH_INTERVAL`), 크기 상한에서 앞 조각으로 넘긴다
 struct SessionLog {
+    redact: Vec<regex::Regex>,
     path: PathBuf,
     out: std::io::BufWriter<File>,
     /// 지금 파일에 쓴 바이트 (데몬이 덧붙인 줄은 세지 않는다)
@@ -175,7 +183,13 @@ const LOG_FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 fn open_log(path: &std::path::Path, max: u64) -> std::io::Result<Log> {
     let file = OpenOptions::new().create(true).append(true).open(path)?;
     let size = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let log: Log = Arc::new(Mutex::new(SessionLog { path: path.to_path_buf(), out: std::io::BufWriter::new(file), size, max }));
+    let log: Log = Arc::new(Mutex::new(SessionLog {
+        path: path.to_path_buf(),
+        out: std::io::BufWriter::new(file),
+        size,
+        max,
+        redact: Vec::new(),
+    }));
     let weak = Arc::downgrade(&log);
     std::thread::spawn(move || {
         while let Some(log) = weak.upgrade() {
@@ -189,7 +203,8 @@ fn open_log(path: &std::path::Path, max: u64) -> std::io::Result<Log> {
 
 fn write_log(log: &Log, stream: Stream, content: &str) {
     if let Ok(mut f) = log.lock() {
-        f.write_line(&format!("{}\n", format_line(now(), stream, content)));
+        let content = saba_runner::redact_line(content, &f.redact);
+        f.write_line(&format!("{}\n", format_line(now(), stream, &content)));
     }
 }
 
@@ -608,6 +623,7 @@ fn run(args: Args) -> Result<i32, String> {
     let _ = std::fs::remove_file(exit_file(&args.run_dir));
 
     let log = open_log(&args.log, SESSION_LOG_MAX_BYTES).map_err(|e| e.to_string())?;
+    log.lock().map_err(|_| "session log unavailable")?.redact = args.redact.clone();
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
 
@@ -764,6 +780,7 @@ mod tests {
             tails: Vec::new(),
             memory_limit: None,
             line_start: None,
+            redact: vec![],
             progress: Vec::new(),
             program: "/bin/sh".into(),
             program_args: vec!["-c".into(), "kill -SEGV $$".into()],
@@ -1043,6 +1060,29 @@ mod tests {
     }
 
     // 몇 주씩 켜 둔 서버의 세션 로그가 끝없이 자랐다: 상한에서 앞 조각으로 넘기고 오래된 조각은 지운다
+    #[test]
+    fn declared_secret_is_masked_before_the_session_is_persisted() {
+        let path = std::env::temp_dir().join(format!(
+            "saba-runner-secret-{}-{}.log",
+            std::process::id(),
+            super::now()
+        ));
+        let log = super::open_log(&path, u64::MAX).unwrap();
+        log.lock()
+            .unwrap()
+            .redact
+            .push(regex::Regex::new(r"^registered \S+ (?P<secret>.*)$").unwrap());
+        super::write_log(&log, super::Stream::Stdout, "registered User SYNTHETIC");
+        super::write_log(&log, super::Stream::Stdout, "public text");
+        super::flush_log(&log);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        drop(log);
+        let _ = std::fs::remove_file(&path);
+        assert!(!saved.contains("SYNTHETIC"));
+        assert!(saved.contains("registered User ***"));
+        assert!(saved.contains("public text"));
+    }
+
     #[test]
     fn a_session_log_moves_to_older_pieces_at_its_size_limit() {
         let dir = std::env::temp_dir().join(format!("saba-runner-rotate-{}", std::process::id()));

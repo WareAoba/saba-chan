@@ -364,7 +364,7 @@
     "attach_help": "Connecté à la console de {{name}}. Saisissez une commande ; :help pour l'aide, :q pour quitter (le serveur continue de tourner).",
     "empty": "(aucune sortie de console)",
     "following": "Suivi de {{name}}. Ctrl+C pour arrêter.",
-    "meta_help": ":q quitter · :commands lister les commandes du jeu · :start / :stop démarrer/arrêter le serveur · toute autre ligne est envoyée comme commande du jeu",
+    "meta_help": ":q quitter · :commands lister les commandes du jeu · :start / :stop démarrer/arrêter le serveur · toute autre ligne est envoyée comme commande du jeu · :raw Envoyer le texte brut",
     "not_running": "{{name}} est arrêté. Affichage des derniers journaux ; les nouvelles lignes apparaîtront au démarrage.",
     "started": "── serveur démarré ──",
     "reattached": "── daemon reconnecté (lignes récentes) ──",
@@ -482,7 +482,8 @@
       "autosave_not_resumed": "Sauvegarde terminée, mais réactivation de la sauvegarde auto du serveur impossible. Redémarrez le serveur : saba-chan-cli restart <name>",
       "backup_failed_autosave_off": "Échec de la sauvegarde et réactivation de la sauvegarde auto du serveur impossible. Redémarrez le serveur : saba-chan-cli restart <name>",
       "backup_save_rejected": "Commande de sauvegarde refusée par le serveur : aucune sauvegarde faite. Arrêtez le serveur puis recommencez : saba-chan-cli stop <name>",
-      "backup_save_unconfirmed": "Fin d'enregistrement non confirmée par le serveur : aucune sauvegarde faite. Réessayez dans un instant ou arrêtez le serveur avant de sauvegarder : saba-chan-cli stop <name>",
+      "backup_save_unconfirmed": "Enregistrement non confirmé · arrêtez le serveur avant la sauvegarde",
+      "backup_offline_required": "Arrêtez le serveur avant la sauvegarde.",
       "backup_server_stopped": "Serveur arrêté pendant la sauvegarde : sauvegarde supprimée. Vérifiez le serveur puis sauvegardez à nouveau : saba-chan-cli backup <nom>",
       "snapshot_not_found": "Aucune sauvegarde automatique du jeu",
       "invalid_relay_url": "Adresse de Server-chan en https:// uniquement (http autorisé seulement pour localhost, 127.0.0.1 ou [::1] lors d'un test sur ce PC)",
@@ -698,9 +699,33 @@
     "out_of_range": "{{label}} doit être compris entre {{min}} et {{max}}.",
     "pick": "Commande pour {{name}}",
     "raw_ok": "Les lignes absentes de la liste sont envoyées telles quelles à la console.",
-    "rejected": "Le serveur a refusé la commande",
-    "sent": "Terminé.",
-    "too_many_args": "Trop d'arguments. Utilisation : {{usage}}"
+    "rejected": "Refusé par le serveur",
+    "sent": "Envoyé · application non confirmée",
+    "too_many_args": "Trop d'arguments. Utilisation : {{usage}}",
+    "confirmed": "Application confirmée",
+    "unchanged": "Aucune modification",
+    "failed": "Échec de la commande",
+    "must_be_integer": "Saisissez un entier pour {{label}}.",
+    "invalid_format": "Vérifiez le format de {{label}}.",
+    "server_commands": "Commandes du serveur",
+    "plugins": "Extensions",
+    "risk_label": "Risque",
+    "risk": {
+      "safe": "Sans risque",
+      "caution": "Prudence",
+      "danger": "Dangereux"
+    },
+    "unavailable": "Indisponible",
+    "reason": {
+      "in_game_only": "Dans le jeu uniquement",
+      "unsupported_version": "Indisponible dans cette version",
+      "unsupported_settings": "Indisponible avec ces réglages",
+      "server_not_running": "Serveur arrêté",
+      "no_command_path": "Aucune connexion pour envoyer les commandes."
+    },
+    "console_mode": "Console directe",
+    "form_mode": "Formulaire de commande ▾",
+    "search": "Rechercher une commande ou un alias"
   },
   "server": {
     "checking_update": "Recherche de mises à jour pour {{name}}...",
@@ -1128,6 +1153,7 @@
       "notice.clear": "Supprimer toutes les notifications"
     },
     "arg": {
+      "server.commands.search": "Rechercher une commande ou un alias",
       "module.maker.game": "Jeu à mettre dans la première demande",
       "perm.level.add.above": "Le placer juste au-dessus de ce niveau (par défaut : juste sous le propriétaire)",
       "perm.level.move.above": "Le déplacer juste au-dessus de ce niveau",
@@ -1733,7 +1759,7 @@
       "port": "Port du daemon",
       "language": "Langue"
     },
-    "keys_console": "Entrée envoyer au serveur · ↑↓ historique · Tab compléter · PgPréc/PgSuiv défiler · Échap retour",
+    "keys_console": "Entrée envoyer au serveur · ↑↓ historique · Tab compléter · PgPréc/PgSuiv défiler · Échap retour · Ctrl+R Basculer entre formulaire et console",
     "keys_running": "Commande en cours · Ctrl+C arrêter · F2 sortie · les autres pages restent utilisables",
     "choose": "Choisir",
     "enter_text": "Saisir",
@@ -1984,7 +2010,9 @@
   },
   "players": {
     "title": "{{server}} : {{count}} en ligne",
-    "none": "Aucun joueur connecté"
+    "none": "Aucun joueur connecté",
+    "missing": "{{count}} en ligne · liste des noms incomplète",
+    "waiting": "En attente du nombre de joueurs"
   },
   "lists": {
     "title": "{{list}} : {{count}}",

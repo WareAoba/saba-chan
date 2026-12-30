@@ -1,6 +1,6 @@
 /**
  * 플레이어 탭: 모듈이 선언한 목록(화이트리스트·관리자·밴 등)의 지금 명단을 데몬에서 받아 보이고,
- * 이름을 넣고 빼는 일은 모듈이 그 목록에 붙인 명령을 그대로 보낸다. 목록을 선언하지 않은 모듈에는 탭이 없다.
+ * 이름을 넣고 빼는 일은 모듈이 그 목록에 붙인 명령을 그대로 보낸다. 접속자 조회만 지원하면 이름과 인원만 보인다.
  */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import i18n from 'i18next';
@@ -14,6 +14,7 @@ vi.mock('../components/Modals/CommandModal', () => ({ default: () => null }));
 import { PlayersTab } from '../components/servers/PlayersTab';
 import { ServerDetail as ServerDetailFull } from '../components/servers/ServerDetail';
 import { type Server, useServerStore } from '../stores/useServerStore';
+import { useUIStore } from '../stores/useUIStore';
 import type { ModuleInfo } from '../types/daemon';
 
 const ServerDetail = ServerDetailFull as unknown as ComponentType<Partial<ComponentProps<typeof ServerDetailFull>>>;
@@ -68,9 +69,70 @@ const day = (iso: string) => new Intl.DateTimeFormat(i18n.language, { month: 'lo
 
 afterEach(() => {
     window.api = undefined as never;
+    useUIStore.setState({ commandHistoryMap: {} });
 });
 
 describe('플레이어 탭', () => {
+    it('목록 파일 없이 접속자 조회만 지원해도 인원과 이름을 보여 준다', async () => {
+        const instancePlayers = vi.fn().mockResolvedValue({ online: 2, players: [{ name: 'Alex' }] });
+        window.api = { instancePlayers } as never;
+        render(<PlayersTab server={running} moduleData={{ ...moduleData, lists: [], functions: ['players'] }} />);
+        expect(await screen.findByText('2 online · names unavailable')).toBeTruthy();
+        expect(screen.getByText('Alex')).toBeTruthy();
+        expect(instancePlayers).toHaveBeenCalledTimes(1);
+    });
+    it('접속자 수만 확인됐을 때 이름이 없다고 알리고 비활성 명령은 실행하지 않는다', async () => {
+        window.api = {
+            instanceLists: vi.fn().mockResolvedValue(LISTS()),
+            instancePlayers: vi.fn().mockResolvedValue({ online: 2, players: [] }),
+            instanceCommands: vi
+                .fn()
+                .mockResolvedValue({ commands: [{ name: 'allow', ready: false, reason: 'unsupported_settings' }] }),
+        } as never;
+        render(<PlayersTab server={running} moduleData={moduleData} />);
+        expect(await screen.findByText(/2 online.*names unavailable/i)).toBeTruthy();
+        expect(screen.getByRole('button', { name: tr('add') })).toBeDisabled();
+    });
+
+    it('명단 변경도 민감한 값은 가린 상태로 실행 기록에 남긴다', async () => {
+        window.api = {
+            instanceLists: vi.fn().mockResolvedValue(LISTS()),
+            instanceCommands: vi
+                .fn()
+                .mockResolvedValue({ commands: [{ name: 'allow', sensitive: true, ready: true }] }),
+            executeCommand: vi.fn().mockResolvedValue({ success: true, outcome: 'confirmed', sensitive: true }),
+        } as never;
+        render(<PlayersTab server={running} moduleData={moduleData} />);
+        const name = await screen.findByLabelText(tr('name_placeholder'));
+        expect(name).toHaveAttribute('type', 'password');
+        fireEvent.change(name, { target: { value: 'private-name' } });
+        await act(async () => fireEvent.click(screen.getByRole('button', { name: tr('add') })));
+        const history = useUIStore.getState().commandHistoryMap.s1;
+        expect(history[0]).toMatchObject({ command: 'allow ••••', outcome: 'confirmed' });
+        expect(JSON.stringify(history)).not.toContain('private-name');
+    });
+
+    it('명단 변경의 거절 사유를 보이고 새로고침을 예약하지 않는다', async () => {
+        window.showToast = vi.fn();
+        const instanceLists = vi.fn().mockResolvedValue(LISTS());
+        window.api = {
+            instanceLists,
+            instancePlayers: vi.fn().mockResolvedValue({ online: 0, players: [] }),
+            executeCommand: vi
+                .fn()
+                .mockResolvedValue({ success: false, outcome: 'rejected', rejected: { reason: 'Unknown player' } }),
+        } as never;
+        render(<PlayersTab server={running} moduleData={moduleData} />);
+        fireEvent.change(await screen.findByLabelText(tr('name_placeholder')), { target: { value: 'Alex' } });
+        await act(async () => fireEvent.click(screen.getByRole('button', { name: tr('add') })));
+        expect(vi.mocked(window.showToast).mock.calls.at(-1)?.[0]).toContain('Unknown player');
+        expect(instanceLists).toHaveBeenCalledTimes(1);
+        expect(useUIStore.getState().commandHistoryMap.s1?.[0]).toMatchObject({
+            command: 'allow Alex',
+            outcome: 'rejected',
+        });
+    });
+
     it('목록마다 지금 명단을 보이고, 이름을 넣고 빼면 모듈이 붙인 명령을 보낸 뒤 다시 읽는다', async () => {
         const instanceLists = vi.fn().mockResolvedValue(LISTS());
         const executeCommand = vi.fn().mockResolvedValue({ success: true });
@@ -91,12 +153,22 @@ describe('플레이어 탭', () => {
 
         fireEvent.change(screen.getByLabelText(tr('name_placeholder')), { target: { value: ' kimchi ' } });
         await act(async () => fireEvent.click(screen.getByRole('button', { name: tr('add') })));
-        expect(executeCommand).toHaveBeenLastCalledWith('s1', { command: 'allow', args: { player: 'kimchi' } });
+        expect(executeCommand).toHaveBeenLastCalledWith('s1', {
+            mode: 'form',
+            command: 'allow',
+            args: { player: 'kimchi' },
+        });
         await waitFor(() => expect(instanceLists.mock.calls.length).toBeGreaterThanOrEqual(2));
         expect((screen.getByLabelText(tr('name_placeholder')) as HTMLInputElement).value).toBe('');
 
-        await act(async () => fireEvent.click(screen.getByRole('button', { name: tr('remove_named', { name: 'dubu' }) })));
-        expect(executeCommand).toHaveBeenLastCalledWith('s1', { command: 'disallow', args: { player: 'dubu' } });
+        await act(async () =>
+            fireEvent.click(screen.getByRole('button', { name: tr('remove_named', { name: 'dubu' }) })),
+        );
+        expect(executeCommand).toHaveBeenLastCalledWith('s1', {
+            mode: 'form',
+            command: 'disallow',
+            args: { player: 'dubu' },
+        });
 
         // 막는 목록: 넣기 명령의 나머지 입력(이유)이 옆 칸으로 나오고, 넣기 단추는 목록 이름이다
         fireEvent.click(screen.getByRole('tab', { name: '밴 2' }));
@@ -104,7 +176,11 @@ describe('플레이어 탭', () => {
         fireEvent.change(screen.getByLabelText(tr('name_placeholder')), { target: { value: 'xX_tnt_Xx' } });
         fireEvent.change(screen.getByLabelText(tr('optional', { label: 'Reason' })), { target: { value: '도배' } });
         await act(async () => fireEvent.click(screen.getByRole('button', { name: '밴' })));
-        expect(executeCommand).toHaveBeenLastCalledWith('s1', { command: 'block', args: { player: 'xX_tnt_Xx', reason: '도배' } });
+        expect(executeCommand).toHaveBeenLastCalledWith('s1', {
+            mode: 'form',
+            command: 'block',
+            args: { player: 'xX_tnt_Xx', reason: '도배' },
+        });
     });
 
     it('명령을 보낼 수 없는 서버(꺼진 서버)는 명단만 보이고 넣기·빼기를 막는다', async () => {

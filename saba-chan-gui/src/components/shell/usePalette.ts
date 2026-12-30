@@ -5,7 +5,8 @@ import { useServerStore } from '../../stores/useServerStore';
 import { useUIStore } from '../../stores/useUIStore';
 import type { ApiBody, CommandInput, ModuleInfo } from '../../types/daemon';
 import { failed } from '../../utils/apiResult';
-import { commandErrorText } from '../../utils/commandReply';
+import { commandDisplay, HIDDEN, sensitiveInput } from '../../utils/commandRisk';
+import { commandEntry } from '../../utils/commandReply';
 import { commandArgs } from '../../utils/commandSyntax';
 import { flashSetting } from '../../utils/findOnScreen';
 import { choseong } from '../../utils/hangul';
@@ -51,14 +52,6 @@ function errorText(res: ApiBody | null | undefined, t: Translate) {
     return res?.error_message || res?.error || res?.message || t('palette.failed');
 }
 
-/** 명령이 돌려준 답 중 사람이 읽을 한 줄 (없으면 null) */
-function replyText(res: ApiBody | null | undefined) {
-    const r = res?.data?.response;
-    if (typeof r === 'string' && r.trim()) return r.trim();
-    if (r && typeof r === 'object' && typeof r.raw === 'string' && r.raw.trim()) return r.raw.trim();
-    return null;
-}
-
 /** 서버 화면에 있는 탭 (ServerDetail과 같은 조건) */
 function serverTabs(server: Parameters<typeof interactionOf>[0], module?: ModuleInfo) {
     const interaction = interactionOf(server, module);
@@ -78,7 +71,7 @@ function guildTabs() {
     return ['instances', 'members', 'moderation', 'bot', 'chatbot', 'music', 'tts'];
 }
 
-/** 데몬 명령 목록 → 팔레트 명령 (모듈 locales 이름, module.toml 위험도 우선) */
+/** 데몬 명령 목록 → 팔레트 명령 (모듈 locales 이름, 서버별 사용 가능 여부·별명·위험도) */
 function paletteCommands(list: ApiBody[], module: ModuleInfo | undefined, t: Translate): PaletteCommand[] {
     const fields = module?.commands?.fields || [];
     const moduleName = module?.name || '';
@@ -93,7 +86,10 @@ function paletteCommands(list: ApiBody[], module: ModuleInfo | undefined, t: Tra
             name: c.name,
             label: text.label,
             description: text.description,
-            risk: own ? own.risk : c.risk === 'danger' ? 'danger' : undefined,
+            risk: c.risk ?? own?.risk,
+            sensitive: c.sensitive,
+            group: c.group || c.extension,
+            aliases: c.aliases ?? module?.command_aliases?.[c.name]?.aliases,
             inputs,
             ready: c.ready === true,
         };
@@ -144,7 +140,7 @@ export function usePalette(onClose: () => void, busyRef: MutableRefObject<boolea
     busyRef.current = busy;
 
     // 열 때 서버마다 명령 목록을 한 번 받는다 (지금 보낼 수 있는지는 데몬이 ready로 알려 준다)
-    const serverIds = servers.map((s) => s.id).join('|');
+    const serverIds = JSON.stringify(servers.map((s) => [s.id, s.status, s.revision, s.pid, s.server_version]));
     // biome-ignore lint/correctness/useExhaustiveDependencies: 서버 목록이 바뀔 때만
     useEffect(() => {
         let alive = true;
@@ -223,7 +219,8 @@ export function usePalette(onClose: () => void, busyRef: MutableRefObject<boolea
     // 칸 입력 단계
     const pickServer = picked ? serverOf(picked.serverId) : undefined;
     const input = picked && mode === 'args' ? picked.command.inputs[args.length] : undefined;
-    const choices = input ? inputChoices(input, tr) : null;
+    const secret = !!(input && picked && sensitiveInput(picked.command, input));
+    const choices = input && !secret ? inputChoices(input, tr) : null;
     const q = query.trim().toLowerCase();
     const shownChoices = (choices || []).filter(
         (c) =>
@@ -303,10 +300,10 @@ export function usePalette(onClose: () => void, busyRef: MutableRefObject<boolea
 
     const acceptArg = (index = cur) => {
         if (!picked || !input) return;
-        const typed = query.trim();
+        const typed = secret || input.syntax ? query : query.trim();
         let v: ArgValue | null = null;
         if (choices) v = shownChoices[index] ?? null;
-        else if (typed) v = { value: typed, label: typed };
+        else if (typed) v = { value: typed, label: secret ? HIDDEN : typed };
         if (!v && !typed && optional(input)) v = { value: '', label: tr('palette.arg_skipped') };
         if (input.type === 'number' && v?.value && !Number.isFinite(Number(v.value))) v = null;
         if (!v) {
@@ -334,7 +331,7 @@ export function usePalette(onClose: () => void, busyRef: MutableRefObject<boolea
         });
         return values;
     };
-    const commandLine = () => [picked?.command.name, ...args.map((a) => a.value).filter(Boolean)].join(' ');
+    const commandLine = () => commandDisplay(picked?.command, '', argValues());
 
     const sendCommand = async () => {
         if (!picked || busy) return;
@@ -344,46 +341,35 @@ export function usePalette(onClose: () => void, busyRef: MutableRefObject<boolea
             return;
         }
         const name = pickServer?.name || picked.serverId;
-        const line = commandLine();
         setBusyText(tr('palette.sending', { name }));
         setMode('busy');
         setError(null);
-        // 명령 탭 실행 기록에도 남긴다 (데몬 이벤트는 앱에서 보낸 명령을 거른다: daemonEvents.historyEntryOf)
-        const remember = (status: 'success' | 'failure', message: string) =>
-            useUIStore.getState().pushCommandHistory(picked.serverId, {
-                id: Date.now(),
-                command: line,
-                status,
-                message,
-                via: tr('palette.title'),
-                time: new Date().toLocaleTimeString(),
-            });
-        try {
-            const res = await window.api.executeCommand(picked.serverId, {
-                command: picked.command.name,
-                args: commandArgs(picked.command.inputs, argValues()),
-            });
-            if (failed(res)) {
-                const text = commandErrorText(res, t as never) ?? errorText(res, tr);
-                remember('failure', text);
-                setError(text);
-                setArmed(false);
-                setMode('confirm');
-                return;
-            }
-            remember('success', replyText(res) || line);
-            setDone({ title: tr('palette.sent'), line: replyText(res) || line });
-            setMode('done');
-            setTimeout(() => {
-                onClose();
-                safeShowToast(tr('palette.sent_toast', { name, command: picked.command.label }), 'success', 3000);
-            }, 900);
-        } catch (e) {
-            remember('failure', (e as Error).message);
-            setError((e as Error).message);
+        const values = commandArgs(picked.command.inputs, argValues());
+        const body = { mode: 'form', command: picked.command.name, args: values } as const;
+        const res = await window.api
+            .executeCommand(picked.serverId, body)
+            .catch(() => ({ success: false, sensitive: true }));
+        const result = commandEntry(res, t, picked.command, body);
+        useUIStore.getState().pushCommandHistory(picked.serverId, { ...result, via: tr('palette.title') });
+        if (!result.ok) {
+            setError(result.notice);
             setArmed(false);
-            setMode('confirm');
+            if (result.hidden && picked.command.inputs.length) {
+                setArgs([]);
+                setMode('args');
+            } else setMode('confirm');
+            return;
         }
+        setDone({ title: result.title, line: result.reply || result.command });
+        setMode('done');
+        setTimeout(() => {
+            onClose();
+            safeShowToast(
+                [name, picked.command.label, result.title].join(' · '),
+                result.outcome === 'confirmed' ? 'success' : 'info',
+                3000,
+            );
+        }, 900);
     };
 
     const runControl = async (item: PaletteItem, plan?: ApiBody) => {
@@ -536,6 +522,7 @@ export function usePalette(onClose: () => void, busyRef: MutableRefObject<boolea
         groups,
         flat,
         input,
+        secret,
         choices,
         shownChoices,
         picked,

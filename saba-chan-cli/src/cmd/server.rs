@@ -40,7 +40,7 @@ pub async fn run(ctx: &Ctx, cmd: ServerCmd) -> Result<()> {
         ServerCmd::Rename { server, name } => rename(ctx, Some(&server), &name).await,
         ServerCmd::Console(a) => crate::cmd::console::run(ctx, a).await,
         ServerCmd::Run(a) => run_command(ctx, a).await,
-        ServerCmd::Commands { server } => commands(ctx, server.as_deref()).await,
+        ServerCmd::Commands { server, search } => commands(ctx, server.as_deref(), search.as_deref()).await,
         ServerCmd::Access { server, mode, add_member, remove_member, kick_others, kick, unkick } => {
             let change = crate::cmd::access::AccessChange { mode, add_members: add_member, remove_members: remove_member, kick_others, kick, unkick };
             crate::cmd::access::run(ctx, server.as_deref(), change).await
@@ -119,17 +119,27 @@ pub async fn catalog_for(ctx: &Ctx, module: &str) -> Result<Catalog> {
     Ok(Catalog::from_module(&info?, locales.as_ref()))
 }
 
-/// 서버 하나의 명령: 모듈 명령(번역됨) + 그 서버에 켜진 익스텐션 명령
+/// 서버의 실행 가능 여부와 명령 목록은 인스턴스 API가 결정한다.
 pub async fn catalog_for_server(ctx: &Ctx, sv: &Server) -> Result<Catalog> {
-    let (cat, list) = tokio::join!(catalog_for(ctx, &sv.module), ctx.api.instance_commands(&sv.id));
-    let mut cat = cat?;
-    if let Some(list) = list
-        .ok()
-        .as_ref()
-        .and_then(|v| v.get("commands"))
-        .and_then(Value::as_array)
-    {
+    let (catalog, response) = tokio::join!(catalog_for(ctx, &sv.module), ctx.api.instance_commands(&sv.id));
+    let data = match response {
+        Ok(data) => data,
+        Err(e)
+            if matches!(
+                e.downcast_ref::<CliError>(),
+                Some(CliError::Api { status: 404 | 405, .. })
+            ) =>
+        {
+            return catalog
+        }
+        Err(e) => return Err(e),
+    };
+    let mut cat = catalog.unwrap_or_default();
+    if let Some(list) = data["commands"].as_array() {
         cat.add_instance_commands(list);
+    }
+    if let Some(available) = data["console"].as_bool() {
+        cat.interaction_mode = Some(if available { "console" } else { "commands" }.into());
     }
     Ok(cat)
 }
@@ -748,6 +758,14 @@ pub(crate) mod tests {
         let ask = crate::prompt::Prompt { enabled: true, yes: false };
         assert_eq!(ask_input(&ask, def, &def.inputs[0]).unwrap(), json!("hidden"));
         assert_eq!(ask_input(&ask, def, &def.inputs[1]).unwrap(), json!("shown"));
+        let sensitive = Catalog::from_module(
+            &json!({"commands":{"fields":[{
+                "name":"secret","sensitive":true,"inputs":[{"name":"text","type":"text"}]
+            }]}}),
+            None,
+        );
+        let def = sensitive.find("secret").unwrap();
+        assert_eq!(ask_input(&ask, def, &def.inputs[0]).unwrap(), json!("hidden"));
     }
 
     /// 게임 설정 파일에 쓰지 못한 저장(`synced: false`)은 실패로 알린다
@@ -962,9 +980,17 @@ pub(crate) mod tests {
         }
         let (port, _) = fake_daemon(daemon).await;
         let ctx = quiet_ctx(port);
-        let sv = crate::resolve::Server { id: "1".into(), name: "mc".into(), module: "minecraft".into(), raw: Value::Null };
-        let cat = crate::catalog::Catalog { commands: Vec::new(), interaction_mode: Some("console".into()) };
-        let err = exec_line(&ctx, &sv, &cat, "save-all").await.unwrap_err();
+        let sv = crate::resolve::Server {
+            id: "1".into(),
+            name: "mc".into(),
+            module: "minecraft".into(),
+            raw: Value::Null,
+        };
+        let mut cat = crate::catalog::Catalog {
+            commands: Vec::new(),
+            interaction_mode: Some("console".into()),
+        };
+        let err = exec_line(&ctx, &sv, &mut cat, "save-all").await.unwrap_err();
         let err = err.downcast::<CliError>().unwrap();
         assert_eq!((err.exit_code(), err.to_string()), (1, "Unknown command".to_string()));
     }
@@ -1209,5 +1235,263 @@ pub(crate) mod tests {
         assert_eq!(bool_option(&ask, "q", &json!(true)).unwrap(), json!(true));
         let quiet = crate::prompt::Prompt { enabled: false, yes: false };
         assert_eq!(bool_option(&quiet, "q", &Value::Null).unwrap(), Value::Null);
+    }
+    #[tokio::test]
+    async fn instance_contract_uses_form_alias_and_explicit_console_modes() {
+        fn daemon(line: &str, body: &Value) -> (u16, Value) {
+            match line {
+                "POST /api/instance/one/command"
+                    if body["mode"] == "form" && body["command"] == "give" && body["args"]["n"] == 5 =>
+                {
+                    (200, json!({"success":true,"outcome":"confirmed"}))
+                }
+                "POST /api/instance/one/command"
+                    if body["mode"] == "console" && body["command"] == "give 5 -literal" && body["args"].is_null() =>
+                {
+                    (200, json!({"success":true,"outcome":"sent"}))
+                }
+                _ => (400, json!({"success":false,"message":"wrong request"})),
+            }
+        }
+        let (port, _) = fake_daemon(daemon).await;
+        let ctx = quiet_ctx(port);
+        let server = Server {
+            id: "one".into(),
+            name: "test".into(),
+            module: "any".into(),
+            raw: Value::Null,
+        };
+        let mut cat = Catalog::default();
+        cat.add_instance_commands(&[
+            json!({"name":"give","method":"console","source":"module","aliases":["gift"],
+            "risk":"safe","ready":true,"inputs":[{"name":"n","type":"integer","required":true}]}),
+        ]);
+        exec_line(&ctx, &server, &mut cat, "gift 5").await.unwrap();
+        exec_line(&ctx, &server, &mut cat, ":raw give 5 -literal")
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn inactive_commands_never_fall_back_to_raw_console() {
+        let (port, calls) = fake_daemon(|_, _| (200, json!({"success":true}))).await;
+        let server = Server {
+            id: "one".into(),
+            name: "test".into(),
+            module: "any".into(),
+            raw: Value::Null,
+        };
+        let mut cat = Catalog::default();
+        cat.add_instance_commands(
+            &[json!({"name":"test","source":"module","method":"console","ready":false,
+                "reason":"unsupported_version","aliases":["short"],"risk":"safe"})],
+        );
+        assert!(exec_line(&quiet_ctx(port), &server, &mut cat, "short").await.is_err());
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn instance_contract_rejects_http_422_and_scrubs_sensitive_replies() {
+        let (port, _) = fake_daemon(|_, _| {
+            (
+                422,
+                json!({
+                    "success":false,"error_code":"command_failed","outcome":"rejected",
+                    "sensitive":true,"error":"example-value","rejected":{"reason":"example-value"}
+                }),
+            )
+        })
+        .await;
+        let server = Server {
+            id: "one".into(),
+            name: "test".into(),
+            module: "any".into(),
+            raw: Value::Null,
+        };
+        let mut cat = Catalog::default();
+        cat.add_instance_commands(&[json!({"name":"register","source":"module","method":"console",
+                "sensitive":true,"risk":"safe","inputs":[{"name":"token","type":"password"}]})]);
+        let err = exec_line(&quiet_ctx(port), &server, &mut cat, "register example-value")
+            .await
+            .unwrap_err();
+        let api = err.downcast_ref::<CliError>().unwrap();
+        assert_eq!(api.code(), "command_failed");
+        assert_eq!(api.to_json()["status"], 422);
+        assert!(!api.to_json().to_string().contains("example-value"));
+    }
+
+    #[tokio::test]
+    async fn instance_contract_requires_danger_confirmation_for_raw_template_heads() {
+        let (port, calls) = fake_daemon(|_, _| (200, json!({"success":true}))).await;
+        let server = Server {
+            id: "one".into(),
+            name: "test".into(),
+            module: "any".into(),
+            raw: Value::Null,
+        };
+        let mut cat = Catalog::default();
+        cat.add_instance_commands(&[json!({"name":"reset-route","source":"module","method":"module",
+                "transport":"console","risk":"danger","console_heads":["custom:reset"]})]);
+        let err = exec_line(&quiet_ctx(port), &server, &mut cat, "custom:reset world")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<CliError>(),
+            Some(CliError::NeedsConfirm { .. })
+        ));
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn instance_contract_keeps_fixed_subcommands_and_quoted_tails_in_the_form() {
+        let (port, _) = fake_daemon(|path, body| {
+            if path == "POST /api/instance/one/command"
+                && body["mode"] == "form"
+                && body["args"].is_null()
+                && matches!(
+                    body["command"].as_str(),
+                    Some(r#"team add "Alice Lee""# | r#"message "Alice Lee" {"text":"a  b"}"#)
+                )
+            {
+                (200, json!({"outcome":"confirmed"}))
+            } else {
+                (400, json!({"error":"wrong syntax"}))
+            }
+        })
+        .await;
+        let server = Server {
+            id: "one".into(),
+            name: "test".into(),
+            module: "any".into(),
+            raw: Value::Null,
+        };
+        let mut cat = Catalog::default();
+        cat.add_instance_commands(&[
+            json!({"name":"join-team","method":"console","console_template":"team add {name}","risk":"safe","inputs":[{"name":"name","syntax":"quoted"}]}),
+            json!({"name":"remove-team","method":"console","console_template":"team remove {name}","risk":"danger"}),
+            json!({"name":"message","method":"console","risk":"safe","inputs":[{"name":"to","syntax":"quoted"},{"name":"body","syntax":"rest"}]}),
+        ]);
+        let ctx = quiet_ctx(port);
+        exec_line(&ctx, &server, &mut cat, r#"team add "Alice Lee""#)
+            .await
+            .unwrap();
+        exec_line(&ctx, &server, &mut cat, r#"message "Alice Lee" {"text":"a  b"}"#)
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn instance_contract_distinguishes_an_unchanged_or_unconfirmed_command() {
+        crate::i18n::init("ko");
+        let _guard = output::SINK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let rec = seen.clone();
+        let _sink = output::SinkGuard::install(Box::new(move |_, text| rec.lock().unwrap().push(text.to_owned())));
+        let mut ctx = quiet_ctx(0);
+        ctx.out = output::Out { json: false };
+        for (kind, title) in [
+            ("confirmed", t!("run.confirmed")),
+            ("sent", t!("run.sent")),
+            ("unchanged", t!("run.unchanged")),
+        ] {
+            seen.lock().unwrap().clear();
+            print_result(&ctx, &json!({"outcome":kind, "data":{"response":""}}));
+            assert!(seen.lock().unwrap().contains(&title));
+        }
+        seen.lock().unwrap().clear();
+        print_result(&ctx, &json!({"data":{"response":"","outcome":"unknown"}}));
+        let messages = seen.lock().unwrap();
+        assert!(messages.contains(&t!("run.sent")) && !messages.contains(&t!("run.confirmed")));
+    }
+
+    #[tokio::test]
+    async fn instance_contract_refuses_ambiguous_aliases_without_running_either_command() {
+        let (port, calls) = fake_daemon(|_, _| (200, json!({"success":true}))).await;
+        let server = Server {
+            id: "one".into(),
+            name: "test".into(),
+            module: "any".into(),
+            raw: Value::Null,
+        };
+        let mut cat = Catalog::default();
+        cat.add_instance_commands(&[
+            json!({"name":"first","aliases":["shared"],"method":"console","risk":"safe"}),
+            json!({"name":"second","aliases":["Shared"],"method":"console","risk":"danger"}),
+        ]);
+        let err = exec_line(&quiet_ctx(port), &server, &mut cat, "shared")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<CliError>(),
+            Some(CliError::Ambiguous { .. })
+        ));
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn instance_contract_keeps_instance_methods_when_module_listing_is_missing() {
+        let (port, _) = fake_daemon(|path, _| match path {
+            "GET /api/instance/one/commands" => (
+                200,
+                json!({
+                    "console":false,
+                    "commands":[{"name":"check","method":"rest","source":"module","ready":true,"aliases":["verify"],
+                        "inputs":[{"name":"target","syntax":"word","pattern":"[a-z]+"}]}]
+                }),
+            ),
+            _ => (404, json!({"success":false})),
+        })
+        .await;
+        let server = Server {
+            id: "one".into(),
+            name: "test".into(),
+            module: "any".into(),
+            raw: Value::Null,
+        };
+        let cat = catalog_for_server(&quiet_ctx(port), &server).await.unwrap();
+        assert!(!cat.accepts_raw());
+        let cmd = cat.find("verify").unwrap();
+        assert_eq!((&*cmd.method, &*cmd.transport), ("rest", "rest"));
+        assert_eq!(cmd.inputs[0].pattern.as_deref(), Some("[a-z]+"));
+    }
+    #[tokio::test]
+    async fn attached_console_rechecks_instance_after_server_start() {
+        let (port, calls) = fake_daemon(|path, body| match path {
+            "GET /api/instance/one/commands" => (
+                200,
+                json!({"console":false,"commands":[
+                    {"name":"apply","method":"rest","ready":true,"risk":"safe","sensitive":true,
+                        "inputs":[{"name":"code","type":"password","required":true}]}
+                ]}),
+            ),
+            "POST /api/instance/one/command" if body["mode"] == "form" && body["command"] == "apply" => {
+                (200, json!({"outcome":"confirmed"}))
+            }
+            _ => (404, json!({"success":false})),
+        })
+        .await;
+        let server = Server {
+            id: "one".into(),
+            name: "test".into(),
+            module: "any".into(),
+            raw: Value::Null,
+        };
+        let mut before = Catalog::default();
+        before.add_instance_commands(&[
+            json!({"name":"apply","method":"rest","ready":false,"reason":"server_not_running"}),
+        ]);
+        let mut ctx = quiet_ctx(port);
+        ctx.attached = true;
+        exec_line(&ctx, &server, &mut before, "apply sample").await.unwrap();
+        assert!(before.masked("apply sample").is_some());
+        assert_eq!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|path| path.starts_with("POST "))
+                .count(),
+            1
+        );
     }
 }

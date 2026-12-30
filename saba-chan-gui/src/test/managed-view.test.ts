@@ -49,13 +49,30 @@ describe('콘솔 빠른 명령', () => {
     // 예전 이름 rcon·rcon_template은 데몬이 console·console_template으로 읽어 준다 (module_loader)
     it('console 명령 중 템플릿이 이름으로 시작하는 것만', async () => {
         const { consoleQuickCommands } = await import('../utils/serverView');
-        const fields = [
-            { name: 'say', method: 'console', console_template: 'say {message}' },
-            { name: 'save-all', method: 'console', console_template: 'save-all' },
-            { name: 'kickall', method: 'console', console_template: 'kick @a' },
-            { name: 'players', method: 'rest' },
-            { name: 'backup' },
-        ] as CommandField[];
+        const base: Omit<CommandField, 'name'> = {
+            label: '',
+            description: null,
+            method: 'console',
+            http_method: null,
+            endpoint_template: null,
+            console_template: null,
+            inputs: [],
+        };
+        const fields: CommandField[] = [
+            { ...base, name: 'say', console_template: 'say {message}' },
+            { ...base, name: 'save-all', console_template: 'save-all' },
+            { ...base, name: 'kickall', console_template: 'kick @a' },
+            {
+                ...base,
+                name: 'private',
+                inputs: [
+                    { name: 'code', type: 'password', label: null, placeholder: null, default: null, required: true },
+                ],
+            },
+            { ...base, name: 'offline', ready: false },
+            { ...base, name: 'players', method: 'rest' },
+            { ...base, name: 'backup', method: null },
+        ];
         expect(consoleQuickCommands(fields).map((c) => c.name)).toEqual(['say', 'save-all']);
         expect(consoleQuickCommands(undefined)).toEqual([]);
     });

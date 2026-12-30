@@ -33,6 +33,8 @@
     "agreement_required": "Acceptez {{names}} pour pouvoir démarrer le serveur. Acceptation dans Saba-chan sur le PC.",
     "memory_limit_at_start": "Serveur arrêté : limite de mémoire ({{limit}} Mio) atteinte au démarrage. Placez la limite au-dessus du paramètre de RAM, ou videz-la.",
     "runner_missing": "saba-runner introuvable : démarrage géré impossible. Désactivez le démarrage géré de ce serveur ou réinstallez Saba-chan.",
+    "backup_offline_required": "La sauvegarde du jeu n’a pas été confirmée. Arrêtez le serveur avant de lancer la copie.",
+    "command_unavailable": "Cette commande n’est pas disponible sur ce serveur.",
     "backup_save_rejected": "Le serveur a refusé la commande d'enregistrement",
     "backup_save_unconfirmed": "Le serveur n'a pas confirmé l'enregistrement",
     "backup_server_stopped": "Le serveur s'est arrêté pendant la sauvegarde",

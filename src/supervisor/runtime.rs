@@ -45,8 +45,8 @@ pub(crate) struct InstanceRuntime {
     pub ready: ready::Ready,
     /// 정지와 복원 전 백업 정리가 함께 쥐는 문 (`Runtimes::stop_gate`)
     pub stop_gate: Arc<tokio::sync::Mutex<()>>,
-    /// 모듈 `instance_commands()` 결과와 읽은 때 (`ipc/handlers/command.rs`)
-    pub commands: Option<(Instant, crate::commands::InstanceCommands)>,
+    /// 인스턴스마다 명령 목록 조회 한 건만 진행한다.
+    pub commands: Arc<tokio::sync::Mutex<Option<crate::service::command::CachedCommands>>>,
     /// 데몬이 직접 띄운 non-managed 서버의 끝 (모니터가 종료 코드로 가른다)
     pub launched: Option<super::process::LaunchedExit>,
 }

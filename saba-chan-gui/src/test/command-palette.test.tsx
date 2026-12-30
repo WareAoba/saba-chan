@@ -115,8 +115,12 @@ describe('명령 팔레트', () => {
         expect(screen.getByText('Send this command to Survival')).toBeInTheDocument();
         press('Enter');
         await flush();
-        expect(window.api.executeCommand).toHaveBeenCalledWith('mc-1', { command: 'say', args: { message: 'hello' } });
-        expect(screen.getByText('Sent')).toBeInTheDocument();
+        expect(window.api.executeCommand).toHaveBeenCalledWith('mc-1', {
+            mode: 'form',
+            command: 'say',
+            args: { message: 'hello' },
+        });
+        expect(screen.getByText('Sent · unconfirmed')).toBeInTheDocument();
         // 팔레트로 보낸 명령도 명령 탭 실행 기록에 남는다 (데몬 이벤트는 앱이 보낸 명령을 거른다)
         expect(useUIStore.getState().commandHistoryMap['mc-1']?.at(-1)).toMatchObject({
             command: 'say hello',
@@ -136,7 +140,56 @@ describe('명령 팔레트', () => {
         expect(screen.getByRole('button', { name: 'Press again to send' })).toBeInTheDocument();
         press('Enter');
         await flush();
-        expect(window.api.executeCommand).toHaveBeenCalledWith('mc-1', { command: 'kick', args: {} });
+        expect(window.api.executeCommand).toHaveBeenCalledWith('mc-1', { mode: 'form', command: 'kick', args: {} });
+    });
+
+    it('별명으로 찾은 비밀번호 명령은 확인 칩과 결과, 기록 모두에서 값을 가린다', async () => {
+        window.api.instanceCommands = vi.fn().mockResolvedValue({
+            commands: [
+                {
+                    ...say,
+                    name: 'account',
+                    aliases: ['invitation'],
+                    sensitive: true,
+                    inputs: [
+                        { name: 'who', type: 'text', required: true },
+                        { name: 'key', type: 'password', required: true },
+                    ],
+                },
+            ],
+        }) as never;
+        window.api.executeCommand = vi
+            .fn()
+            .mockResolvedValue({ outcome: 'sent', sensitive: true, message: 'private-value' }) as never;
+        render(<CommandPalette />);
+        await open();
+        type('invitation');
+        press('Enter');
+        type('Alex');
+        press('Enter');
+        type('private-value');
+        press('Enter');
+        expect(document.body.textContent).toContain('account Alex ••••');
+        expect(document.body.textContent).not.toContain('private-value');
+        press('Enter');
+        await flush();
+        expect(document.body.textContent).not.toContain('private-value');
+        expect(useUIStore.getState().commandHistoryMap['mc-1']?.at(-1)).toMatchObject({
+            command: 'account Alex ••••',
+            outcome: 'sent',
+        });
+    });
+
+    it('입력 형식이 텍스트라도 명령 전체가 민감하면 확인 칩을 가린다', async () => {
+        window.api.instanceCommands = vi.fn().mockResolvedValue({ commands: [{ ...say, sensitive: true }] }) as never;
+        render(<CommandPalette />);
+        await open();
+        type('broad');
+        press('Enter');
+        type('private-value');
+        press('Enter');
+        expect(document.body.textContent).not.toContain('private-value');
+        expect(document.body.textContent).toContain('say ••••');
     });
 
     it('조작은 데몬 액션으로 하고, 데몬이 되묻는 정지는 확인 뒤 실행한다', async () => {
@@ -235,7 +288,11 @@ describe('명령 팔레트', () => {
         press('Enter');
         press('Enter');
         await flush();
-        expect(window.api.executeCommand).toHaveBeenCalledWith('mc-1', { command: 'say', args: { message: 'bye' } });
+        expect(window.api.executeCommand).toHaveBeenCalledWith('mc-1', {
+            mode: 'form',
+            command: 'say',
+            args: { message: 'bye' },
+        });
     });
 
     it('바로 가기는 실행하지 않고 그 화면을 연다 (디스코드 서버 탭은 실제 메뉴 이름)', async () => {

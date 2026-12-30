@@ -341,13 +341,50 @@ mod tests {
     fn another_commands_shown_name_is_not_a_command_word() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("locales")).unwrap();
-        std::fs::write(tmp.path().join("locales/ko.json"), r#"{"commands": {"kick": {"label": "플레이어 추방"}}}"#).unwrap();
-        let field = |name: &str| crate::module_loader::CommandField { name: name.into(), label: name.into(), description: None, method: None, http_method: None, endpoint_template: None, console_template: None, risk: None, inputs: vec![], remote: true, reply_pattern: None };
+        std::fs::write(
+            tmp.path().join("locales/ko.json"),
+            r#"{"commands": {"kick": {"label": "플레이어 추방"}}}"#,
+        )
+        .unwrap();
+        let field = |name: &str| crate::module_loader::CommandField {
+            name: name.into(),
+            label: name.into(),
+            description: None,
+            method: None,
+            http_method: None,
+            endpoint_template: None,
+            console_template: None,
+            risk: None,
+            inputs: vec![],
+            remote: true,
+            ..Default::default()
+        };
         let servers = vec![server("a", "survival", "minecraft")];
-        let mc = ModuleView { name: "minecraft".into(), commands: vec![field("kick"), field("save-all")], locale_dir: Some(tmp.path().to_path_buf()), ..Default::default() };
-        let want = InstanceWords { commands: BTreeMap::from([("save-all".to_string(), vec!["플레이어 추방".to_string()])]), ..Default::default() };
-        let problems = validate(&servers[0], Some(&mc), &want, &servers, std::slice::from_ref(&mc), &HashMap::new());
-        assert_eq!(problems.iter().map(|p| (p.reason, p.conflict_with.as_deref())).collect::<Vec<_>>(), vec![("conflict", Some("kick"))]);
+        let mc = ModuleView {
+            name: "minecraft".into(),
+            commands: vec![field("kick"), field("save-all")],
+            locale_dir: Some(tmp.path().to_path_buf()),
+            ..Default::default()
+        };
+        let want = InstanceWords {
+            commands: BTreeMap::from([("save-all".to_string(), vec!["플레이어 추방".to_string()])]),
+            ..Default::default()
+        };
+        let problems = validate(
+            &servers[0],
+            Some(&mc),
+            &want,
+            &servers,
+            std::slice::from_ref(&mc),
+            &HashMap::new(),
+        );
+        assert_eq!(
+            problems
+                .iter()
+                .map(|p| (p.reason, p.conflict_with.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![("conflict", Some("kick"))]
+        );
     }
 
     #[test]

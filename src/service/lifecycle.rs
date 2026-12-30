@@ -468,7 +468,7 @@ pub async fn stop_idle_servers(state: &IPCServer) {
 
 pub(crate) async fn stop_idle_servers_at(state: &IPCServer, now: u64) {
     use crate::supervisor::{idle, players};
-    let (runtime, due): (_, Vec<(String, u64, u64)>) = {
+    let (runtime, due): (_, Vec<(String, idle::Rule, u64)>) = {
         let supervisor = state.supervisor.read().await;
         let mut due = Vec::new();
         for instance in supervisor.instance_store.list() {
@@ -480,18 +480,18 @@ pub(crate) async fn stop_idle_servers_at(state: &IPCServer, now: u64) {
             // 켠 시각을 모르는 서버(다시 붙은 뒤 추적표에 없는 것)는 켠 직후가 아니라고 본다
             let started = started.unwrap_or_default();
             let count = players::for_stop(&supervisor.runtime, &instance.id);
-            if let Some(minutes) = idle::observe(&instance.id, idle::rule_of(instance), started, count, now) {
-                due.push((instance.id.clone(), minutes, started));
+            let rule = idle::rule_of(instance);
+            if idle::observe(&instance.id, rule, started, count, now).is_some() && let Some(rule) = rule {
+                due.push((instance.id.clone(), rule, started));
             }
         }
         (supervisor.runtime.clone(), due)
     };
-    for (id, minutes, started) in due {
-        // 그사이 누가 들어왔으면 끄지 않는다
-        if players::for_stop(&runtime, &id) != Some(0) {
-            idle::forget(&id);
+    for (id, rule, started) in due {
+        // 앞 서버를 정지하는 동안 누가 잠시라도 들어왔으면 끄지 않는다.
+        let Some(minutes) = idle::observe(&id, Some(rule), started, players::for_stop(&runtime, &id), now) else {
             continue;
-        }
+        };
         tracing::info!("Stopping '{}': no players for {} minutes", id, minutes);
         // 정지 전에 적어 둔다: 정지 알림(`instance.stopped` `idleMinutes`)이 이 분을 싣는다
         idle::mark_stopped(&id, minutes, saba_runner::now());

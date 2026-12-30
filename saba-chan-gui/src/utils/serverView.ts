@@ -1,6 +1,6 @@
 import type { TFunction } from 'i18next';
-import type { CommandAliasInfo, ModuleInfo, ServerInfo } from '../types/daemon';
-import { type CommandField, withCommandAliases } from './commandRisk';
+import type { ApiBody, CommandAliasInfo, ModuleInfo, ServerInfo } from '../types/daemon';
+import { type CommandField, sensitiveCommand, withCommandAliases } from './commandRisk';
 
 /**
  * 서버 한 개를 화면에 어떻게 보여줄지 정하는 순수 함수 모음.
@@ -65,6 +65,15 @@ export function playersText(server: Partial<ServerInfo>) {
     return Number.isInteger(p.max) ? `${p.online}/${p.max}` : `${p.online}`;
 }
 
+/** 이름을 읽지 못해도 데몬이 확인한 접속자 수는 유지한다. 중복 이름은 별도 접속으로 둔다. */
+export function playerRoster(result: ApiBody) {
+    const players: { name: string }[] = Array.isArray(result.players)
+        ? result.players.filter((p: { name?: string }) => typeof p?.name === 'string' && p.name.trim())
+        : [];
+    const online: number = result.online ?? players.length;
+    return { players, online, max: result.max, incomplete: online !== players.length };
+}
+
 /** 켜기/끄기 버튼이 지금 무엇을 해야 하는지 */
 export function primaryAction(status: string) {
     if (status === 'running') return 'stop';
@@ -98,7 +107,7 @@ export function isManaged(server?: Partial<ServerInfo> | null) {
  */
 export function interactionOf(server: Partial<ServerInfo>, moduleData?: Partial<ModuleInfo> | null) {
     const supported = moduleData?.protocols?.supported || [];
-    const hasCommands = (moduleData?.commands?.fields || []).length > 0;
+    const hasCommands = !!moduleData?.commands?.hook || (moduleData?.commands?.fields || []).length > 0;
     const hasConsole = isManaged(server);
     const hasInput = hasConsole && supported.includes('stdin');
     return { console: hasConsole, input: hasInput, commands: hasCommands || !hasInput };
@@ -120,7 +129,7 @@ export function defaultServerTab(interaction: ReturnType<typeof interactionOf>, 
  */
 export function consoleQuickCommands(fields: CommandField[] = [], commandAliases: Record<string, CommandAliasInfo> | null = null) {
     return withCommandAliases(fields, commandAliases).filter((c) => {
-        if (c.method !== 'console') return false;
+        if (c.method !== 'console' || c.ready === false || sensitiveCommand(c)) return false;
         const template = c.console_template;
         return !template || template.trim().split(/\s+/)[0].toLowerCase() === String(c.name).toLowerCase();
     });
@@ -133,6 +142,22 @@ export function commandText(t: TFunction, moduleName: string, cmd: { name: strin
         label: t(`${ns}.label`, { defaultValue: cmd.label || cmd.name }),
         description: t(`${ns}.description`, { defaultValue: cmd.description || '' }),
     };
+}
+
+/** 명령과 입력에 모듈 locales 문구를 입힌다 (`mod_<모듈>:commands.<이름>`) */
+export function localizeCommands(t: TFunction, moduleName: string, list: CommandField[]) {
+    return list.map((c) => {
+        const ns = `mod_${moduleName}:commands.${c.name}.inputs`;
+        return {
+            ...c,
+            ...commandText(t, moduleName, c),
+            inputs: c.inputs?.map((input) => ({
+                ...input,
+                label: t(`${ns}.${input.name}.label`, { defaultValue: input.label || input.name }),
+                placeholder: t(`${ns}.${input.name}.placeholder`, { defaultValue: input.placeholder || '' }),
+            })),
+        };
+    });
 }
 
 /** 명령 입력 칸 이름: 모듈 locales(`mod_<모듈>:commands.<명령>.inputs.<칸>.label`)가 앞서고, 없으면 모듈이 준 이름, 그다음 칸 이름 */

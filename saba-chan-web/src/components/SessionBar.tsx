@@ -37,13 +37,18 @@ export function SessionBar({
     return (
         <header className="topbar">
             <div className="topbar-row">
-                <h1 className="topbar-title">
+                <h1 className="topbar-title" aria-label={hostId ? t('app_name') : undefined}>
                     <img className="topbar-logo" src={art.icon} alt="" />
                     <Wordmark className="topbar-wordmark" />
                     {!hostId && <span className="pill">{t('no_pc.badge')}</span>}
                 </h1>
                 {children}
-                <div className={`timer${warning ? ' timer-warn' : ''}`} title={t('session.remaining')}>
+                <div
+                    className={`timer${warning ? ' timer-warn' : ''}`}
+                    role="timer"
+                    aria-label={t('session.remaining')}
+                    title={t('session.remaining')}
+                >
                     <Icon name="clock" size={14} /> {remainingText(expiresAt, now)}
                 </div>
                 <button type="button" className="btn btn-plain btn-small" onClick={() => session?.extend()}>

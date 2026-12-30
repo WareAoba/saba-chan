@@ -1,3 +1,5 @@
+import { schedulingBlock } from '@gui/utils/commandReply';
+import { schedulable, sensitiveCommand } from '@gui/utils/commandRisk';
 import {
     ACTIONS,
     COMMAND,
@@ -63,7 +65,7 @@ export function SchedulePanel({
     const { t, i18n } = useTranslation();
     const { t: tg } = useTranslation('gui');
     const toast = useApp((s) => s.toast);
-    const commands = useCommands(api, server, moduleData, t);
+    const { commands } = useCommands(api, server, moduleData, t);
     const [info, setInfo] = useState<ScheduleInfo | ScheduleFailure | null>(null);
     const [drafts, setDrafts] = useState<TaskDraft[]>([]);
     const [keep, setKeep] = useState('10');
@@ -146,6 +148,7 @@ export function SchedulePanel({
         if (!value.startsWith('cmd:')) return patch(d.key, { action: value });
         const name = value.slice(4);
         const cmd = findCommand(commands, name);
+        if (!cmd || !schedulable(cmd)) return;
         const keepArgs: Record<string, string> = name === d.command ? d.args : {};
         // 기본값을 채우고, 기본값 없는 필수 체크박스는 꺼진 값(false)으로 둔다 (손대지 않아도 저장된다)
         const defaults = Object.fromEntries(
@@ -184,7 +187,13 @@ export function SchedulePanel({
             value: a,
             label: tg(`maintenance.action_${a}`, { defaultValue: a }),
         })),
-        ...commands.map((c) => ({ value: `cmd:${c.name}`, label: `${tg('maintenance.action_command')} ${c.label}` })),
+        ...commands.map((c) => ({
+            value: 'cmd:' + c.name,
+            label: [tg('maintenance.action_command') + ' ' + c.label, schedulingBlock(c, tg)]
+                .filter(Boolean)
+                .join(' · '),
+            disabled: !schedulable(c),
+        })),
     ];
 
     return (
@@ -355,17 +364,22 @@ export function SchedulePanel({
                                             />
                                         </label>
                                     )}
-                                    {command?.inputs?.map((input) => (
-                                        <CommandInput
-                                            key={input.name}
-                                            input={input}
-                                            value={d.args[input.name] ?? ''}
-                                            onChange={(v) =>
-                                                patch(d.key, { args: { ...d.args, [input.name]: String(v) } })
-                                            }
-                                        />
-                                    ))}
+                                    {command &&
+                                        !sensitiveCommand(command) &&
+                                        command.inputs?.map((input) => (
+                                            <CommandInput
+                                                key={input.name}
+                                                input={input}
+                                                value={d.args[input.name] ?? ''}
+                                                onChange={(v) =>
+                                                    patch(d.key, { args: { ...d.args, [input.name]: String(v) } })
+                                                }
+                                            />
+                                        ))}
                                 </div>
+                                {command && !schedulable(command) && (
+                                    <p className="field-error">{schedulingBlock(command, tg)}</p>
+                                )}
                                 {command?.risk === 'danger' && (
                                     <p className="field-error">{tg('maintenance.command_danger')}</p>
                                 )}

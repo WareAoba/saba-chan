@@ -33,6 +33,8 @@
     "agreement_required": "サーバーを起動するには{{names}}への同意が必要です。PC の サバちゃん で同意してください。",
     "memory_limit_at_start": "起動中にメモリ上限 ({{limit}} MiB) に達したためサーバーが停止しました。上限を RAM 設定より高くするか、空にしてください。",
     "runner_missing": "saba-runner がないため管理型起動は使用不可。このサーバーの管理型起動をオフにするか、サバちゃん を再インストールしてください。",
+    "backup_offline_required": "保存完了を確認できません。サーバーを停止してからバックアップしてください。",
+    "command_unavailable": "このサーバーではこのコマンドを使用できません。",
     "backup_save_rejected": "サーバーが保存コマンドを拒否",
     "backup_save_unconfirmed": "サーバーの保存完了応答なし",
     "backup_server_stopped": "バックアップ中にサーバーが終了",

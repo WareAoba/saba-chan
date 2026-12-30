@@ -80,4 +80,11 @@ describe('접속자 없을 때 자동 정지 설정', () => {
         expect(screen.getByText(t('server_settings.idle_stop_unsupported'))).toBeTruthy();
         expect(screen.queryByRole('spinbutton', { name: t('server_settings.idle_stop_minutes') })).toBeNull();
     });
+    it('접속자 수를 아직 확인하지 못한 경우는 미지원과 구분한다', () => {
+        const p = props(false, { idle_stop: true });
+        Object.assign(p.settingsServer, { idle_stop_waiting: true, status: 'running' });
+        render(<ServerSettingsModal {...(p as unknown as ComponentProps<typeof ServerSettingsModal>)} />);
+        expect(screen.getByText(t('server_settings.idle_stop_waiting'))).toBeTruthy();
+        expect(screen.queryByText(t('server_settings.idle_stop_unsupported'))).toBeNull();
+    });
 });

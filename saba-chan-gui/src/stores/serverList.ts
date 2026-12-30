@@ -12,9 +12,16 @@ export function serverListActions(set: StoreApi<ServerState>['setState'], get: (
     // ── fetchServers ──
     const fetchServers = async () => {
         const seq = ++internal.fetchSeq.sent;
+        const superseded = () => seq !== internal.fetchSeq.sent;
         try {
-            const data = await retryWithBackoff(() => window.api.serverList({ notices: true }), 3, 800);
+            // 이벤트와 주기 조회가 겹치면 최신 요청만 재시도한다. 이미 받은 포트 알림은 처리한다.
+            const data = await retryWithBackoff(
+                () => (superseded() ? Promise.resolve(undefined) : window.api.serverList({ notices: true })),
+                3,
+                800,
+            );
             const list = data?.servers;
+            if (!list && superseded()) return;
             if (list) {
                 const stale = seq < internal.fetchSeq.applied;
                 if (!stale) internal.fetchSeq.applied = seq;
@@ -140,6 +147,7 @@ export function serverListActions(set: StoreApi<ServerState>['setState'], get: (
                 }
             }
         } catch (error) {
+            if (superseded()) return;
             console.error('Failed to fetch servers:', error);
             const errorMsg = translateError((error as Error).message);
             const now = Date.now();
@@ -148,7 +156,7 @@ export function serverListActions(set: StoreApi<ServerState>['setState'], get: (
                 internal.lastErrorToast = now;
             }
         } finally {
-            set({ loading: false });
+            if (!superseded() || seq === internal.fetchSeq.applied) set({ loading: false });
         }
     };
     return { fetchServers };

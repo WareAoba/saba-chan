@@ -364,7 +364,7 @@
     "attach_help": "Mit {{name}}-Konsole verbunden. Befehl eingeben, :help für Hilfe, :q zum Verlassen (Server läuft weiter).",
     "empty": "(keine Konsolenausgabe)",
     "following": "Verfolge {{name}}. Strg+C zum Beenden.",
-    "meta_help": ":q verlassen · :commands Spielbefehle anzeigen · :start / :stop Server starten / stoppen · alles andere wird als Spielbefehl gesendet",
+    "meta_help": ":q verlassen · :commands Spielbefehle anzeigen · :start / :stop Server starten / stoppen · alles andere wird als Spielbefehl gesendet · :raw Direkt senden",
     "not_running": "{{name}} gestoppt. Letztes Log wird angezeigt, neue Zeilen erscheinen nach dem Start.",
     "started": "── Server gestartet ──",
     "reattached": "── Daemon neu verbunden (letzte Zeilen) ──",
@@ -482,7 +482,8 @@
       "autosave_not_resumed": "Backup erstellt, aber Autospeichern des Servers nicht wieder eingeschaltet. Server neu starten: saba-chan-cli restart <name>",
       "backup_failed_autosave_off": "Backup fehlgeschlagen, Autospeichern des Servers nicht wieder eingeschaltet. Server neu starten: saba-chan-cli restart <name>",
       "backup_save_rejected": "Server hat den Speicherbefehl abgelehnt, kein Backup. Server stoppen und erneut sichern: saba-chan-cli stop <name>",
-      "backup_save_unconfirmed": "Keine Speicherbestätigung vom Server, kein Backup. Gleich erneut versuchen oder Server stoppen und sichern: saba-chan-cli stop <name>",
+      "backup_save_unconfirmed": "Speichern unbestätigt · Server vor der Sicherung stoppen",
+      "backup_offline_required": "Vor der Sicherung den Server stoppen.",
       "backup_server_stopped": "Server während des Backups beendet, Backup verworfen. Serverstatus prüfen und erneut sichern: saba-chan-cli backup <Name>",
       "snapshot_not_found": "Kein automatisches Backup des Spiels",
       "invalid_relay_url": "Server-chan-Adresse nur als https:// zulässig (http nur für localhost, 127.0.0.1 oder [::1] beim Test auf diesem PC)",
@@ -698,9 +699,33 @@
     "out_of_range": "{{label}} muss zwischen {{min}} und {{max}} liegen.",
     "pick": "Befehl für {{name}}",
     "raw_ok": "Zeilen außerhalb der Liste werden unverändert an die Konsole gesendet.",
-    "rejected": "Der Server hat den Befehl abgelehnt",
-    "sent": "Erledigt.",
-    "too_many_args": "Zu viele Argumente. Verwendung: {{usage}}"
+    "rejected": "Vom Server abgelehnt",
+    "sent": "Gesendet · Anwendung unbestätigt",
+    "too_many_args": "Zu viele Argumente. Verwendung: {{usage}}",
+    "confirmed": "Anwendung bestätigt",
+    "unchanged": "Keine Änderung",
+    "failed": "Befehl fehlgeschlagen",
+    "must_be_integer": "Eine ganze Zahl für {{label}} eingeben.",
+    "invalid_format": "Format von {{label}} prüfen.",
+    "server_commands": "Serverbefehle",
+    "plugins": "Erweiterungen",
+    "risk_label": "Risiko",
+    "risk": {
+      "safe": "Sicher",
+      "caution": "Vorsicht",
+      "danger": "Gefahr"
+    },
+    "unavailable": "Nicht verfügbar",
+    "reason": {
+      "in_game_only": "Nur im Spiel",
+      "unsupported_version": "Für diese Version nicht verfügbar",
+      "unsupported_settings": "Mit diesen Einstellungen nicht verfügbar",
+      "server_not_running": "Server gestoppt",
+      "no_command_path": "Keine Verbindung für Serverbefehle."
+    },
+    "console_mode": "Direkte Konsole",
+    "form_mode": "Befehlsformular ▾",
+    "search": "Befehle oder Kürzel suchen"
   },
   "server": {
     "checking_update": "Suche nach Updates für {{name}}...",
@@ -1128,6 +1153,7 @@
       "notice.clear": "Alle Hinweise löschen"
     },
     "arg": {
+      "server.commands.search": "Befehle oder Kürzel suchen",
       "module.maker.game": "Spiel für die erste Anfrage",
       "perm.level.add.above": "Direkt über diese Stufe setzen (Standard: direkt unter den Besitzer)",
       "perm.level.move.above": "Direkt über diese Stufe verschieben",
@@ -1733,7 +1759,7 @@
       "port": "Daemon-Port",
       "language": "Sprache"
     },
-    "keys_console": "Enter an den Server senden · ↑↓ Verlauf · Tab Befehl ergänzen · Bild↑/Bild↓ blättern · Esc zurück",
+    "keys_console": "Enter an den Server senden · ↑↓ Verlauf · Tab Befehl ergänzen · Bild↑/Bild↓ blättern · Esc zurück · Ctrl+R Formular und Direktmodus wechseln",
     "keys_running": "Befehl läuft · Strg+C stoppen · F2 Ausgabe · andere Seiten bleiben nutzbar",
     "choose": "Auswählen",
     "enter_text": "Eingabe",
@@ -1984,7 +2010,9 @@
   },
   "players": {
     "title": "{{server}}: {{count}} online",
-    "none": "Keine Spieler online"
+    "none": "Keine Spieler online",
+    "missing": "{{count}} online · Namen unvollständig",
+    "waiting": "Spielerzahl wird ermittelt"
   },
   "lists": {
     "title": "{{list}}: {{count}}",

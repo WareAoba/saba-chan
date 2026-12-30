@@ -1,5 +1,5 @@
-import { useEffect, useId, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { Dialog } from 'radix-ui';
+import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { errorText as maintenanceText } from '@gui/components/servers/maintenanceText';
 import { wordmarkFor } from '@gui/utils/wordmark';
@@ -212,37 +212,71 @@ export function Segments({ value, options, onChange, scroll = false, ariaLabel }
     );
 }
 
-/** 열린 창을 Esc 로 닫는다 */
-function useEscape(onClose: (() => void) | null | undefined) {
-    useEffect(() => {
-        if (!onClose) return;
-        const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, [onClose]);
+/** 시트 안에서 확인창을 열면 시트도 배경이 된다. 마지막에 연 창만 조작할 수 있다. */
+function syncModalBackground() {
+    const layers = document.querySelectorAll<HTMLElement>('.scrim');
+    const root = document.getElementById('root');
+    if (root) root.inert = layers.length > 0;
+    layers.forEach((layer, i) => {
+        layer.inert = i < layers.length - 1;
+    });
+}
+
+interface ModalProps {
+    kind: 'dialog' | 'sheet';
+    onClose: () => void;
+    children: React.ReactNode;
+}
+
+/** 창을 여는 버튼은 별도 화면에 있고, 확인 도중 잠시 비활성화되기도 한다. */
+function Modal({ kind, onClose, children }: ModalProps) {
+    const [opener] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
+    return (
+        <Dialog.Root open onOpenChange={(open) => !open && onClose()}>
+            <Dialog.Portal>
+                <Dialog.Overlay className="scrim">
+                    <Dialog.Content
+                        className={kind}
+                        aria-modal="true"
+                        onOpenAutoFocus={syncModalBackground}
+                        onCloseAutoFocus={(event) => {
+                            event.preventDefault();
+                            syncModalBackground();
+                            // 목록이 갱신되어 추가 버튼 등 같은 동작이 다른 곳에 다시 생길 수 있다.
+                            const target = opener?.id && !opener.isConnected ? document.getElementById(opener.id) : opener;
+                            target?.focus({ preventScroll: true });
+                        }}
+                    >
+                        {children}
+                    </Dialog.Content>
+                </Dialog.Overlay>
+            </Dialog.Portal>
+        </Dialog.Root>
+    );
 }
 
 export function ConfirmHost() {
     const { t } = useTranslation();
     const confirm = useApp((s) => s.confirm);
-    useEscape(confirm ? () => confirm.done(false) : null);
     if (!confirm) return null;
-    // 겹치는 창은 body 바로 아래에 그린다: 움직이는 화면 상자 안이면 fixed가 그 상자를 기준으로 놓인다
-    return createPortal(
-        // biome-ignore lint/a11y/noStaticElementInteractions: 바깥을 눌러 닫는 보조 동작 (키보드는 Esc)
-        <div className="scrim" role="presentation" onClick={(e) => e.target === e.currentTarget && confirm.done(false)}>
-            <div className="dialog" role="dialog" aria-modal="true">
-                <h3>{confirm.title}</h3>
-                {confirm.message && <p className="dialog-text">{confirm.message}</p>}
-                <div className="dialog-actions">
-                    <Button onClick={() => confirm.done(false)}>{t('cancel')}</Button>
-                    <Button tone={confirm.danger ? 'danger' : 'accent'} onClick={() => confirm.done(true)}>
-                        {confirm.confirmLabel || t('confirm')}
-                    </Button>
+    return (
+        <Modal kind="dialog" onClose={() => confirm.done(false)}>
+            {confirm.icon && (
+                <div className="dialog-context" aria-hidden="true">
+                    <Icon name={confirm.icon} size={16} /> {confirm.confirmLabel}
                 </div>
+            )}
+            <Dialog.Title asChild>
+                <h3>{confirm.title}</h3>
+            </Dialog.Title>
+            {confirm.message && <Dialog.Description className="dialog-text">{confirm.message}</Dialog.Description>}
+            <div className="dialog-actions">
+                <Button onClick={() => confirm.done(false)}>{t('cancel')}</Button>
+                <Button tone={confirm.danger ? 'danger' : 'accent'} onClick={() => confirm.done(true)}>
+                    {confirm.confirmLabel || t('confirm')}
+                </Button>
             </div>
-        </div>,
-        document.body,
+        </Modal>
     );
 }
 
@@ -267,20 +301,17 @@ interface SheetProps {
 
 export function Sheet({ title, onClose, children }: SheetProps) {
     const { t } = useTranslation();
-    useEscape(onClose);
-    return createPortal(
-        // biome-ignore lint/a11y/noStaticElementInteractions: 바깥을 눌러 닫는 보조 동작 (키보드는 Esc)
-        <div className="scrim" role="presentation" onClick={(e) => e.target === e.currentTarget && onClose()}>
-            <div className="sheet" role="dialog" aria-modal="true">
-                <header className="sheet-head">
+    return (
+        <Modal kind="sheet" onClose={onClose}>
+            <header className="sheet-head">
+                <Dialog.Title asChild>
                     <h3>{title}</h3>
-                    <button type="button" className="icon-btn" onClick={onClose} aria-label={t('close')}>
-                        <Icon name="close" />
-                    </button>
-                </header>
-                <div className="sheet-body">{children}</div>
-            </div>
-        </div>,
-        document.body,
+                </Dialog.Title>
+                <button type="button" className="icon-btn" onClick={onClose} aria-label={t('close')}>
+                    <Icon name="close" />
+                </button>
+            </header>
+            <div className="sheet-body">{children}</div>
+        </Modal>
     );
 }

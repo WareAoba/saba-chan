@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ComponentType } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useGuideStore } from '../components/guides/guides';
@@ -15,7 +15,6 @@ const page = (modules: { name: string }[] = []) => (
     <ServersPage servers={[]} modules={modules} onAddServer={vi.fn()} drag={{ cardRefs: { current: {} } }} />
 );
 
-// 처음 켜면 디스코드 연결 → 쓰던 서버 불러오기 / 새로 만들기, 모듈이 없으면 모듈 받기를 먼저
 describe('처음 시작하기 가이드', () => {
     beforeEach(() => {
         window.api = {
@@ -24,16 +23,21 @@ describe('처음 시작하기 가이드', () => {
         } as unknown as typeof window.api;
         useUIStore.getState()._resetForTest();
         useSettingsStore.setState({ settingsReady: true, closedGuides: [] });
-        useGuideStore.setState({ onboarding: null, step: null, addServerMode: null });
+        useGuideStore.setState({ onboarding: null, step: null, after: null, addServerMode: null });
         useServerStore.setState({ modules: [] });
     });
 
-    it('서버가 없으면 디스코드 연결부터, 나중에 하기를 누르면 불러오기·새로 만들기를 고른다', async () => {
+    it('연결 전에도 인사말 아래에서 새 서버·기존 서버·디스코드 순으로 고른다', async () => {
         render(page());
         await act(async () => {});
-        expect(screen.getByText("Connect Discord first.")).toBeInTheDocument();
-        fireEvent.click(screen.getByRole('button', { name: 'Later' }));
-        expect(screen.getByText('Do you already run a game server?')).toBeInTheDocument();
+        const guide = screen.getByRole('region', { name: 'Getting started' });
+        expect(within(guide).getByRole('heading')).toHaveTextContent("Hi, I'm Saba-chan!");
+        expect(guide.querySelector('img')).toHaveAttribute('src', './title.png');
+        const choices = within(guide).getAllByRole('button', { name: /Create a new server|Import an existing server|Connect Discord/ });
+        expect(choices).toHaveLength(3);
+        expect(choices[0]).toHaveAccessibleName(/Create a new server/);
+        expect(choices[1]).toHaveAccessibleName(/Import an existing server/);
+        expect(choices[2]).toHaveAccessibleName('Connect Discord');
     });
 
     it('가이드가 열릴 때 가이드 열림음을 한 번 내고, 단계를 넘길 때는 다시 내지 않는다', async () => {
@@ -41,34 +45,55 @@ describe('처음 시작하기 가이드', () => {
         (window.api as unknown as Record<string, unknown>).playSound = playSound;
         render(page());
         await act(async () => {});
-        fireEvent.click(screen.getByRole('button', { name: 'Later' }));
+        fireEvent.click(screen.getByRole('button', { name: /Create a new server/ }));
+        expect(await screen.findByRole('heading', { name: 'Get a game module' })).toHaveFocus();
+        fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+        expect(screen.getByRole('button', { name: /Create a new server/ })).toHaveFocus();
         expect(playSound).toHaveBeenCalledTimes(1);
         expect(playSound).toHaveBeenCalledWith('guideOpen');
     });
 
-    it('디스코드 연결하기는 디스코드 화면으로 보내고, 돌아오면 갈림길이다', async () => {
+    it('디스코드 연결 후에도 서버를 선택할 수 있고 연결을 다시 권하지 않는다', async () => {
         render(page());
         await act(async () => {});
         fireEvent.click(screen.getByRole('button', { name: /Connect Discord/ }));
         expect(useUIStore.getState().activeTab).toBe('discord');
-        expect(useGuideStore.getState().step).toBe('fork');
+        vi.mocked(window.api.onboarding).mockResolvedValue({ steps: [{ id: 'discord', done: true }], next: null });
+        await act(async () => useUIStore.getState().setActiveTab('servers'));
+        expect(await screen.findByText('Discord connected')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Connect Discord' })).toBeNull();
+        expect(screen.getByRole('button', { name: /Create a new server/ })).toBeInTheDocument();
     });
 
-    it('모듈이 없으면 불러오기 전에 모듈 받기를, 있으면 불러오기 창을 바로 연다', async () => {
-        useGuideStore.setState({ step: 'fork' });
-        const { rerender } = render(page());
-        fireEvent.click(screen.getByRole('button', { name: /Import an existing server/ }));
-        expect(useGuideStore.getState()).toMatchObject({ step: 'modules', after: 'migrate' });
-        expect(await screen.findByText('Minecraft')).toBeInTheDocument();
-
-        act(() => {
-            useGuideStore.setState({ step: 'fork' });
+    describe.each([
+        ['new', /Create a new server/],
+        ['migrate', /Import an existing server/],
+    ] as const)('%s 경로', (mode, name) => {
+        it('모듈이 있으면 선택한 흐름을 바로 연다', async () => {
             useServerStore.setState({ modules: [{ name: 'minecraft' }] as never });
+            render(page([{ name: 'minecraft' }]));
+            await act(async () => {});
+            fireEvent.click(screen.getByRole('button', { name }));
+            expect(useUIStore.getState().showModuleManager).toBe(true);
+            expect(useGuideStore.getState().addServerMode).toBe(mode);
+            act(() => useUIStore.getState().setShowModuleManager(false));
+            expect(screen.getByRole('button', { name })).toHaveFocus();
         });
-        rerender(page([{ name: 'minecraft' }]));
-        fireEvent.click(screen.getByRole('button', { name: /Import an existing server/ }));
-        expect(useUIStore.getState().showModuleManager).toBe(true);
-        expect(useGuideStore.getState().addServerMode).toBe('migrate');
+
+        it('모듈이 없으면 먼저 받은 뒤 처음에 고른 흐름을 연다', async () => {
+            const api = window.api as unknown as Record<string, ReturnType<typeof vi.fn>>;
+            api.moduleInstallFromManifest = vi.fn().mockResolvedValue({ success: true });
+            useServerStore.setState({ fetchModules: vi.fn().mockResolvedValue(undefined) });
+            render(page());
+            await act(async () => {});
+            fireEvent.click(screen.getByRole('button', { name }));
+            expect(useGuideStore.getState()).toMatchObject({ step: 'modules', after: mode });
+            fireEvent.click(await screen.findByRole('button', { name: 'Get' }));
+            await waitFor(() => expect(useUIStore.getState().showModuleManager).toBe(true));
+            expect(useGuideStore.getState().addServerMode).toBe(mode);
+            act(() => useUIStore.getState().setShowModuleManager(false));
+            expect(screen.getByRole('button', { name })).toHaveFocus();
+        });
     });
 
     it('모듈을 받으면 체크리스트의 다음 할 일도 다시 묻는다', async () => {
@@ -83,15 +108,14 @@ describe('처음 시작하기 가이드', () => {
         await waitFor(() => expect(api.onboarding.mock.calls.length).toBe(before + 1));
     });
 
-    it('갈림길에 머문 채 서버가 생기면 가이드를 접고 서버 목록을 보인다', async () => {
-        useGuideStore.setState({ step: 'fork' });
+    it('첫 화면에 머문 채 서버가 생기면 가이드를 접고 서버 목록을 보인다', async () => {
         const { rerender } = render(page());
-        expect(screen.getByText('Do you already run a game server?')).toBeInTheDocument();
+        expect(screen.getByRole('region', { name: 'Getting started' })).toBeInTheDocument();
         const server = { id: 's1', name: 'Alpha', module: 'minecraft', status: 'stopped' };
         rerender(<ServersPage servers={[server]} modules={[]} onAddServer={vi.fn()} drag={{ cardRefs: { current: {} } }} />);
         await act(async () => {});
         expect(useGuideStore.getState().step).toBeNull();
-        expect(screen.queryByText('Do you already run a game server?')).toBeNull();
+        expect(screen.queryByRole('region', { name: 'Getting started' })).toBeNull();
     });
 
     it('✕로 닫으면 빈 화면으로 돌아간다', async () => {
@@ -99,7 +123,7 @@ describe('처음 시작하기 가이드', () => {
         await act(async () => {});
         fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0]);
         expect(useSettingsStore.getState().closedGuides).toContain('firstRun');
-        expect(screen.queryByRole('button', { name: 'Later' })).toBeNull();
+        expect(screen.queryByRole('heading', { name: "Hi, I'm Saba-chan!" })).toBeNull();
     });
 });
 
@@ -116,12 +140,13 @@ describe('가이드가 게임 서버를 고르게 할 때', () => {
             render(<ServersPage servers={servers} modules={[]} onAddServer={vi.fn()} drag={{ cardRefs: { current: {} } }} />),
         );
         fireEvent.change(screen.getByPlaceholderText('Find a server'), { target: { value: 'srv5' } });
-        expect(screen.getAllByRole('option')).toHaveLength(1);
+        const serverList = () => within(screen.getByRole('list', { name: 'Servers' })).getAllByRole('listitem');
+        expect(serverList()).toHaveLength(1);
         await act(async () => {
             useUIStore.getState().setActiveServerId(null);
             useGuideStore.setState({ active: { id: 'g', step: 0, pick: 'server' } });
         });
-        expect(screen.getAllByRole('option')).toHaveLength(6);
+        expect(serverList()).toHaveLength(6);
         expect(useUIStore.getState().activeServerId).toBeNull();
         unmount();
         useGuideStore.setState({ active: null });

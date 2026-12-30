@@ -9,6 +9,9 @@ const ALLOWED = new Set([
     '@gui/utils/serverView',
     // 데몬 호출 결과가 실패인지 (앱과 같은 판정)
     '@gui/utils/apiResult',
+    // 인스턴스 명령 목록과 실행 결과 해석을 앱과 공유한다.
+    '@gui/hooks/useInstanceCommands',
+    '@gui/utils/commandReply',
     // 켜기·끄기·다시 켜기 답 해석 (약관·저장 없이 끄기·이미 켜짐·그만둠, 앱과 같은 판정)
     '@gui/utils/serverControl',
     '@gui/utils/localizedText',

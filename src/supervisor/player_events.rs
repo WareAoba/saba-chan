@@ -74,23 +74,55 @@ impl Patterns {
 
     /// 콘솔 줄 하나에서 접속·퇴장과 이름을 찾는다. 이름이 비면 없는 것으로 본다
     pub fn parse(&self, line: &str) -> Option<(String, Change)> {
+        self.member(line).map(|(name, _, change)| (name, change))
+    }
+
+    /// 식별자는 인원 계산과 자동 강퇴에만 쓴다. 외부로 보내는 이벤트에는 이름만 싣는다.
+    fn member(&self, line: &str) -> Option<(String, Option<String>, Change)> {
         let find = |list: &[regex::Regex]| {
             list.iter().find_map(|re| {
-                let name: String = re.captures(line)?.name("name")?.as_str().chars().filter(|c| !c.is_control()).take(NAME_MAX).collect();
-                (!name.trim().is_empty()).then_some(name)
+                let caps = re.captures(line)?;
+                let name: String = caps
+                    .name("name")?
+                    .as_str()
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(NAME_MAX)
+                    .collect();
+                let identity = caps
+                    .name("id")
+                    .map(|m| m.as_str())
+                    .filter(|s| super::players::valid_id(s))
+                    .map(str::to_owned);
+                (!name.trim().is_empty()).then_some((name, identity))
             })
         };
-        find(&self.join).map(|n| (n, Change::Join)).or_else(|| find(&self.leave).map(|n| (n, Change::Leave)))
+        find(&self.join)
+            .map(|(n, id)| (n, id, Change::Join))
+            .or_else(|| find(&self.leave).map(|(n, id)| (n, id, Change::Leave)))
     }
 }
 
 /// 시작 결과를 받는다. 새로 띄운 managed 프로세스이고 문구가 있으면 프로세스가 끝날 때까지 콘솔을 본다
-pub fn after_start(rt: &super::runtime::Runtimes, instance_id: &str, instance: &str, result: &anyhow::Result<Value>, console: Option<Arc<ManagedProcess>>, join: &[String], leave: &[String], chat: &[String]) {
+pub fn after_start(
+    rt: &super::runtime::Runtimes,
+    instance_id: &str,
+    instance: &str,
+    result: &anyhow::Result<Value>,
+    console: Option<Arc<ManagedProcess>>,
+    join: &[String],
+    leave: &[String],
+    chat: &[String],
+) {
     let Ok(body) = result else { return };
-    if body.get("success").and_then(Value::as_bool) != Some(true) || body.get("already_running").and_then(Value::as_bool) == Some(true) {
+    if body.get("success").and_then(Value::as_bool) != Some(true)
+        || body.get("already_running").and_then(Value::as_bool) == Some(true)
+    {
         return;
     }
-    let (Some(proc), Some(patterns)) = (console, Patterns::with_chat(join, leave, chat)) else { return };
+    let (Some(proc), Some(patterns)) = (console, Patterns::with_chat(join, leave, chat)) else {
+        return;
+    };
     let (rt, id, name) = (rt.clone(), instance_id.to_string(), instance.to_string());
     tokio::spawn(async move { watch(rt, id, name, proc, patterns).await });
 }
@@ -108,10 +140,22 @@ async fn watch(rt: super::runtime::Runtimes, id: String, name: String, proc: Arc
     watch_from(rt, id, name, proc, patterns, false).await
 }
 
-async fn watch_from(rt: super::runtime::Runtimes, id: String, name: String, proc: Arc<ManagedProcess>, patterns: Patterns, reattached: bool) {
-    // 다시 붙은 서버는 접속자를 세지 않는다: 되살린 콘솔은 끝부분만이라(러너 로그 꼬리) 센 수가 모자랄 수 있고,
-    // 센 수는 모듈이 알려 준 수보다 앞선다 (`players::get`)
-    let roster = (patterns.can_count() && !reattached).then(|| super::players::roster_start(&rt, &id));
+async fn watch_from(
+    rt: super::runtime::Runtimes,
+    id: String,
+    name: String,
+    proc: Arc<ManagedProcess>,
+    patterns: Patterns,
+    reattached: bool,
+) {
+    // 다시 붙은 콘솔은 부분 목록이다. 전체 명단을 한 번 확인하기 전에는 인원수로 쓰지 않는다.
+    let roster = patterns.can_count().then(|| {
+        if reattached {
+            super::players::reattached_roster(&rt, &id)
+        } else {
+            super::players::roster_start(&rt, &id)
+        }
+    });
     let mut next_line = 0;
     if reattached {
         // 되살린 줄에서 아직 들어와 있는 것으로 보이는 사람 (알 수 있는 만큼만)
@@ -121,14 +165,21 @@ async fn watch_from(rt: super::runtime::Runtimes, id: String, name: String, proc
             if !line.source.is_server_output() || !patterns.can_count() {
                 continue;
             }
-            match patterns.parse(&line.content) {
-                Some((player, Change::Join)) => present.insert(player),
-                Some((player, Change::Leave)) => present.remove(&player),
-                None => false,
-            };
+            // 과거 로그의 ID는 현재 접속자로 확정할 수 없다. 명단 복구나 새 입장을 기다린다.
+            if let (Some(roster), Some((player, None, change))) = (roster, patterns.member(&line.content)) {
+                super::players::member_change(&rt, &id, roster, &player, None, change == Change::Join);
+            }
         }
+        present.extend(
+            super::players::present(&rt, Some(&id))
+                .into_iter()
+                .map(|(_, name)| name),
+        );
         if !present.is_empty() {
-            crate::events::emit("instance.players_present", json!({ "instanceId": id, "instance": name, "players": present }));
+            crate::events::emit(
+                "instance.players_present",
+                json!({ "instanceId": id, "instance": name, "players": present }),
+            );
         }
     }
     loop {
@@ -139,14 +190,24 @@ async fn watch_from(rt: super::runtime::Runtimes, id: String, name: String, proc
             if !line.source.is_server_output() {
                 continue;
             }
-            if let Some((player, change)) = patterns.parse(&line.content) {
+            if let Some((player, identity, change)) = patterns.member(&line.content) {
                 if let Some(roster) = roster {
-                    super::players::roster_change(&rt, &id, roster, &player, change == Change::Join);
+                    super::players::member_change(
+                        &rt,
+                        &id,
+                        roster,
+                        &player,
+                        identity.as_deref(),
+                        change == Change::Join,
+                    );
                     if change == Change::Leave && super::players::counted(&rt, &id) == Some(0) {
                         super::chat_link::end(&rt, &id, &name, "empty", roster);
                     }
                 }
-                crate::events::emit("instance.player", json!({ "instanceId": id, "instance": name, "player": player, "change": change.as_str() }));
+                crate::events::emit(
+                    "instance.player",
+                    json!({ "instanceId": id, "instance": name, "player": player, "change": change.as_str() }),
+                );
             } else if let Some((player, message)) = patterns.parse_chat(&line.content) {
                 // 설정은 줄마다 읽는다: 켜 둔 채로 설정을 바꾸면 바로 따른다. 디스코드에서 보낸 글의 메아리는 되돌리지 않는다
                 if super::game_chat::is_echo(&id, &player, message) {

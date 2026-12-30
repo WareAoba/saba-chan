@@ -5,6 +5,8 @@ use super::*;
 /// 인스턴스에 설치할 때 함께 싣는 것: 그 인스턴스의 설정, 격리 실행이 쓸 데이터 폴더, 받은 경로로 인정할 인스턴스 폴더, HOST 문맥
 pub(crate) struct InstanceInstall {
     settings: Value,
+    server_version: Option<String>,
+    install_branch: Option<String>,
     data_dirs: Vec<String>,
     boundary: crate::module_paths::Boundary,
     host: crate::plugin::host::Context,
@@ -19,6 +21,11 @@ impl InstanceInstall {
     ) -> Self {
         Self {
             settings: Value::Object(Supervisor::module_settings_for_call(instance, metadata)),
+            server_version: instance.server_version.clone(),
+            install_branch: metadata
+                .and_then(|m| m.install.as_ref())
+                .and_then(|i| instance.install_branch(&i.method))
+                .map(str::to_owned),
             data_dirs: Supervisor::instance_data_dirs(instance, instance_dir),
             boundary: crate::module_paths::Boundary::for_instance(instance, instance_dir, metadata),
             host,
@@ -72,6 +79,8 @@ impl InstallCall {
     /// 그 인스턴스의 설치: 설정과 데이터 폴더를 싣고, 받은 경로는 인스턴스의 폴더도 인정한다
     pub(crate) fn instance(mut self, target: InstanceInstall) -> Self {
         self.config["settings"] = target.settings;
+        self.config["server_version"] = json!(target.server_version);
+        self.config["install_branch"] = json!(target.install_branch);
         self.config[crate::sandbox::INSTANCE_DATA_DIRS] = json!(target.data_dirs);
         self.instance_boundary = Some(target.boundary);
         self.host = Some(target.host);
@@ -99,6 +108,25 @@ impl InstallCall {
         }
         Ok(value)
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn contract_install_keeps_the_current_build_separate_from_the_requested_branch() {
+    let text = "[module]\nname='plain'\nversion='1.0.0'\nentry='lifecycle.py'\n[install]\nmethod='store'\n";
+    let (state, id, tmp) = crate::service::backup::tests::server_with(text, None).await;
+    let sup = state.supervisor.read().await;
+    let mut instance = sup.instance_store.get(&id).unwrap().clone();
+    instance.server_version = Some("3.9".into());
+    instance.record_installed_version("store", "stable");
+    let m = sup.module_loader.get_module(&instance.module_name).unwrap();
+    let target = InstanceInstall::of(&instance, tmp.path(), Some(&m.metadata), state.host_context(&id));
+    let call = InstallCall::new("plain", m.entry_path(), tmp.path().to_str().unwrap(), &[])
+        .version(Some("beta"))
+        .instance(target);
+    assert_eq!(call.config["version"], "beta");
+    assert_eq!(call.config["server_version"], "3.9");
+    assert_eq!(call.config["install_branch"], "stable");
 }
 
 /// 모듈이 알린 설치 진행을 프로비저닝 추적에 옮긴다 (모듈이 단계 이름을 주지 않으면 `default_label`)
