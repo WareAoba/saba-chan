@@ -225,7 +225,7 @@ ue4-ini는 hook을 선언하지 않는다. steamcmd의 condition은 `instance.ex
 
 ### 3.5 의존성 처리
 
-- 익스텐션 간 의존성: 현재 세 manifest 모두 `dependencies: {}`다.
+- 익스텐션 간 의존성: 현재 네 manifest 모두 `dependencies: {}`다.
 - node: 데몬에는 Node 런타임 관리가 없다. 익스텐션 manifest에도 node 의존성을 선언할 방법이 없다.
 - Python 의존성: 익스텐션별 requirements 선언이 없다. 공용 venv를 쓴다.
 
@@ -317,7 +317,7 @@ slot 이름·창·종류는 `SLOT_TABLE` 한 곳에 있다. 종류: `inline`은 
 | `run(instanceId, 'start'\|'stop'\|'restart')` | 넘겼으면 `true`, 하지 않았으면 `false`. 메인 창은 앱 버튼과 같은 `useServerStore` 액션(`startServer`·`stopServer`·`restartServer`)을 거친다: 정지·재시작은 확인 창을 띄우고 `true`를 돌려주므로, 사용자가 취소해도 `true`다(결과는 `on`으로 받는다). 트레이 팝업과 바탕화면 오버레이는 `instanceStart`·`instanceStop`·`instanceRestart`를 바로 부르고 데몬 답으로 `true`/`false`를 정한다. 이 PC 데몬이라고 확인한 때만 정지·재시작을 보내고, 원격 데몬이거나 아직 모르면 `false`(그 창들은 원격 정지를 두 번 눌러 확정한다) |
 | `openApp(route?)` | 메인 창: 상단 페이지(`servers`·`discord`·`activity`·`settings`·`ext:<id>`)로 옮기거나, `server:<인스턴스 id>`(영문·숫자·`-`·`_` 128자까지)면 그 서버를 연다. 그 밖의 값은 무시한다. 트레이 팝업: 메인 창을 연다. 바탕화면 오버레이: 메인 창을 열고, `server:<id>`면 셸이 그 서버를 연다(`app:openServer`, 메인 창이 막 뜨는 중이면 준비된 뒤). 앱 탭이면 그 탭을 연다(`app:openRoute`) |
 | `on(type, fn)` | 데몬 이벤트(`/api/events`, 01 문서) 구독. `type` `*`는 전부. 끊는 함수를 돌려준다. 트레이 팝업은 이벤트를 받지 않아 부르지 않는다 |
-| `assetUrl(path)` | manifest `gui.assets` 폴더의 파일(그 폴더 기준 이름, `/`로 나눈다)을 이 창에서 그릴 수 있는 URL(`blob:`)로 준다(`Promise<string \| null>`). 처음 부를 때 이 PC 데몬에서 받고(`extensionGuiAsset`), 그 창이 닫히거나 익스텐션을 내릴 때까지 같은 URL을 준다. 데몬 요청은 셸이 토큰을 붙여 대행하므로 번들에 주소를 그대로 주지 않고 받은 파일의 URL을 준다. 형식은 이름의 확장자로 붙인다(webp·png·jpg·gif·svg·avif). 받지 못하면 `null`이고 다음에 다시 받는다 (0.1.15-0) |
+| `assetUrl(path)` | manifest `gui.assets` 폴더의 파일(그 폴더 기준 이름, `/`로 나눈다)을 이 창에서 그릴 수 있는 URL(`blob:`)로 준다(`Promise<string \| null>`). 처음 부를 때 이 PC 데몬에서 받고(`extensionGuiAsset`), 그 창이 닫히거나 익스텐션을 내릴 때까지 같은 URL을 준다. 데몬 요청은 셸이 토큰을 붙여 대행하므로 번들에 주소를 그대로 주지 않고 받은 파일의 URL을 준다. 형식은 이름의 확장자로 붙인다(webp·png·jpg·gif·svg·avif). 받지 못하면 `null`이고 다음에 다시 받는다 (0.1.14-beta.2) |
 
 - 번들은 여전히 `window.api`에 손이 닿는다(4.1 보안). `host`는 그것을 쓰지 않아도 되게 하는 정해진 통로이고, 막는 장치는 아니다.
 
@@ -353,7 +353,8 @@ slot 이름·창·종류는 `SLOT_TABLE` 한 곳에 있다. 종류: `inline`은 
 
 - `ue4_ini.py`는 hook과 추가 권한이 없는 Python 라이브러리다. `section`에 지정한 구역에서 `OptionSettings` 한 줄을 읽고 쓴다. 대괄호는 생략할 수 있다. 구역을 지정하지 않으면 첫 `OptionSettings` 줄의 구역을 쓴다. 이때 해당 줄이 없으면 쓰기를 거부한다.
 - `read_option_settings(ini_path, section)`는 파일이나 설정이 없으면 빈 사전을 돌려준다. 파일을 읽지 못하면 `OSError`, 값이 손상됐거나 같은 구역에 설정이 중복되면 `ValueError`를 낸다. 기존 `parse_option_settings`는 두 오류에도 빈 사전을 돌려준다.
-- `write_option_settings(ini_path, props, section, quoted_keys, bare_keys)`는 기존 값을 모두 해석할 수 있을 때만 설정 줄을 교체한다. 다른 구역과 줄바꿈을 보존한다. 바뀐 내용이 있으면 공용 `atomic_write`로 저장한다. 손상된 파일은 그대로 두고 `False`를 돌려준다.
+- `write_option_settings(ini_path, props, section, quoted_keys, bare_keys)`는 기존 값을 모두 해석할 수 있을 때만 설정 줄을 교체한다. 다른 구역과 줄바꿈을 보존한다. 바뀐 내용이 있으면 공용 `atomic_write`로 저장한다. 손상된 파일은 그대로 두고 `False`를 돌려준다. `min_app_version`은 0.1.14-beta.4다.
+
 - palworld가 `requires_extensions = ["steamcmd", "ue4-ini"]`로 요구한다(`M:palworld/module.toml`). INI를 건드릴 때 공용 `load_extension`으로 import하고, 없으면 그 함수만 `extension_required`를 돌려준다. disable하면 import 가드가 import를 막는다(2.1).
 
 ### 5.5 module → extension 참조 방식
