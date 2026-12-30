@@ -387,7 +387,7 @@ impl Supervisor {
 
     /// 모듈 `[module.dependencies]` 중 못 맞춘 것 (`"ext-steamcmd >=1.0.0 (installed 0.9.0)"` 꼴). 다 맞으면 None.
     /// 데몬(`saba-core`)과 설치·활성화된 익스텐션(`ext-<id>`)만 본다. 다른 키(gui, cli 등)는 데몬이 알 수 없어 넘긴다
-    async fn unmet_module_dependencies(&self, module_name: &str) -> Option<Vec<String>> {
+    pub(crate) async fn unmet_module_dependencies(&self, module_name: &str) -> Option<Vec<String>> {
         let module = self.module_loader.get_module(module_name).ok()?;
         if module.metadata.dependencies.is_empty() {
             return None;

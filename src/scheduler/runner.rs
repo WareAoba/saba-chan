@@ -612,6 +612,9 @@ async fn run_update(
         }
         return skipped("no_update");
     }
+    if let Err(failure) = server_update::apply::updatable(&*state.supervisor.read().await, id).await {
+        return failed(failure.code());
+    }
     let running_now = is_running(state, id).await;
     if let Err(outcome) = count_down(state, id, task, fire, key, "schedule.update_warning", running_now).await {
         return outcome;

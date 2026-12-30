@@ -307,6 +307,14 @@ async fn stop_update_start_when(state: &IPCServer, id: &str, only_if_empty: bool
         return None;
     }
     let was_running = crate::service::backup::is_running(state, id).await;
+    if was_running {
+        // 예고 중에 설치 방식이나 익스텐션이 바뀌었으면 끄지 않는다.
+        let checked = apply::updatable(&*state.supervisor.read().await, id).await;
+        if let Err(failure) = checked {
+            apply::emit_update_failed(state, id, failure.reason().unwrap_or("update failed")).await;
+            return Some(false);
+        }
+    }
     if was_running && only_if_empty {
         let players = crate::supervisor::players::fresh(&state.supervisor, id).await;
         if players != Some(0) {
@@ -611,7 +619,7 @@ fn warn_minutes_for(requested: Option<u32>, players: Option<u32>) -> u32 {
 /// 켜진 서버의 `apply-update`: 예고 뒤 업데이트를 걸고 바로 답한다
 pub(crate) async fn apply_to_running(state: &IPCServer, id: &str, warn_minutes: Option<u32>) -> Outcome {
     // 업데이트할 수 없는 서버(직접 설치 등)는 예고하거나 끄기 전에 거절한다 (꺼진 서버와 같은 400)
-    apply::updatable(&*state.supervisor.read().await, id)?;
+    apply::updatable(&*state.supervisor.read().await, id).await?;
     // 예고 없이 끌지(0명)는 기억한 수(최대 1분 전)가 아니라 지금 수로 정한다 (모르면 예고한다)
     let players = crate::supervisor::players::fresh(&state.supervisor, id).await;
     let minutes = warn_minutes_for(warn_minutes, players);
@@ -726,6 +734,39 @@ mod tests {
         let mut again = Watch::default();
         resume_postponed(id, &mut again);
         assert!(!again.waiting, "resumed once");
+    }
+
+    #[tokio::test]
+    async fn an_outdated_install_extension_blocks_setup_and_update_before_warning_or_stop() {
+        use crate::service::instance::{create, install};
+        let toml = format!("{NO_BACKUP}\n[module.dependencies]\next-foo = '>=0.2.0'\n[install]\nmethod = 'foo'\nrequires_extensions = ['foo']\n");
+        let (state, id, tmp) = server_with(&toml, None).await;
+        let root = tmp.path().join("extensions");
+        std::fs::create_dir_all(root.join("foo")).unwrap();
+        std::fs::write(root.join("foo/manifest.json"), r#"{"id":"foo","name":"Foo","version":"0.1.0"}"#).unwrap();
+        let mut manager = crate::extension::ExtensionManager::new_isolated(root.to_str().unwrap());
+        manager.discover().unwrap();
+        manager.enable("foo").unwrap();
+        *state.extension_manager.write().await = manager;
+        {
+            let mut sup = state.supervisor.write().await;
+            let mut instance = sup.instance_store.get(&id).unwrap().clone();
+            instance.apply_install_extension_data("foo", &[]);
+            sup.instance_store.update(&id, instance).unwrap();
+        }
+        let check = |result: Outcome| {
+            let failure = result.expect_err("the installation method is too old");
+            assert_eq!(failure.status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(failure.body["error_code"], "module_dependency_unsatisfied", "{}", failure.body);
+            assert_eq!(failure.body["missing_dependencies"], json!(["ext-foo >=0.2.0 (installed 0.1.0)"]));
+        };
+        check(create::check(&state, json!({"name":"another","module_name":"plain"})).await);
+        let dir = tmp.path().join("install-here");
+        check(install::install(&state, "plain", &json!({"version":"1","install_dir":dir})).await);
+        assert!(!dir.exists());
+        check(apply_to_running(&state, &id, Some(5)).await);
+        assert!(!is_pending(&id));
+        check(apply(&state, &id, None).await);
     }
 
     #[tokio::test]

@@ -159,7 +159,7 @@ pub(crate) async fn emit_update_failed(state: &IPCServer, id: &str, error: &str)
 
 /// 이 인스턴스를 `apply-update`로 업데이트할 수 있는가: 있고, 모듈에 설치 설정이 있고, 설치 방식 익스텐션이 설치했다.
 /// 켜진 서버의 업데이트는 예고·정지 전에 이것부터 본다 (업데이트할 수 없는 서버를 끄지 않게)
-pub(crate) fn updatable(
+pub(crate) async fn updatable(
     supervisor: &crate::supervisor::Supervisor,
     id: &str,
 ) -> Result<(crate::instance::ServerInstance, crate::module_loader::ModuleInstallConfig), Failure> {
@@ -190,6 +190,7 @@ pub(crate) fn updatable(
         return Err(Failure::coded(StatusCode::BAD_REQUEST, "update_unsupported", "Only instances installed by an install-method extension can be updated this way."));
     }
 
+    crate::service::instance::check_dependencies(supervisor, &instance.module_name).await?;
     Ok((instance, install_config))
 }
 
@@ -198,7 +199,7 @@ pub(crate) fn updatable(
 pub(crate) async fn update_blocked_by_shared_folder(state: &IPCServer, id: &str) -> bool {
     let install_dir = {
         let supervisor = state.supervisor.read().await;
-        let Ok((instance, install_config)) = updatable(&supervisor, id) else {
+        let Ok((instance, install_config)) = updatable(&supervisor, id).await else {
             return false;
         };
         install_dir_of(&instance, &supervisor.instance_store.instance_dir(id), Some(&install_config))
@@ -235,7 +236,7 @@ pub(crate) async fn begin_server_update_holding(
     };
     let supervisor = state.supervisor.read().await;
 
-    let (instance, install_config) = updatable(&supervisor, id)?;
+    let (instance, install_config) = updatable(&supervisor, id).await?;
     let method = install_config.method.clone();
 
     // 실행 중이면 업데이트 불가

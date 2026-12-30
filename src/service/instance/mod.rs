@@ -11,6 +11,18 @@ pub(crate) mod install;
 pub(crate) mod provision;
 pub(crate) mod settings;
 
+/// 켜져 있어도 버전이 맞지 않는 익스텐션으로 설치를 진행하지 않는다. 시작할 때와 같은 조건을 쓴다.
+pub(crate) async fn check_dependencies(supervisor: &crate::supervisor::Supervisor, module: &str) -> Result<(), Failure> {
+    let Some(missing) = supervisor.unmet_module_dependencies(module).await else { return Ok(()) };
+    Err(Failure::new(StatusCode::UNPROCESSABLE_ENTITY, json!({
+        "success": false,
+        "error_code": "module_dependency_unsatisfied",
+        "error": format!("Module '{}' needs {}", module, missing.join(", ")),
+        "module": module,
+        "missing_dependencies": missing,
+    })))
+}
+
 /// 요청 값 하나가 잘못됐다는 400 `invalid_format`: `error`에 이유
 pub(crate) fn invalid_field(field: &str, error: impl Into<String>) -> Failure {
     Failure::new(StatusCode::BAD_REQUEST, json!({ "success": false, "error": error.into(), "error_code": "invalid_format", "fields": [{"field": field}] }))

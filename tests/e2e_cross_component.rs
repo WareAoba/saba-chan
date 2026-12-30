@@ -151,7 +151,7 @@ type = "password"
     fs::create_dir_all(&needs_ext).expect("create needs-ext-module dir");
     fs::write(
         needs_ext.join("module.toml"),
-        format!("[module]\nschema_version = 1\nname = \"needs-ext-module\"\nversion = \"0.0.1\"\nentry = \"lifecycle.py\"\n\n[install]\nrequires_extensions = [\"{REQUIRED_EXTENSION}\"]\n"),
+        format!("[module]\nschema_version = 1\nname = \"needs-ext-module\"\nversion = \"0.0.1\"\nentry = \"lifecycle.py\"\n\n[module.dependencies]\next-{REQUIRED_EXTENSION} = \">=0.0.2\"\n\n[install]\nrequires_extensions = [\"{REQUIRED_EXTENSION}\"]\n"),
     )
     .expect("write needs-ext module.toml");
     fs::write(needs_ext.join("lifecycle.py"), "# minimal\n").expect("write needs-ext lifecycle.py");
@@ -1094,6 +1094,17 @@ async fn extension_install_api_refuses_to_replace_an_extension_a_running_server_
     saba_chan_updater_lib::integrity::record_install(&key, &[manifest]).unwrap();
     saba_chan_updater_lib::integrity::set_official(&key, true).unwrap();
     client.post(format!("{}/api/extensions/rescan", base_url)).send().await.unwrap();
+
+    // 필수 익스텐션이 활성화돼도 선언한 최저 버전보다 낮으면 생성 전에 거절한다.
+    let enabled = client.post(format!("{base_url}/api/extensions/{REQUIRED_EXTENSION}/enable")).send().await.unwrap();
+    assert!(enabled.status().is_success(), "{}", enabled.text().await.unwrap());
+    let response = client.post(format!("{base_url}/api/instances/check"))
+        .json(&json!({"name":"too-old","module_name":"needs-ext-module"})).send().await.unwrap();
+    let status = response.status();
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(status, reqwest::StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error_code"], "module_dependency_unsatisfied", "{body}");
+    assert_eq!(body["missing_dependencies"], json!([format!("ext-{REQUIRED_EXTENSION} >=0.0.2 (installed 0.0.1)")]));
 
     let instance = saba_core::instance::ServerInstance::new("needs-ext", "needs-ext-module");
     let server = instance.id.clone();

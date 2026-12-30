@@ -217,6 +217,8 @@ async fn plan(state: &IPCServer, payload: Value, dry_run: bool) -> Result<Plan<'
         }
     }
 
+    super::check_dependencies(&supervisor, module).await?;
+
     // 버전은 내려받아 설치하는 모듈만 고른다 (SteamCMD·익스텐션 설치는 버전을 받지 않는다)
     let downloads = module_install.as_ref().and_then(|(install, _, _)| install.as_ref()).is_some_and(|i| i.method == "download");
     if chosen_version.is_some() && !downloads {
