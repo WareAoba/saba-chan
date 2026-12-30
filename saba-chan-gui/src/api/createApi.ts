@@ -11,6 +11,7 @@ import type {
     AgentStatus,
     RelayLink,
     ApiResult,
+    CommandRequest,
     DaemonError,
     ExtensionListResponse,
     GuiSettings,
@@ -203,6 +204,31 @@ export function createApi({
         return close;
     };
     const instancePath = (id: string, rest = '') => `/api/instance/${encodeURIComponent(id)}${rest}`;
+    // 거절(422)도 결과다. 민감한 요청은 어느 화면에서도 응답 본문이나 원문을 재사용하지 않는다.
+    const commandRequest = async (id: string, route: string, payload: CommandRequest): Promise<ApiBody> => {
+        const result = await call('post', instancePath(id, route), payload);
+        if (!result) return { success: false, error: t('gui:command_modal.execution_failed') };
+        if (result.sensitive) {
+            const { success, error_code, outcome, reason } = result;
+            return {
+                success,
+                error_code,
+                outcome,
+                reason,
+                sensitive: true,
+                ...(result.rejected && { rejected: { reason: null } }),
+            };
+        }
+        if (result.error_message) {
+            const { error_message: error, ...body } = result;
+            return { ...body, error };
+        }
+        if (result.error_code === 'ECONNREFUSED') return { ...result, error: t('network.connection_refused') };
+        if (result.error_code === 'ETIMEDOUT') return { ...result, error: t('network.timeout') };
+        if (result.error_code === 'EOTHER') return { ...result, error: t('gui:command_modal.execution_failed') };
+        return result;
+    };
+
     const relayQs = (relayUrl: string) => (relayUrl ? `?relayUrl=${encodeURIComponent(relayUrl)}` : '');
     // 큰 월드는 묶고 푸는 데 몇 분 걸린다
     const BACKUP_TIMEOUT = 10 * 60 * 1000;
@@ -603,37 +629,12 @@ export function createApi({
         instanceResetServer: (instanceId: string, body: { scope?: string; backup?: boolean } = {}) =>
             call('post', `/api/instance/${encodeURIComponent(instanceId)}/server/reset`, body, BACKUP_TIMEOUT),
         // 게임 명령 — 해석과 라우팅은 데몬이 한다
-        executeCommand: async (id: string, command: { command?: string; args?: Record<string, unknown> | null }): Promise<ApiBody> => {
-            const payload = {
-                command: (command.command || '').trim(),
-                args: command.args && Object.keys(command.args).length > 0 ? command.args : null,
-            };
-            try {
-                return (await post(`/api/instance/${encodeURIComponent(id)}/command`, payload, { timeout: 30000 }))
-                    .data;
-            } catch (caught) {
-                const error = caught as DaemonError;
-                console.error('[Bridge] Error executing command:', error.message, error.response?.data || '');
-                if (error.response) {
-                    const data = error.response.data || {};
-                    // 데몬이 모듈 [errors] 문구(error_message) 또는 원인(error)을 준다
-                    return {
-                        ...(data.module && data.function ? data : {}),
-                        error:
-                            data.error_message ||
-                            data.error ||
-                            t('errors.http', { status: String(error.response.status) }),
-                        error_code: data.error_code,
-                        field: data.field,
-                    };
-                }
-                const networkErrors: Record<string, string> = {
-                    ECONNREFUSED: t('network.connection_refused'),
-                    ETIMEDOUT: t('network.timeout'),
-                };
-                return { error: networkErrors[error.code ?? ''] || t('errors.command_failed', { error: error.message }) };
-            }
-        },
+        executeCommand: (id: string, { command, args, mode }: CommandRequest) =>
+            commandRequest(id, '/command', {
+                command: command.trim(),
+                args: args && Object.keys(args).length ? args : null,
+                ...(mode && { mode }),
+            }),
         instanceStop: (id: string, opts: { force?: boolean } = {}) =>
             call(
                 'post',
@@ -650,7 +651,8 @@ export function createApi({
                 STOP_TIMEOUT_MS,
             ),
         instanceRename: (id: string, name: string) => call('post', `/api/instance/${encodeURIComponent(id)}/rename`, { name }),
-        instanceCommands: (id: string) => call('get', `/api/instance/${encodeURIComponent(id)}/commands`),
+        instanceCommands: (id: string, refresh = false) =>
+            call('get', instancePath(id, refresh ? '/commands?refresh=true' : '/commands')),
         // 지금 접속한 사람 이름 (모듈 players 함수가 게임에 묻는다). 부를 때만 묻고 주기적으로 부르지 않는다
         instancePlayers: (id: string) => call('get', `/api/instance/${encodeURIComponent(id)}/players`),
         // 플레이어 목록 (모듈 `[[lists]]`: 화이트리스트·관리자·밴 등)과 지금 명단. 넣기·빼기는 executeCommand로 한다
@@ -830,8 +832,7 @@ export function createApi({
             return call('get', instancePath(instanceId, `/console${qs}`), undefined, opts?.wait ? (opts.wait + 10) * 1000 : 5000);
         },
         // 답을 못 받았으면 보냈는지 모른다: 실패 본문의 연결 오류 코드(error_code)로 화면이 다른 길로 다시 보내지 않는다
-        managedStdin: (instanceId: string, command: string) =>
-            call('post', instancePath(instanceId, '/stdin'), { command }, 5000),
+        managedStdin: (instanceId: string, command: string) => commandRequest(instanceId, '/stdin', { command }),
 
         // ── 콘솔 팝아웃 (창은 Rust가 만든다) ──
         consolePopout: (instanceId: string, serverName: string) => invoke('console_popout', { instanceId, serverName }),

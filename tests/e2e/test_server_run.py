@@ -55,8 +55,11 @@ def test_start_command_stop_roundtrip(mc):
     # 다른 루프백 주소로도 받으면 모든 인터페이스에서 연결을 받고 있는 것이다.
     assert not _listening(port, "127.0.0.2"), "시험 서버는 127.0.0.1에서만 연결을 받아야 한다"
 
+    # 원문 입력은 전송 사실만 반환한다. 게임의 답은 입력 이후의 콘솔에서 확인한다.
+    daemon.mark_console(iid)
     reply = daemon.stdin(iid, "list")
-    assert "players online" in reply["data"]["response"], reply
+    assert reply["outcome"] == "sent" and reply.get("data") is None, reply
+    daemon.wait_console(iid, "players online")
 
     daemon.mark_console(iid)
     daemon.stdin(iid, "say 안녕 사바쨩")
@@ -76,8 +79,7 @@ def test_module_command_route_runs_console_command(mc):
     daemon.start_instance(iid)
     daemon.wait_console(iid, DONE)
     daemon.mark_console(iid)
-    r = daemon.api.post(f"/api/instance/{iid}/command", {"command": "say", "args": {"message": "via-command"}})
-    assert r.status_code == 200, r.text
+    daemon.command(iid, "say", message="via-command")
     daemon.wait_console(iid, r"via-command")
 
 
@@ -190,11 +192,11 @@ def test_two_instances_run_side_by_side(daemon, fake_server):
     daemon.wait_console(a, DONE)
     daemon.wait_console(b, DONE)
     assert _listening(p1) and _listening(p2)
-    assert "max of 7" in daemon.stdin(a, "list")["data"]["response"]
+    assert "max of 7" in daemon.command(a, "list")["data"]["response"]
     daemon.stop_instance(a)
     daemon.wait_status(a, "stopped")
     assert daemon.server_status(b) == "running"
-    assert "players online" in daemon.stdin(b, "list")["data"]["response"]
+    assert "players online" in daemon.command(b, "list")["data"]["response"]
 
 
 def test_port_conflict_between_instances_is_refused(daemon, fake_server):
@@ -244,7 +246,8 @@ def test_server_survives_daemon_restart_and_console_reattaches(daemon_factory, f
 
     d2 = daemon_factory()
     d2.wait_status(iid, "running", timeout=30)
-    reply = d2.stdin(iid, "list")
+    reply = d2.command(iid, "list")
+    assert reply["outcome"] == "confirmed", reply
     assert "players online" in reply["data"]["response"], f"재연결 뒤 명령 응답이 안 옴: {reply}"
     d2.stop_instance(iid)
     d2.wait_status(iid, "stopped")

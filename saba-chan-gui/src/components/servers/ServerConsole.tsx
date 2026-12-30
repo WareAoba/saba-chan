@@ -5,9 +5,10 @@ import { usePageActive } from '../../hooks/usePageActive';
 import type { Server } from '../../stores/useServerStore';
 import { type ConsoleEntry, type ConsoleLine as ConsoleLineData, useConsoleStore } from '../../stores/useConsoleStore';
 import { useSettingsStore } from '../../stores/useSettingsStore';
-import { type CommandField, needsConfirm } from '../../utils/commandRisk';
+import { useCommandCatalog } from '../../hooks/useInstanceCommands';
+import { type CommandField, commandDisplay, consoleCommand, sensitiveCommand } from '../../utils/commandRisk';
 import { type ConsoleLevel as Level, consoleStamper, levelOf, rememberCommand, type Stamp } from '../../utils/consoleLine';
-import { commandText } from '../../utils/serverView';
+import { commandText, consoleQuickCommands } from '../../utils/serverView';
 import type { HighlightRule } from '../../types/daemon';
 import { sourceText } from '../../utils/audit';
 import { type CompiledRule, getCachedRules } from '../../utils/syntaxHighlight';
@@ -108,7 +109,7 @@ interface ServerConsoleProps {
     /** 이 콘솔이 화면에 떠 있다고 알린다 (해제 함수를 돌려준다) */
     watchConsole?: (id: string) => () => void;
     setConsoleInput: (id: string, value: string) => void;
-    sendConsoleCommand: (id: string) => void;
+    sendConsoleCommand: (id: string, sensitive?: boolean) => void | Promise<string | undefined>;
     poppedOut?: boolean;
     onPopout?: () => void;
     onPopin?: () => void;
@@ -148,7 +149,24 @@ export function ServerConsole({
     const cursorRef = useRef(-1); // 기록에서 몇 번째를 보고 있는지 (-1 = 새로 입력 중)
     const draftRef = useRef('');
     const [focused, setFocused] = useState(false);
-    const [confirmText, setConfirmText] = useState<string | null>(null); // 위험 명령 확인 대기
+    const [armed, setArmed] = useState(false);
+    const catalog = useCommandCatalog(window.api, readOnly ? null : server, quickCommands);
+    const quick = consoleQuickCommands(catalog.commands);
+    const text = state?.input?.trim() || '';
+    const selected = consoleCommand(catalog.commands, text);
+    const hidden = sensitiveCommand(selected);
+    const send = async () => {
+        if (!text || stdinDisabled) return;
+        if (selected?.risk === 'danger' && !armed) {
+            setArmed(true);
+            return;
+        }
+        setArmed(false);
+        cursorRef.current = -1;
+        draftRef.current = '';
+        const sent = await sendConsoleCommand(server.id, hidden);
+        if (sent && !hidden) rememberCommand(historyOf(server.id), sent);
+    };
     const [levels, setLevels] = useState<Level[]>(() => levelFilters.get(server.id) ?? []);
     // 위로 올려 읽는 중 ("맨 아래로" 단추). seenRef: 맨 아래에 있던 마지막 순간의 끝 줄
     const [away, setAway] = useState(false);
@@ -287,7 +305,7 @@ export function ServerConsole({
         );
     }
 
-    const stdinDisabled = readOnly || state?.stdinDisabled || server.status !== 'running';
+    const stdinDisabled = readOnly || catalog.console === false || state?.stdinDisabled || server.status !== 'running';
     // 꺼진 서버는 지난 로그를 그대로 보이고, 위에 꺼져 있다는 줄을 붙인다
     const offline = !['running', 'starting', 'stopping'].includes(server.status);
 
@@ -339,6 +357,8 @@ export function ServerConsole({
                     onScroll={measure}
                     onContextMenu={outputMenu}
                     role="log"
+                    // biome-ignore lint/a11y/noNoninteractiveTabindex: 키보드만으로도 긴 기록을 Page Up/Down으로 읽을 수 있어야 한다.
+                    tabIndex={0}
                     aria-live="polite"
                     data-find-scroll=""
                 >
@@ -375,9 +395,9 @@ export function ServerConsole({
                     </button>
                 )}
             </div>
-            {!stdinDisabled && quickCommands.length > 0 && (
+            {!stdinDisabled && quick.length > 0 && (
                 <fieldset className="term-quick" aria-label={t('shell.console_quick')}>
-                    {quickCommands.slice(0, 6).map((c) => (
+                    {quick.slice(0, 6).map((c) => (
                         <button
                             key={c.name}
                             type="button"
@@ -385,6 +405,7 @@ export function ServerConsole({
                             data-tooltip={commandText(t, server.module, c).description || c.name}
                             onClick={() => {
                                 // 바로 보내지 않고 채워만 둔다: 인자가 필요하거나 위험한 명령도 있으니까
+                                setArmed(false);
                                 setConsoleInput(server.id, c.inputs?.length ? `${c.name} ` : c.name);
                                 inputRef.current?.focus();
                             }}
@@ -394,22 +415,16 @@ export function ServerConsole({
                     ))}
                 </fieldset>
             )}
-            {confirmText && confirmText === (state?.input || '').trim() && (
+            {armed && text && (
                 <div className="notice tone-stop risk-confirm term-confirm" role="alert">
                     <Icon name="alertTriangle" size="sm" />
-                    <span className="risk-confirm-text">{t('shell.risk_confirm', { command: confirmText })}</span>
-                    <button
-                        type="button"
-                        className="btn btn-danger btn-sm"
-                        onClick={() => {
-                            rememberCommand(historyOf(server.id), confirmText);
-                            setConfirmText(null);
-                            sendConsoleCommand(server.id);
-                        }}
-                    >
+                    <span className="risk-confirm-text">
+                        {t('shell.risk_confirm', { command: commandDisplay(selected, text, null, true) })}
+                    </span>
+                    <button type="button" className="btn btn-danger btn-sm" onClick={send}>
                         {t('shell.risk_run')}
                     </button>
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirmText(null)}>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setArmed(false)}>
                         {t('common:cancel', { defaultValue: '취소' })}
                     </button>
                 </div>
@@ -418,27 +433,18 @@ export function ServerConsole({
                 className={clsx('term-input', { focused, disabled: stdinDisabled })}
                 onSubmit={(e) => {
                     e.preventDefault();
-                    const cmd = (state?.input || '').trim();
-                    if (!cmd || stdinDisabled) return;
-                    // 되돌리기 어려운 명령은 한 번 더 확인한다 (module.toml risk = "danger")
-                    if (needsConfirm(quickCommands, cmd) && confirmText !== cmd) {
-                        setConfirmText(cmd);
-                        return;
-                    }
-                    setConfirmText(null);
-                    rememberCommand(historyOf(server.id), cmd);
-                    cursorRef.current = -1;
-                    sendConsoleCommand(server.id);
+                    send();
                 }}
             >
                 <Icon name="chevronRight" size="sm" />
                 <input
                     ref={inputRef}
-                    type="text"
+                    type={hidden ? 'password' : 'text'}
                     className="term-field"
                     value={state?.input || ''}
                     onChange={(e) => {
                         cursorRef.current = -1;
+                        setArmed(false);
                         setConsoleInput(server.id, e.target.value);
                     }}
                     onFocus={() => setFocused(true)}
@@ -448,7 +454,8 @@ export function ServerConsole({
                         const hist = historyOf(server.id);
                         if (!hist.length || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
                         e.preventDefault();
-                        if (cursorRef.current === -1) draftRef.current = state?.input || '';
+                        setArmed(false);
+                        if (cursorRef.current === -1) draftRef.current = hidden ? '' : state?.input || '';
                         const next =
                             e.key === 'ArrowUp'
                                 ? cursorRef.current === -1

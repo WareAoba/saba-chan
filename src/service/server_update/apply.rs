@@ -159,7 +159,7 @@ pub(crate) async fn emit_update_failed(state: &IPCServer, id: &str, error: &str)
 
 /// 이 인스턴스를 `apply-update`로 업데이트할 수 있는가: 있고, 모듈에 설치 설정이 있고, 설치 방식 익스텐션이 설치했다.
 /// 켜진 서버의 업데이트는 예고·정지 전에 이것부터 본다 (업데이트할 수 없는 서버를 끄지 않게)
-pub(crate) fn updatable(
+pub(crate) async fn updatable(
     supervisor: &crate::supervisor::Supervisor,
     id: &str,
 ) -> Result<(crate::instance::ServerInstance, crate::module_loader::ModuleInstallConfig), Failure> {
@@ -190,6 +190,7 @@ pub(crate) fn updatable(
         return Err(Failure::coded(StatusCode::BAD_REQUEST, "update_unsupported", "Only instances installed by an install-method extension can be updated this way."));
     }
 
+    crate::service::instance::check_dependencies(supervisor, &instance.module_name).await?;
     Ok((instance, install_config))
 }
 
@@ -198,7 +199,7 @@ pub(crate) fn updatable(
 pub(crate) async fn update_blocked_by_shared_folder(state: &IPCServer, id: &str) -> bool {
     let install_dir = {
         let supervisor = state.supervisor.read().await;
-        let Ok((instance, install_config)) = updatable(&supervisor, id) else {
+        let Ok((instance, install_config)) = updatable(&supervisor, id).await else {
             return false;
         };
         install_dir_of(&instance, &supervisor.instance_store.instance_dir(id), Some(&install_config))
@@ -206,8 +207,16 @@ pub(crate) async fn update_blocked_by_shared_folder(state: &IPCServer, id: &str)
     crate::service::shared_folder::other_instances_busy(state, &install_dir.to_string_lossy(), Some(id)).await
 }
 
-/// 업데이트를 백그라운드로 시작한다. 작업은 성공 여부를 돌려준다 (예약 업데이트가 기다린다)
-pub(crate) async fn begin_server_update(state: &IPCServer, id: &str) -> Result<tokio::task::JoinHandle<bool>, Failure> {
+/// 세이브와 설정을 복원해도 설치 도중 바뀐 서버 실행 파일까지 복구된 것은 아니다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InstallResult {
+    NotStarted,
+    Installed,
+    Unverified,
+}
+
+/// 업데이트를 백그라운드로 시작한다. 예약 업데이트는 설치 결과를 기다린다.
+pub(crate) async fn begin_server_update(state: &IPCServer, id: &str) -> Result<tokio::task::JoinHandle<InstallResult>, Failure> {
     begin_server_update_holding(state, id, None).await
 }
 
@@ -216,7 +225,7 @@ pub(crate) async fn begin_server_update_holding(
     state: &IPCServer,
     id: &str,
     held: Option<crate::instance::lock::InstanceLock>,
-) -> Result<tokio::task::JoinHandle<bool>, Failure> {
+) -> Result<tokio::task::JoinHandle<InstallResult>, Failure> {
     // 업데이트가 끝날 때까지 시작·복원·삭제를 막는다 (작업 안으로 넘긴다)
     let held = match held {
         Some(lock) => Some(lock),
@@ -227,7 +236,7 @@ pub(crate) async fn begin_server_update_holding(
     };
     let supervisor = state.supervisor.read().await;
 
-    let (instance, install_config) = updatable(&supervisor, id)?;
+    let (instance, install_config) = updatable(&supervisor, id).await?;
     let method = install_config.method.clone();
 
     // 실행 중이면 업데이트 불가
@@ -292,8 +301,8 @@ struct UpdateJob {
 }
 
 impl UpdateJob {
-    /// 업데이트 전 백업 → 모듈 호출 → 결과 기록. 성공 여부를 돌려준다
-    async fn run(&self, target: crate::supervisor::InstanceInstall, guard: &crate::instance::lock::InstanceLock, others: &[crate::instance::lock::InstanceLock]) -> bool {
+    /// 업데이트 전 백업 → 모듈 호출 → 결과 기록
+    async fn run(&self, target: crate::supervisor::InstanceInstall, guard: &crate::instance::lock::InstanceLock, others: &[crate::instance::lock::InstanceLock]) -> InstallResult {
         // ── Phase 0: 업데이트 전 백업. 백업할 것이 없으면 그냥 진행, 실패하면 업데이트하지 않는다 ──
         let before = match crate::service::backup::take_backup_held(&self.state, &self.id, crate::backup::BackupKind::PreUpdate, guard).await {
             Ok(made) => made.map(|b| b.name),
@@ -302,7 +311,7 @@ impl UpdateJob {
                 tracing::error!("Pre-update backup failed for '{}': {}", self.name, reason);
                 emit_update_failed(&self.state, &self.id, &reason).await;
                 self.fail(self.text.t("provision.backup_failed", &[("reason", &reason)]), Some(r.body));
-                return false;
+                return InstallResult::NotStarted;
             }
         };
 
@@ -313,7 +322,7 @@ impl UpdateJob {
             Err(e) => {
                 emit_update_failed(&self.state, &self.id, &e.to_string()).await;
                 self.fail(self.text.t("provision.module_missing", &[("error", &e.to_string())]), None);
-                return false;
+                return InstallResult::NotStarted;
             }
         };
 
@@ -332,7 +341,7 @@ impl UpdateJob {
         let (error, mut body) = match result {
             Ok(val) if val.get("success").and_then(Value::as_bool).unwrap_or(false) => {
                 self.succeeded().await;
-                return true;
+                return InstallResult::Installed;
             }
             Ok(val) => {
                 let err_msg = val
@@ -356,7 +365,7 @@ impl UpdateJob {
             crate::service::instance::install::put_back(&self.state, &self.id, &name, guard, others, &mut body).await;
         }
         self.fail(error, Some(body));
-        false
+        InstallResult::Unverified
     }
 
     async fn succeeded(&self) {
@@ -490,7 +499,7 @@ mod tests {
         // 아래에서 확인하는 진행 문구의 언어를 시험 PC의 언어와 분리한다.
         state.config_store.set_gui_settings_from_json(json!({"language": "en"})).await.unwrap();
         let done = super::begin_server_update(&state, &id).await.ok().expect("the update starts");
-        assert!(!done.await.unwrap(), "the test module answers with what it got as a failure");
+        assert_eq!(done.await.unwrap(), super::InstallResult::Unverified);
         let error = state.provision_tracker.get(&id).and_then(|p| p.error).expect("the failure reason");
         let data_dirs: serde_json::Value = serde_json::from_str(&error).unwrap_or_else(|_| panic!("{error}"));
         assert_eq!(data_dirs, json!([cache.to_string_lossy()]), "{error}");
@@ -519,7 +528,7 @@ mod tests {
         }
 
         let done = super::begin_server_update(&state, &id).await.ok().expect("the update starts");
-        assert!(!done.await.unwrap());
+        assert_eq!(done.await.unwrap(), super::InstallResult::Unverified);
         assert_eq!(std::fs::read_to_string(world.join("level.dat")).unwrap(), "before");
         let shown = serde_json::to_value(state.provision_tracker.get(&id).unwrap()).unwrap();
         assert!(shown["restored_backup"].as_str().is_some_and(|n| n.contains("pre-update")), "{shown}");

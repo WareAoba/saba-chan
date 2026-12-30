@@ -386,15 +386,15 @@ impl LineInput {
         true
     }
 
-    /// Enter: 친 줄을 꺼내고 지난 입력에 남긴다
-    fn take(&mut self) -> Option<String> {
+    /// 민감한 명령은 실행에만 쓰고 이력에 넣지 않는다.
+    fn take(&mut self, remember: bool) -> Option<String> {
         let line = self.text.trim().to_string();
         if line.is_empty() {
             return None;
         }
         self.text.clear();
         self.pos = None;
-        if self.history.last() != Some(&line) {
+        if remember && self.history.last() != Some(&line) {
             self.history.push(line.clone());
         }
         Some(line)
@@ -888,7 +888,7 @@ impl App {
 
     /// 화면에 보일 명령 줄: 폼에서 저장한 비밀번호는 가린다
     pub fn masked(&mut self, line: &str) -> String {
-        let mut out = line.to_string();
+        let mut out = crate::shell::command_preview(line).unwrap_or_else(|| line.to_string());
         for secret in std::mem::take(&mut self.secrets) {
             out = out.replace(&quote(&secret), "••••").replace(&secret, "••••");
         }
@@ -1372,32 +1372,47 @@ impl App {
 
     // ── 콘솔 ──
 
+    fn current_catalog(&self) -> Option<&Catalog> {
+        let (id, cat) = self.catalog.as_ref()?;
+        (s(self.selected_server()?, "id") == id).then_some(cat)
+    }
+
+    pub fn console_mask(&self, text: &str) -> Option<String> {
+        if let Some(cat) = self.current_catalog() {
+            return cat.masked(text);
+        }
+        // 목록을 불러오는 동안에는 어느 칸이 민감한지 알 수 없다.
+        let (name, _) = text.split_once(char::is_whitespace)?;
+        Some(format!("{name} ••••"))
+    }
+
     /// 콘솔 입력에 맞는 게임 명령 (이름, 쓰는 법, 설명, 위험). 첫 낱말을 치는 동안만
     pub fn suggestions(&self) -> Vec<(String, String, String, crate::catalog::Risk)> {
         let text = self.server_input.text.as_str();
         if text.is_empty() || text.contains(' ') {
             return Vec::new();
         }
-        let Some((id, cat)) = &self.catalog else { return Vec::new() };
-        if self.selected_server().map(|v| s(v, "id")) != Some(id.as_str()) {
+        let Some(cat) = self.current_catalog() else {
             return Vec::new();
-        }
+        };
         let q = text.trim_start_matches('/').to_lowercase();
         let mut out: Vec<(usize, (String, String, String, crate::catalog::Risk))> = cat
             .commands
             .iter()
+            .filter(|c| c.ready)
             .filter_map(|c| {
                 let rank = if c.name.to_lowercase().starts_with(&q) {
                     0
                 } else if c.aliases.iter().any(|a| a.to_lowercase().starts_with(&q)) {
                     1
-                } else if super::search::matches(&c.label, &q) {
+                } else if c.matches(&q) || super::search::matches(&c.label, &q) {
                     2
                 } else {
                     return None;
                 };
                 let usage: String = c.inputs.iter().map(|i| if i.required { format!(" <{}>", i.label) } else { format!(" [{}]", i.label) }).collect();
                 let about = if c.label.is_empty() || c.label == c.name { c.description.clone() } else { c.label.clone() };
+                let about = format!("[{}] {about}", c.section());
                 Some((rank, (c.name.clone(), usage, about, c.risk)))
             })
             .collect();
@@ -1411,6 +1426,17 @@ impl App {
 
     /// 서버 콘솔 입력: 친 줄을 그 서버로. 명령 제안이 보이면 ↑↓로 고르고 Tab으로 채운다
     fn console_key(&mut self, key: KeyEvent) -> Option<Action> {
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('r') {
+            if let Some(form) = self.server_input.text.strip_prefix(":raw ") {
+                self.server_input.text = form.to_owned();
+            } else if self.current_catalog().is_some_and(Catalog::accepts_raw) {
+                self.server_input.text.insert_str(0, ":raw ");
+            } else {
+                self.notify(&t!("run.reason.no_command_path"));
+            }
+            self.suggest = 0;
+            return None;
+        }
         let found = self.suggestions();
         if !found.is_empty() {
             let n = found.len();
@@ -1441,7 +1467,7 @@ impl App {
             }
             KeyCode::Enter => {
                 let server = self.selected_server().map(|v| s(v, "id").to_string())?;
-                if self.server_input.text.trim().is_empty() {
+                if self.server_input.text.trim().is_empty() || self.server_input.text.trim() == ":raw" {
                     return None;
                 }
                 if self.running {
@@ -1450,7 +1476,12 @@ impl App {
                 }
                 self.view_scroll = 0;
                 self.suggest = 0;
-                return self.server_input.take().map(|text| Action::Send { server, text });
+                let remember = self.console_mask(&self.server_input.text).is_none()
+                    && !self.server_input.text.starts_with(":raw ");
+                return self
+                    .server_input
+                    .take(remember)
+                    .map(|text| Action::Send { server, text });
             }
             _ => {
                 self.suggest = 0;
@@ -1479,7 +1510,8 @@ impl App {
                     return None;
                 }
                 self.focus = self.back;
-                return self.command.take().map(Action::Run);
+                let remember = crate::shell::command_preview(&self.command.text).is_none();
+                return self.command.take(remember).map(Action::Run);
             }
             _ => {
                 self.command.edit(key);
@@ -2212,28 +2244,11 @@ mod tests {
         let mut a = app();
         a.list_state.select(Some(1));
         a.focus = Focus::Content;
-        let cmd = |name: &str, label: &str, inputs: Vec<crate::catalog::Input>| crate::catalog::Command {
-            name: name.into(),
-            label: label.into(),
-            description: String::new(),
-            risk: crate::catalog::Risk::Safe,
-            method: String::new(),
-            aliases: Vec::new(),
-            inputs,
-            extension: None,
-        };
-        let player = crate::catalog::Input {
-            name: "player".into(),
-            label: "플레이어".into(),
-            kind: "text".into(),
-            required: true,
-            placeholder: None,
-            default: None,
-            min: None,
-            max: None,
-            options: Vec::new(),
-        };
-        let cat = crate::catalog::Catalog { commands: vec![cmd("kick", "추방", vec![player]), cmd("say", "말하기", Vec::new())], interaction_mode: None };
+        let mut cat = Catalog::default();
+        cat.add_instance_commands(&[
+            serde_json::json!({"name":"kick","label":"추방","risk":"safe","inputs":[{"name":"player","label":"플레이어","type":"text","required":true}]}),
+            serde_json::json!({"name":"say","label":"말하기","risk":"safe"}),
+        ]);
         a.catalog = Some(("s2".into(), cat));
         typed(&mut a, "k");
         let found = a.suggestions();
@@ -2402,5 +2417,46 @@ mod tests {
         assert_eq!((a.list_state.selected(), a.tab_key()), (Some(2), "backups"));
         a.go(Page::Addons);
         assert_eq!(a.list_state.selected(), Some(0));
+    }
+
+    #[test]
+    fn instance_contract_keeps_passwords_out_of_both_input_histories() {
+        let mut a = app();
+        a.list_state.select(Some(1));
+        a.focus = Focus::Content;
+        let mut cat = Catalog::default();
+        cat.add_instance_commands(&[serde_json::json!({
+            "name":"register","source":"module","method":"console","aliases":["join"],"sensitive":true,
+            "inputs":[{"name":"user","type":"text"},{"name":"token","type":"password"}]
+        })]);
+        a.catalog = Some(("s2".into(), cat));
+        typed(&mut a, "join Alice example-value");
+        assert!(matches!(a.on_key(key(KeyCode::Enter)), Some(Action::Send { .. })));
+        assert!(a.server_input.history.iter().all(|s| !s.contains("example-value")));
+        a.prefill("server run pal register Alice example-value".into());
+        assert!(matches!(a.on_key(key(KeyCode::Enter)), Some(Action::Run(_))));
+        assert!(a.command.history.iter().all(|s| !s.contains("example-value")));
+    }
+
+    #[test]
+    fn instance_contract_shows_active_aliases_only_and_switches_raw_without_losing_text() {
+        let mut a = app();
+        a.list_state.select(Some(1));
+        a.focus = Focus::Content;
+        let mut cat = Catalog::default();
+        cat.add_instance_commands(&[
+            serde_json::json!({"name":"one","label":"One","group":"Sample","ready":true,"aliases":["invite"]}),
+            serde_json::json!({"name":"two","ready":false,"aliases":["invitation"]}),
+        ]);
+        a.catalog = Some(("s2".into(), cat));
+        typed(&mut a, "inv");
+        let found = a.suggestions();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].2.contains("Sample"));
+        a.on_key(ctrl('r'));
+        assert_eq!(a.server_input.text, ":raw inv");
+        assert!(a.suggestions().is_empty());
+        a.on_key(ctrl('r'));
+        assert_eq!(a.server_input.text, "inv");
     }
 }

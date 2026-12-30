@@ -156,6 +156,15 @@
 .monitor-chip strong {
     color: var(--text-1);
 }
+.monitor-chip .muted {
+    color: var(--text-2);
+}
+/* 요약의 마지막 링 하나만 다음 줄에 남지 않도록 두 줄의 칸을 맞춘다. */
+@media (max-width: 1152px) {
+    .monitor-top-slot .monitor-chips:has(> .monitor-chip:nth-child(5)) .monitor-chip {
+        flex-basis: calc((100% - 2 * var(--sp-3)) / 3);
+    }
+}
 .monitor-toggle {
     flex: none;
 }

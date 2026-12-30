@@ -1,20 +1,28 @@
 import type { CommandInput } from '../types/daemon';
-import type { CommandField } from './commandRisk';
+import { type CommandField, commandHint, lineParts, sensitiveCommand } from './commandRisk';
 
-/**
- * 명령 줄 읽기: 앱·웹의 명령 입력 줄을 데몬(`crate::commands` `Request::parse`·`bind`·`check`)이
- * 읽는 방식 그대로 읽어 칸마다 맞았는지 표시한다. 첫 낱말은 명령 이름이나 별명(대소문자 무시), 그다음은 칸 순서이고
- * 마지막 칸이 남은 말을 모두 받는다. 모듈이 알려 준 칸 정보(type·min·max·options·required·default)만 쓴다.
- * 목록에 없는 명령은 막지 않는다: 데몬이 그 줄을 그대로 콘솔에 보낸다.
- */
+/** 입력 안내만 만든다. 명령의 해석·검증·실행은 데몬에서 한다. */
+export const commandDefaults = (inputs: CommandInput[] = []) =>
+    Object.fromEntries(
+        inputs.filter((i) => i.type !== 'password' && i.default != null).map((i) => [i.name, i.default]),
+    );
 
-/** 직접 치는 명령(콘솔로 가는 명령). 나머지(rest·module)는 칸이 있는 입력 창으로 받는다 */
-export const isLineCommand = (c: { method?: string | null }) => c.method === 'console';
+export const commandInputType = (input: CommandInput) =>
+    input.type === 'number' || input.type === 'integer' ? 'number' : input.type === 'password' ? 'password' : 'text';
+
+export const commandInputProps = (input: CommandInput, secret = input.type === 'password') => ({
+    type: secret ? 'password' : commandInputType(input),
+    min: input.min,
+    max: input.max,
+    step: input.type === 'integer' ? 1 : input.type === 'number' ? 'any' : undefined,
+    autoComplete: secret ? 'new-password' : 'off',
+    spellCheck: false,
+});
 
 export type TokenKind = 'space' | 'name' | 'ok' | 'bad' | 'extra' | 'free';
 
 export interface LineProblem {
-    rule: 'not_number' | 'out_of_range' | 'not_option' | 'not_boolean' | 'too_many';
+    rule: 'not_integer' | 'not_number' | 'out_of_range' | 'not_option' | 'not_boolean' | 'too_many';
     input: CommandInput | null;
     value: string;
 }
@@ -37,9 +45,10 @@ const BOOLEAN_WORDS = ['true', 'false', 'on', 'off', 'yes', 'no', '1', '0'];
 
 /** 칸 값 검사 (데몬 commands::check와 같은 규칙). 맞으면 null */
 function problemOf(input: CommandInput, value: string): LineProblem['rule'] | null {
-    if (input.type === 'number') {
+    if (input.type === 'number' || input.type === 'integer') {
         const n = Number(value.trim());
         if (value.trim() === '' || !Number.isFinite(n)) return 'not_number';
+        if (input.type === 'integer' && !Number.isInteger(n)) return 'not_integer';
         if ((input.min != null && n < input.min) || (input.max != null && n > input.max)) return 'out_of_range';
     } else if (input.type === 'boolean') {
         if (!BOOLEAN_WORDS.includes(value.trim().toLowerCase())) return 'not_boolean';
@@ -50,20 +59,11 @@ function problemOf(input: CommandInput, value: string): LineProblem['rule'] | nu
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-/** 이름이나 별명으로 명령을 찾는다 (데몬 commands::find) */
-export function findCommand(commands: CommandField[], word: string) {
-    return (
-        commands.find((c) => same(c.name, word)) ||
-        commands.find((c) => (c.aliases || []).some((a) => same(String(a), word))) ||
-        null
-    );
-}
-
 export function readCommandLine(text: string, commands: CommandField[]): LineState {
-    const pieces = text.match(/\S+|\s+/g) || [];
+    const pieces = lineParts(text);
     const words = pieces.filter((p) => /\S/.test(p));
     const typingNext = /\s$/.test(text);
-    const command = words.length ? findCommand(commands, words[0]) : null;
+    const { command = null, literals } = commandHint(commands, words);
     const state: LineState = {
         tokens: [],
         command,
@@ -74,12 +74,14 @@ export function readCommandLine(text: string, commands: CommandField[]): LineSta
         picking: null,
     };
 
+    if (sensitiveCommand(command)) return state;
     if (!command) {
         state.tokens = pieces.map((p) => ({ text: p, kind: /\S/.test(p) ? 'free' : 'space' }));
         if (words.length === 1 && !typingNext) {
             const head = words[0].toLowerCase();
             const values = commands
-                .map((c) => c.name)
+                .filter((c) => c.ready !== false)
+                .flatMap((c) => [c.name, ...(c.aliases || [])])
                 .filter((n) => n.toLowerCase().startsWith(head) && !same(n, head));
             if (values.length) state.suggestions = { kind: 'command', values };
         }
@@ -87,7 +89,7 @@ export function readCommandLine(text: string, commands: CommandField[]): LineSta
     }
 
     const inputs = command.inputs || [];
-    const args = words.slice(1);
+    const args = words.filter((_, index) => !literals.has(index)).map((s) => s.replace(/^"(.*)"$/, '$1'));
     const last = inputs.length - 1;
     // 낱말 i가 들어가는 칸 (마지막 칸은 남은 말을 모두 받는다. 칸이 없으면 -1 = 남는 말)
     const slotOf = (i: number) => (last < 0 ? -1 : Math.min(i, last));
@@ -116,11 +118,12 @@ export function readCommandLine(text: string, commands: CommandField[]): LineSta
     if (last < 0 && args.length) state.problem = { rule: 'too_many', input: null, value: args.join(' ') };
 
     let w = -1;
+    let arg = 0;
     state.tokens = pieces.map((p) => {
         if (!/\S/.test(p)) return { text: p, kind: 'space' };
         w += 1;
-        if (w === 0) return { text: p, kind: 'name' };
-        const slot = slotOf(w - 1);
+        if (literals.has(w)) return { text: p, kind: 'name' };
+        const slot = slotOf(arg++);
         if (slot < 0) return { text: p, kind: 'extra' };
         return { text: p, kind: badSlots.has(slot) ? 'bad' : 'ok' };
     });
@@ -158,9 +161,12 @@ export function commandArgs(inputs: CommandInput[] = [], values: Record<string, 
             else if (input.required) args[input.name] = false;
             continue;
         }
-        const value = String(raw ?? '').trim();
-        if (!value) continue;
-        args[input.name] = input.type === 'number' && Number.isFinite(Number(value)) ? Number(value) : value;
+        const value = String(raw ?? '');
+        if (!value.trim()) continue;
+        if (input.type === 'password' || input.syntax) args[input.name] = value;
+        else if (input.type === 'integer' && Number.isSafeInteger(Number(value))) args[input.name] = Number(value);
+        else if (input.type === 'number' && Number.isFinite(Number(value))) args[input.name] = Number(value);
+        else args[input.name] = value.trim();
     }
     return args;
 }

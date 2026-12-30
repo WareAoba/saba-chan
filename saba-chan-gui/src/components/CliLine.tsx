@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { CommandField } from '../types/daemon';
+import { commandHint, sensitiveCommand } from '../utils/commandRisk';
 import { Icon } from './Icon';
 import { Disclosure } from './ui/Disclosure';
 
@@ -93,17 +94,18 @@ export function splitQuoted(text: string) {
 export function commandCli(
     serverName: string,
     line: string,
-    commands: (Pick<CommandField, 'name'> & { aliases?: unknown[] })[] = [],
+    commands: (Pick<CommandField, 'name' | 'aliases' | 'sensitive'> &
+        Partial<Pick<CommandField, 'inputs' | 'console_template'>>)[] = [],
 ) {
     const text = line.trim();
     if (!text) return null;
     const words = splitQuoted(text);
-    const name = (words[0] || '').toLowerCase();
-    const known = commands.some(
-        (c) => c.name.toLowerCase() === name || (c.aliases || []).some((a) => String(a).toLowerCase() === name),
-    );
+    const { command: known, literals } = commandHint(commands, words);
+    if (sensitiveCommand(known)) return null;
+    // CLI run은 명령 이름과 인자만 받는다. 하위 문법의 고정 낱말은 양식 이름으로 바꾼다.
+    const parts = known && literals.size > 1 ? [known.name, ...words.filter((_, i) => !literals.has(i))] : words;
     const prefix = `saba-chan-cli server ${known ? 'run' : 'send'} ${arg(serverName)}`;
-    return known ? `${prefix} ${words.map(arg).join(' ')}` : `${prefix} ${arg(text)}`;
+    return known ? `${prefix} ${parts.map(arg).join(' ')}` : `${prefix} ${arg(text)}`;
 }
 
 /** 명령 한 줄과 복사 버튼. 내부 키가 보이므로 '명령줄로 하기'를 펼쳐야 보인다 */

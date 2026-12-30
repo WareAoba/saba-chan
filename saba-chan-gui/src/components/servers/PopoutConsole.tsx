@@ -19,7 +19,7 @@ interface PopoutConsoleProps {
     openConsole: (id: string, name: string) => void;
     watchConsole?: (id: string) => () => void;
     setConsoleInput: (id: string, value: string) => void;
-    sendConsoleCommand: (id: string) => void;
+    sendConsoleCommand: (id: string, sensitive?: boolean) => void | Promise<string | undefined>;
     readOnly?: boolean;
 }
 

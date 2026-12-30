@@ -358,16 +358,29 @@ pub fn migrate_list_values(fields: &[SettingField], settings: &mut std::collecti
     changed
 }
 
+pub(crate) fn condition_matches(
+    fields: &[SettingField],
+    cond: &crate::module_loader::VisibleWhen,
+    value_of: impl Fn(&str) -> Option<Value>,
+) -> Option<bool> {
+    let target = fields.iter().find(|t| t.name == cond.field)?;
+    let current = value_of(&target.name)
+        .filter(|v| !v.is_null())
+        .or_else(|| target.default.as_ref().and_then(|d| serde_json::to_value(d).ok()));
+    Some(current.is_some_and(|v| {
+        cond.values()
+            .into_iter()
+            .any(|want| same_setting_value(&target.field_type, &v, want))
+    }))
+}
+
 /// `visible_when`에 따라 지금 숨겨진 설정 이름. 값이 없으면 그 설정의 `default`로 비교한다
 pub fn hidden_fields(fields: &[SettingField], value_of: impl Fn(&str) -> Option<Value>) -> Vec<String> {
     fields
         .iter()
         .filter(|f| {
             let Some(cond) = &f.visible_when else { return false };
-            let Some(target) = fields.iter().find(|t| t.name == cond.field) else { return false };
-            let current = value_of(&target.name).filter(|v| !v.is_null()).or_else(|| target.default.as_ref().and_then(|d| serde_json::to_value(d).ok()));
-            let Some(current) = current else { return true };
-            !cond.values().into_iter().any(|want| same_setting_value(&target.field_type, &current, want))
+            condition_matches(fields, cond, &value_of) == Some(false)
         })
         .map(|f| f.name.clone())
         .collect()
@@ -379,9 +392,22 @@ pub fn version_hidden(fields: &[SettingField], server_version: Option<&str>) -> 
     let Some(installed) = server_version.and_then(version_numbers) else { return Vec::new() };
     fields
         .iter()
-        .filter(|f| f.versions.as_deref().and_then(|r| version_range(r).ok()).is_some_and(|range| !range.iter().all(|(op, wanted)| op.holds(compare_versions(&installed, wanted)))))
+        .filter(|f| !supports_version(f.versions.as_deref(), &installed))
         .map(|f| f.name.clone())
         .collect()
+}
+
+fn supports_version(range: Option<&str>, installed: &[u64]) -> bool {
+    range.and_then(|r| version_range(r).ok()).is_none_or(|r| {
+        r.iter()
+            .all(|(op, wanted)| op.holds(compare_versions(installed, wanted)))
+    })
+}
+
+pub(crate) fn version_matches(range: &str, version: Option<&str>) -> bool {
+    version
+        .and_then(version_numbers)
+        .is_none_or(|installed| supports_version(Some(range), &installed))
 }
 
 /// `versions` 범위를 읽을 수 없는 까닭 (module.toml 로드 검사). 읽히면 None

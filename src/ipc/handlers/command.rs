@@ -24,21 +24,44 @@ pub async fn execute_command(
 /// `{commands: [{name, label, description, risk, inputs, source: "module"|"extension", ready, group?, extension?, aliases?}],
 ///   components?}` — 인스턴스별 명령(`[commands] hook`)은 source "module"에 `group`(예: 플러그인 이름)이 붙고,
 /// `components`는 모듈이 판정한 구성요소(설치된 플러그인·모드 등)를 그대로 넘긴 것이다.
-pub async fn list_instance_commands(Path(id): Path<String>, State(state): State<IPCServer>) -> axum::response::Response {
-    super::answer(crate::service::command::list(&state, &id).await)
+pub async fn list_instance_commands(
+    Path(id): Path<String>,
+    State(state): State<IPCServer>,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> axum::response::Response {
+    let refresh = query.get("refresh").is_some_and(|v| matches!(v.as_str(), "true" | "1"));
+    super::answer(crate::service::command::catalog(&state, &id, None, refresh).await)
 }
 
 /// POST /api/instance/:id/rcon 라우트: 콘솔 명령을 감사에 남긴다 (안에서 부르는 `service::command::rcon_for`는 부른 쪽이 남긴다)
-pub async fn rcon_route(Path(id): Path<String>, State(state): State<IPCServer>, Json(payload): Json<Value>) -> axum::response::Response {
-    let command = payload.get("command").and_then(Value::as_str).map(str::to_string);
-    let result = crate::service::command::rcon_for(&state.supervisor, &id, &payload).await;
-    super::answer(crate::service::audited_result(&state, "command", &id, command.as_deref(), None, result).await)
+pub async fn rcon_route(
+    Path(id): Path<String>,
+    State(state): State<IPCServer>,
+    Json(payload): Json<Value>,
+) -> axum::response::Response {
+    let command = payload
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let req = CommandRequest {
+        command,
+        args: Value::Null,
+        mode: Some("console".into()),
+    };
+    super::answer(crate::service::command::execute(&state, &id, req).await)
 }
 
 /// POST /api/instance/:id/rest 라우트: REST 명령을 감사에 남긴다
-pub async fn rest_route(Path(id): Path<String>, State(state): State<IPCServer>, Json(payload): Json<Value>) -> axum::response::Response {
+pub async fn rest_route(
+    Path(id): Path<String>,
+    State(state): State<IPCServer>,
+    Json(payload): Json<Value>,
+) -> axum::response::Response {
     let endpoint = payload.get("endpoint").and_then(Value::as_str).map(str::to_string);
     let body = payload.get("body").cloned();
     let result = crate::service::command::rest_for(&state.supervisor, &state.credentials, &id, payload, None).await;
-    super::answer(crate::service::audited_result(&state, "command", &id, endpoint.as_deref(), body.as_ref(), result).await)
+    super::answer(
+        crate::service::audited_result(&state, "command", &id, endpoint.as_deref(), body.as_ref(), result).await,
+    )
 }

@@ -107,14 +107,18 @@ export function fromDraft(d: TaskDraft, { announce, inputs = [] }: { announce?: 
         task.command = d.command;
         const args: Record<string, unknown> = {};
         for (const [name, raw] of Object.entries(d.args)) {
-            const value = String(raw).trim();
-            if (!value) continue;
+            const input = inputs.find((i) => i.name === name);
+            const value = input?.syntax || input?.type === 'password' ? String(raw) : String(raw).trim();
+            if (!value.trim()) continue;
             if (name in d.savedArgs && String(d.savedArgs[name]) === value) {
                 args[name] = d.savedArgs[name];
                 continue;
             }
-            const type = inputs.find((i) => i.name === name)?.type;
-            args[name] = type === 'number' && Number.isFinite(Number(value)) ? Number(value) : value;
+            const numeric =
+                input?.type === 'integer'
+                    ? Number.isSafeInteger(Number(value))
+                    : input?.type === 'number' && Number.isFinite(Number(value));
+            args[name] = numeric ? Number(value) : value;
         }
         if (Object.keys(args).length) task.args = args;
     }

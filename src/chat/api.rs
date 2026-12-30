@@ -102,12 +102,11 @@ impl ModuleView {
     }
 
     /// 모듈 locales 한 언어 전체 (없으면 Null)
-    pub fn locale(&self, lang: &str) -> serde_json::Value {
+    pub fn locale(&self, lang: &str) -> std::sync::Arc<serde_json::Value> {
         self.locale_dir
             .as_ref()
             .and_then(|dir| module_locale(dir, lang))
-            .map(|v| v.as_ref().clone())
-            .unwrap_or(serde_json::Value::Null)
+            .unwrap_or_default()
     }
 }
 
@@ -201,8 +200,8 @@ pub trait DaemonApi {
     async fn start(&self, server: &ServerView) -> InternalResponse;
     /// 정지 (정지 라우트와 같다: 저장하지 못하는 서버도 바로 정지한다)
     async fn stop(&self, server: &ServerView) -> InternalResponse;
-    /// 게임 명령 (`POST /api/instance/:id/command`와 같은 경로). 인자는 순서대로.
-    async fn command(&self, instance_id: &str, command: &str, args: Vec<String>) -> InternalResponse;
+    /// 게임 명령 (`POST /api/instance/:id/command`와 같은 경로). 권한을 확인한 명령과 해석 전의 인자를 분리한다.
+    async fn command(&self, instance_id: &str, field: &CommandField, extra: &str) -> InternalResponse;
     /// 접속자 (`GET /api/instance/:id/players`)
     async fn players(&self, server: &ServerView) -> InternalResponse;
 }
@@ -268,8 +267,22 @@ impl DaemonApi for IPCServer {
         crate::service::lifecycle::user_stop(self, &server.id, false).await.into()
     }
 
-    async fn command(&self, instance_id: &str, command: &str, args: Vec<String>) -> InternalResponse {
-        let req = CommandRequest { command: command.to_string(), args: json!(args) };
+    async fn command(&self, instance_id: &str, field: &CommandField, extra: &str) -> InternalResponse {
+        // 명령 이름을 다시 해석하면 다른 권한의 하위 명령이 선택될 수 있다.
+        let args = match crate::commands::inline_values(&field.inputs, extra) {
+            Ok(args) => serde_json::Value::Object(args),
+            Err(e) => {
+                return InternalResponse {
+                    status: axum::http::StatusCode::BAD_REQUEST,
+                    body: e.body(),
+                }
+            }
+        };
+        let req = CommandRequest {
+            command: field.name.clone(),
+            args,
+            mode: Some("form".into()),
+        };
         crate::service::command::execute(self, instance_id, req).await.into()
     }
 

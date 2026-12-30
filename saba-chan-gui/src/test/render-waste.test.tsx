@@ -155,4 +155,40 @@ describe('묻지 않기', () => {
         await act(async () => vi.advanceTimersByTimeAsync(0));
         expect(window.api.extensionInitStatus).toHaveBeenCalledTimes(1);
     });
+
+    it('원격 PC에 닿지 않으면 초기화 조회를 늦추고, 다시 닿으면 진행 상태와 완료를 받는다', async () => {
+        const check = vi.fn().mockResolvedValue({ daemon_unreachable: true });
+        window.api.extensionInitStatus = check;
+        const { result } = renderHook(() => useExtensionInitStatus(true));
+        await act(async () => vi.advanceTimersByTimeAsync(60_000));
+        expect(check.mock.calls.length).toBeLessThanOrEqual(6);
+
+        check.mockResolvedValue({ initializing: true, in_progress: { example: 'loading' } });
+        await act(async () => vi.advanceTimersByTimeAsync(15_000));
+        expect(result.current.inProgress).toEqual({ example: 'loading' });
+        check.mockResolvedValue({ initializing: false });
+        await act(async () => vi.advanceTimersByTimeAsync(2_000));
+        expect(result.current.initializing).toBe(false);
+        check.mockClear();
+        await act(async () => vi.advanceTimersByTimeAsync(60_000));
+        expect(check).not.toHaveBeenCalled();
+    });
+
+    it('데몬이 다시 뜬 뒤에 도착한 지난 초기화 응답은 무시한다', async () => {
+        let finish!: (value: unknown) => void;
+        window.api.extensionInitStatus = vi
+            .fn()
+            .mockReturnValueOnce(
+                new Promise((resolve) => {
+                    finish = resolve;
+                }),
+            )
+            .mockResolvedValue({ initializing: true, in_progress: { example: 'loading' } });
+        const { result, rerender } = renderHook(({ up }) => useExtensionInitStatus(up), { initialProps: { up: true } });
+        rerender({ up: false });
+        rerender({ up: true });
+        await act(async () => vi.advanceTimersByTimeAsync(0));
+        await act(async () => finish({ initializing: false }));
+        expect(result.current.inProgress).toEqual({ example: 'loading' });
+    });
 });

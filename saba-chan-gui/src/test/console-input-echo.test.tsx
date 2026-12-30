@@ -51,7 +51,7 @@ describe('보낸 명령', () => {
             act(async () => {
                 for (const cb of subs) cb({ type: 'action.run', data: { instanceId: 'srv-1', instance: 'MC', ok: true, status: 200, ...data } });
             });
-        await emit({ source: 'gui', action: 'stdin', command: 'list' });
+        await emit({ source: 'gui', action: 'stdin', command: 'list', outcome: 'confirmed' });
         await emit({ source: 'discord', userName: 'Kimchi', action: 'command', command: 'say', args: '{"message":"hi"}' });
         await emit({ source: 'gui', action: 'command', command: 'save-all', args: '{}' });
         await emit({ source: 'web', action: 'stdin', command: 'kick Steve', ok: false, status: 503, code: 'console_input_full' });
@@ -62,5 +62,6 @@ describe('보낸 명령', () => {
             ['kick Steve', 'Console · Saba-chan web', 'failure'],
         ]);
         expect(history[2].detail).toBe('The server is still processing earlier input. Try again shortly.');
+        expect(history.map((e) => e.outcome)).toEqual(['confirmed', 'sent', 'failed']);
     });
 });

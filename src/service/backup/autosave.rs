@@ -73,11 +73,15 @@ pub(super) async fn current_run(sup: &Supervisor, id: &str, proc: &Arc<ManagedPr
             .is_some_and(|now| Arc::ptr_eq(&now, proc))
 }
 
-pub(super) async fn resume(state: &IPCServer, id: &str, cmd: &str, failures: &[String]) -> bool {
-    let resumed = super::save_reply(state, id, cmd, None).await.is_some_and(|reply| {
-        let first = reply.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
-        super::rejected(first, failures).is_none()
-    });
+pub(super) async fn resume(
+    state: &IPCServer,
+    id: &str,
+    cmd: &str,
+    meta: &crate::module_loader::ModuleMetadata,
+) -> bool {
+    let resumed = super::save_reply(state, id, cmd, None)
+        .await
+        .is_some_and(|reply| super::control_confirmed(meta, cmd, &reply));
     if !resumed {
         tracing::warn!(
             "Command '{}' failed after backing up '{}'; the server may not save automatically until it restarts",
@@ -143,13 +147,7 @@ pub(crate) async fn resume_interrupted(state: &IPCServer) {
             if !current_run(&*state.supervisor.read().await, &id, &proc).await {
                 return;
             }
-            let failures = module
-                .metadata
-                .commands
-                .as_ref()
-                .map(|c| c.failure_patterns.as_slice())
-                .unwrap_or_default();
-            if resume(&state, &id, &cmd, failures).await {
+            if resume(&state, &id, &cmd, &module.metadata).await {
                 clear(&path).await;
             }
         });

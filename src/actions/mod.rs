@@ -606,20 +606,48 @@ fn command_view(cmd: &Value, locale: &Value) -> Option<Value> {
     let risk = crate::commands::risk_of(cmd.get("risk").and_then(Value::as_str));
     // danger 명령도 챗봇이 고를 수 있다: 늘 확인 계획을 거치고 요청자가 확인한다 (`needs_confirm`).
     // `remote = false` 명령은 이 PC 화면에서만
-    let surfaces = if cmd.get("remote").and_then(Value::as_bool) == Some(false) { vec!["gui", "cli"] } else { vec!["gui", "cli", "discord", "chatbot"] };
-    let text = |key: &str| locale.pointer(&format!("/commands/{}/{}", name, key)).and_then(Value::as_str);
+    let surfaces = if cmd["sensitive"] == true || cmd.get("remote").and_then(Value::as_bool) == Some(false) {
+        vec!["gui", "cli"]
+    } else {
+        vec!["gui", "cli", "discord", "chatbot"]
+    };
+    let text = |key: &str| {
+        locale
+            .pointer(&format!("/commands/{}/{}", name, key))
+            .and_then(Value::as_str)
+    };
     let inputs = cmd.get("inputs").cloned().unwrap_or(json!([]));
     let props: Map<String, Value> = inputs
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|i| Some((i.get("name")?.as_str()?.to_string(), json!({ "type": input_type(i) }))))
+        .filter_map(|i| {
+            let mut prop = json!({ "type": input_type(i) });
+            for (key, target) in [
+                ("min", "minimum"),
+                ("max", "maximum"),
+                ("options", "enum"),
+                ("default", "default"),
+            ] {
+                if let Some(v) = i.get(key).filter(|v| !v.is_null()) {
+                    prop[target] = v.clone();
+                }
+            }
+            if let Some(pattern) = i.get("pattern").and_then(Value::as_str) {
+                prop["pattern"] = json!(format!("^(?:{})$", pattern));
+            }
+            if i["type"] == "password" {
+                prop["writeOnly"] = json!(true);
+                prop.as_object_mut()?.remove("default");
+            }
+            Some((i.get("name")?.as_str()?.to_string(), prop))
+        })
         .collect();
     let required: Vec<&str> = inputs
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|i| i.get("required").and_then(Value::as_bool) == Some(true))
+        .filter(|i| i.get("required").and_then(Value::as_bool) == Some(true) && i["default"].is_null())
         .filter_map(|i| i.get("name")?.as_str())
         .collect();
     Some(json!({
@@ -628,11 +656,18 @@ fn command_view(cmd: &Value, locale: &Value) -> Option<Value> {
         "risk": risk,
         "surfaces": surfaces,
         "scope": "instance",
-        "input": { "type": "object", "properties": props, "required": required },
+        "input": { "type": "object", "properties": props, "required": required, "additionalProperties": false },
         "titleKey": Value::Null,
         "title": text("label").or_else(|| cmd.get("label").and_then(Value::as_str)).unwrap_or(name),
         "description": text("description").map(Value::from).or_else(|| cmd.get("description").cloned()),
         "source": cmd.get("source"),
+        "method": cmd.get("method"),
+        "transport": cmd.get("transport"),
+        "sensitive": cmd["sensitive"] == true,
+        "aliases": cmd.get("aliases"),
+        "ready": cmd.get("ready"),
+        "reason": cmd.get("reason"),
+        "versions": cmd.get("versions"),
         "route": "POST /api/instance/:id/command",
         "cli": format!("{} do {}{} --server <server>{}", CLI_STEM, COMMAND_PREFIX, name, cli_args(&required)),
     }))
@@ -640,16 +675,16 @@ fn command_view(cmd: &Value, locale: &Value) -> Option<Value> {
 
 fn input_type(input: &Value) -> &'static str {
     match input.get("type").and_then(Value::as_str) {
-        Some("number") | Some("integer") => "number",
+        Some("number") => "number",
+        Some("integer") => "integer",
         Some("boolean") => "boolean",
         _ => "string",
     }
 }
 
 /// 모듈 locales 한 언어 (`<모듈>/locales/<lang>.json`). 없거나 못 읽으면 Null
-pub(crate) fn module_locale(module: &LoadedModule, lang: &str) -> Value {
-    let path = std::path::Path::new(&module.path).join("locales").join(format!("{}.json", lang));
-    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
+pub(crate) fn module_locale(module: &LoadedModule, lang: &str) -> std::sync::Arc<Value> {
+    crate::chat::api::module_locale(std::path::Path::new(&module.path), lang).unwrap_or_default()
 }
 
 /// 조회 문구: 모듈 locales `queries.<name>.<key>` → module.toml 값
@@ -705,14 +740,27 @@ pub async fn list(server: &IPCServer, surface: Option<Surface>, instance: Option
             None => true,
         });
         // 조회는 모든 표면에 열려 있다
-        let texts = module.as_ref().map_or(Value::Null, |m| module_locale(m, &crate::chat::i18n::normalize_language(locale)));
+        let texts = module
+            .as_ref()
+            .map(|m| module_locale(m, &crate::chat::i18n::normalize_language(locale)))
+            .unwrap_or_default();
         if let Some(module) = module {
             actions.extend(module.metadata.queries.iter().map(|q| query_view(q, &texts)));
         }
         let resp = call(server, "GET", &format!("/api/instance/{}/commands", seg(id)), None).await;
-        for cmd in resp.body.get("commands").and_then(Value::as_array).into_iter().flatten() {
+        for cmd in resp
+            .body
+            .get("commands")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             if let Some(v) = command_view(cmd, &texts) {
-                let on = surface.is_none_or(|s| v["surfaces"].as_array().is_some_and(|a| a.iter().any(|x| x == s.name())));
+                let on = surface.is_none_or(|s| {
+                    v["surfaces"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|x| x == s.name()))
+                });
                 if on {
                     actions.push(v);
                 }
@@ -905,12 +953,16 @@ pub fn heartbeat_actions(locales: &[&str], modules: &[LoadedModule]) -> (Vec<Val
     let mut modules: Vec<&LoadedModule> = modules.iter().filter(|m| !m.metadata.queries.is_empty()).collect();
     modules.sort_by(|a, b| a.metadata.name.cmp(&b.metadata.name));
     for m in modules {
-        let module_locales: Vec<(&str, Value)> = locales.iter().map(|l| (*l, module_locale(m, l))).collect();
+        let module_locales: Vec<(&str, std::sync::Arc<Value>)> =
+            locales.iter().map(|l| (*l, module_locale(m, l))).collect();
         let mut queries: Vec<&ModuleQuery> = m.metadata.queries.iter().collect();
         queries.sort_by(|a, b| a.name.cmp(&b.name));
         for q in queries {
             let text = |key: &str| -> Map<String, Value> {
-                module_locales.iter().filter_map(|(l, loc)| Some((l.to_string(), json!(query_text(loc, q, key)?)))).collect()
+                module_locales
+                    .iter()
+                    .filter_map(|(l, loc)| Some((l.to_string(), json!(query_text(loc, q, key)?))))
+                    .collect()
             };
             let mut title = text("label");
             for l in locales {
@@ -1117,14 +1169,34 @@ async fn resolve_in(server: &IPCServer, id: &str, instance: Option<&str>, input:
         });
     }
     if let Some(name) = id.strip_prefix(COMMAND_PREFIX) {
-        let Some(instance) = instance else { return Err(bad_input("instance", "required")) };
-        let resp = call(server, "GET", &format!("/api/instance/{}/commands", seg(instance)), None).await;
-        if !resp.is_success() {
-            return Err(ActionError::new(404, "instance_not_found", resp.str_field("error").unwrap_or("Instance not found").to_string()));
-        }
-        let Some(view) = resp.body.get("commands").and_then(Value::as_array).into_iter().flatten().find(|c| c.get("name").and_then(Value::as_str) == Some(name)).and_then(|c| command_view(c, &Value::Null)) else {
-            return Err(ActionError::new(404, "unknown_action", format!("Unknown action: {}", id)));
+        let Some(instance) = instance else {
+            return Err(bad_input("instance", "required"));
         };
+        let list = crate::service::command::catalog(server, instance, Some(name), false)
+            .await
+            .map_err(|_| ActionError::new(404, "instance_not_found", "Instance not found".to_string()))?;
+        let Some(cmd) = list["commands"].as_array().and_then(|c| c.first()) else {
+            return Err(ActionError::new(
+                404,
+                "unknown_action",
+                format!("Unknown action: {}", id),
+            ));
+        };
+        if matches!(
+            cmd["reason"].as_str(),
+            Some("unsupported_settings" | "unsupported_version" | "in_game_only")
+        ) {
+            return Err(ActionError::new(
+                409,
+                "command_unavailable",
+                "Command is unavailable for this server".to_string(),
+            ));
+        }
+        let view = command_view(cmd, &Value::Null).ok_or_else(|| bad_input("command", "invalid command"))?;
+        let inputs = serde_json::from_value::<Vec<crate::module_loader::CommandInput>>(cmd["inputs"].clone())
+            .map_err(|_| bad_input("command", "invalid inputs"))?;
+        let input = crate::commands::bind(&inputs, &crate::commands::Args::Named(input))
+            .map_err(|e| bad_input(e.field.as_deref().unwrap_or("args"), &e.message))?;
         let surfaces = view["surfaces"].as_array().into_iter().flatten().filter_map(|s| s.as_str().and_then(Surface::parse)).collect();
         return Ok(Resolved {
             id: id.to_string(),
@@ -1135,7 +1207,7 @@ async fn resolve_in(server: &IPCServer, id: &str, instance: Option<&str>, input:
             guild_owner: false,
             method: "POST",
             uri: format!("/api/instance/{}/command", seg(instance)),
-            body: Some(json!({ "command": name, "args": Value::Object(input.clone()) })),
+            body: Some(json!({ "command": name, "args": Value::Object(input.clone()), "mode": "form" })),
             instance: Some(instance.to_string()),
             command: Some(name.to_string()),
             input,
@@ -2031,7 +2103,7 @@ async fn localize_port_labels(server: &IPCServer, instance: &str, result: &mut V
     let locale = {
         let sup = server.supervisor.read().await;
         let module = sup.instance_store.get(instance).and_then(|i| sup.module_loader.get_module(&i.module_name).ok());
-        module.map(|m| module_locale(&m, lang)).unwrap_or(Value::Null)
+        module.map(|m| module_locale(&m, lang)).unwrap_or_default()
     };
     for p in result.get_mut("ports").and_then(Value::as_array_mut).into_iter().flatten() {
         let field = p.get("field").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -2167,6 +2239,7 @@ async fn record_admin(server: &IPCServer, r: &Resolved, caller: &Caller, ok: boo
         ok,
         status,
         code,
+        outcome: None,
     };
     crate::audit::log().record(&caller.origin, &event);
 }

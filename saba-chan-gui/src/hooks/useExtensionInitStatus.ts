@@ -7,7 +7,7 @@
  *   - inProgress: { [extId]: message }
  *
  * 폴링 라이프사이클:
- *   1. 데몬이 떠 있는 동안(`daemonUp`) 2초 간격으로 폴링. 데몬이 다시 뜨면 처음부터 다시 본다
+ *   1. 데몬이 떠 있는 동안(`daemonUp`) 2초 간격으로 폴링. 연결에 실패하면 간격을 늘린다
  *   2. initializing: true → false 전환을 감지하면 폴링 중지
  *   3. 한 번도 true가 되지 않더라도 MAX_IDLE_POLLS 이후 자동 중지
  *      (데몬이 훅 디스패치 전에 응답하는 race condition 대비)
@@ -16,6 +16,7 @@ import { useEffect, useState } from 'react';
 import { startPoll } from '../utils/poll';
 
 const POLL_INTERVAL_MS = 2000;
+const MAX_RETRY_MS = 15_000;
 const sameJson = <T>(prev: T, next: T): T => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
 const MAX_IDLE_POLLS = 15; // true를 한 번도 못 봤을 때 최대 폴링 횟수 (30초)
 
@@ -30,12 +31,18 @@ export default function useExtensionInitStatus(daemonUp: boolean) {
         /** true를 본 적 없을 때의 idle 폴 카운터 */
         let idlePolls = 0;
         let stop = () => {};
+        let cancelled = false;
+        let interval = POLL_INTERVAL_MS;
+        const backoff = () => {
+            interval = Math.min(interval * 2, MAX_RETRY_MS);
+        };
         const fetchStatus = async () => {
             try {
                 const data = await window.api.extensionInitStatus();
-
-                // daemon_unreachable → 데몬이 잠깐 닿지 않는다, 상태 변경 없이 대기
-                if (data.daemon_unreachable) return;
+                if (cancelled) return;
+                // 이 PC의 데몬이 떠 있어도 고른 원격 PC에 닿지 않을 수 있다.
+                if (data.daemon_unreachable) return backoff();
+                interval = POLL_INTERVAL_MS;
 
                 const isInit = data.initializing ?? false;
                 setInitializing(isInit);
@@ -50,12 +57,15 @@ export default function useExtensionInitStatus(daemonUp: boolean) {
                     stop();
                 }
             } catch {
-                // 데몬 연결 안 됐을 때는 무시
+                backoff();
             }
         };
         // 창이 가려진 동안은 쉰다 (startPoll)
-        stop = startPoll(fetchStatus, POLL_INTERVAL_MS);
-        return () => stop();
+        stop = startPoll(fetchStatus, () => interval);
+        return () => {
+            cancelled = true;
+            stop();
+        };
     }, [daemonUp]);
 
     return { initializing, inProgress };

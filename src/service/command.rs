@@ -6,22 +6,90 @@ use serde_json::{json, Value};
 
 use super::{Failure, Outcome};
 use crate::ipc::{CommandRequest, IPCServer};
+use crate::module_loader::{CommandField, ModuleCommands};
 use crate::supervisor::managed_process::{ManagedProcess, StdinFull, DEFAULT_LOG_BUFFER};
 
 /// 게임 명령 하나를 실행하고 작업 기록에 `command` 한 줄로 남긴다 (`POST /api/instance/:id/command`와 채팅·백업이 같이 쓴다)
 pub(crate) async fn execute(state: &IPCServer, id: &str, req: CommandRequest) -> Outcome {
+    execute_as(state, id, req, "command").await
+}
+
+async fn execute_as(state: &IPCServer, id: &str, req: CommandRequest, action: &str) -> Outcome {
     let (command, args) = (req.command.clone(), req.args.clone());
     let result = run_command(id, state, req).await;
-    super::audited_result(state, "command", id, Some(&command), Some(&args), result).await
+    let body = result.as_ref().unwrap_or_else(|e| &e.body);
+    let canonical = body["command"].as_str().unwrap_or_default();
+    let head = command.split_whitespace().next().unwrap_or_default();
+    let (command, args) = if body["sensitive"] == true || body["error_code"] == "invalid_request" {
+        (
+            if canonical.is_empty() { head } else { canonical }.to_owned(),
+            json!("***"),
+        )
+    } else if !canonical.is_empty() && head != canonical {
+        let tail = command
+            .trim()
+            .split_once(char::is_whitespace)
+            .map(|(_, tail)| tail)
+            .unwrap_or_default();
+        (format!("{} {}", canonical, tail).trim().to_owned(), args)
+    } else {
+        (command, args)
+    };
+    super::audited_result(state, action, id, Some(&command), Some(&args), result).await
 }
 
 async fn run_command(id: &str, state: &IPCServer, req: CommandRequest) -> Outcome {
+    dispatch(id, state, req, false).await
+}
+
+/// 백업이 직접 완료 줄을 확인할 때만 콘솔 수집분을 내부에 돌려준다.
+pub(super) async fn backup_reply(state: &IPCServer, id: &str, name: &str) -> Outcome {
+    let req = CommandRequest {
+        command: name.to_string(),
+        args: Value::Null,
+        mode: Some("form".into()),
+    };
+    dispatch(id, state, req, true).await
+}
+
+async fn dispatch(id: &str, state: &IPCServer, req: CommandRequest, for_backup: bool) -> Outcome {
     let id = id.to_string();
     let state = state.clone();
     use crate::commands::{Args, Plan, Request};
     use crate::ipc::internal::InternalResponse;
 
+    let raw = req.mode.as_deref() == Some("console");
+    let form = req.mode.as_deref() == Some("form");
+    let has_args = match &req.args {
+        Value::Null => false,
+        Value::Object(args) => !args.is_empty(),
+        Value::Array(args) => !args.is_empty(),
+        _ => {
+            return Err(Failure::coded(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "args must be an object or array",
+            ))
+        }
+    };
+    if crate::commands::has_line_break(&req.command)
+        || req.mode.is_some() && !raw && !form
+        || has_args && (raw || req.command.trim().contains(char::is_whitespace))
+    {
+        return Err(Failure::coded(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "Expected one command with one argument source",
+        ));
+    }
     let request = Request::parse(&req.command, &req.args);
+    if crate::commands::has_line_break(&request.line) {
+        return Err(Failure::coded(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "Expected one command line",
+        ));
+    }
     if request.name.is_empty() {
         return command_reply(
             Failure::coded(StatusCode::BAD_REQUEST, "invalid_request", "Missing 'command' field").into(),
@@ -50,49 +118,69 @@ async fn run_command(id: &str, state: &IPCServer, req: CommandRequest) -> Outcom
         Some(module) => module_errors(module, &lang),
         None => Default::default(),
     };
-    // 값으로 답한 결과에 칸 이름을 붙일 때 쓴다 (설정 스키마, 모듈 locales)
-    let output_module = module.clone();
-    let metadata = module.map(|m| m.metadata);
-    // module.toml에 없는 이름이면 인스턴스별 명령(설치된 플러그인 명령 등)에서도 찾는다
-    let metadata = match metadata {
-        Some(meta)
-            if meta.commands.as_ref().is_some_and(|c| c.hook) && crate::commands::find(&meta, &request.name).is_none() =>
-        {
-            let extra = instance_commands(&state, &instance, false).await;
-            Some(std::sync::Arc::new(crate::commands::with_instance_commands(&meta, &extra)))
+    let metadata = module.as_ref().map(|m| m.metadata.as_ref());
+    let spec = metadata.and_then(|m| m.commands.as_ref());
+    let fields = spec.map(|c| c.fields.as_slice()).unwrap_or_default();
+    let direct = crate::commands::direct(fields, &request);
+    let extra = match &module {
+        Some(m) if direct.is_none() && spec.is_some_and(|c| c.hook) => {
+            instance_commands(&state, &instance, m, false).await
         }
-        other => other,
+        _ => std::sync::Arc::default(),
     };
-    // 응답의 command는 별명이 아니라 정의된 이름 (정의에 없으면 입력 그대로)
-    let name = metadata
-        .as_ref()
-        .and_then(|m| crate::commands::find(m, &request.name))
+    let mut selected = direct.or_else(|| crate::commands::direct(&extra.fields, &request));
+    if selected.is_none()
+        && let Some(m) = &module
+    {
+        let words = crate::chat::api::locale_aliases(std::path::Path::new(&m.path), &lang).unwrap_or_default();
+        match crate::commands::by_alias(&m.metadata, words.commands, &request) {
+            Ok(found) => selected = found,
+            Err(e) if !raw => {
+                return Err(Failure::new(
+                    StatusCode::BAD_REQUEST,
+                    json!({
+                        "success":false, "error_code":e.code, "sensitive":true, "command":request.name
+                    }),
+                ))
+            }
+            Err(_) => {}
+        }
+    }
+    let field = selected.as_ref().map(|(field, _)| *field);
+    let name = field
+        .filter(|_| !raw)
         .map(|f| f.name.clone())
         .unwrap_or_else(|| request.name.clone());
+    let sensitive = field.is_some_and(|f| f.is_sensitive())
+        || crate::audit::redacted_line(metadata, Some(&instance), &request.line).is_some();
+    if !raw && let (Some(meta), Some(field)) = (metadata, field) {
+        if let Some(reason) = crate::commands::Scope::new(&instance, meta).unavailable(field) {
+            return Err(Failure::new(
+                StatusCode::CONFLICT,
+                json!({
+                    "command": name, "success": false, "error_code": "command_unavailable", "reason": reason, "sensitive": sensitive,
+                }),
+            ));
+        }
+    }
 
-    // 모듈에 없는 이름이면 익스텐션 명령인지 본다 (서버가 꺼져 있어도 부를 수 있다)
-    let module_has_it = metadata.as_ref().is_some_and(|m| crate::commands::find(m, &request.name).is_some());
-    if !module_has_it {
+    // 등록되지 않은 이름만 익스텐션으로 보낸다.
+    if !raw && selected.is_none() {
         let instance_dir = state.supervisor.read().await.instance_store.instance_dir(&instance.id);
-        let mut context = crate::extension::hook_context(&instance, &instance_dir, metadata.as_deref());
+        let mut context = crate::extension::hook_context(&instance, &instance_dir, metadata);
         context["running"] = json!(running);
         // 계획(익스텐션 경로)부터 실행이 끝날 때까지 익스텐션 폴더를 옮기지 못하게 한다
         let _in_use = crate::component_lock::in_use().await;
         let planned = state.extension_manager.read().await.plan_command(&request.name, &request.args, context);
-        if let Some(Err(e)) = &planned {
-            return command_reply(
-                InternalResponse {
-                    status: StatusCode::BAD_REQUEST,
-                    body: e.body(),
-                },
-                &request.name,
-                &errors,
-            );
-        }
-        if let Some(Ok(plan)) = planned {
+        if let Some((private, plan)) = planned {
+            let sensitive = sensitive || private;
+            let plan = match plan {
+                Ok(plan) => plan,
+                Err(e) => return invalid_reply(e, &request.name, sensitive, &errors),
+            };
             // 다른 인스턴스 hook처럼 이 인스턴스를 문맥으로 준다 (익스텐션이 daemon_stdin_command·daemon_rest를 쓴다)
             let ran = crate::plugin::with_instance(Some(state.host_context(&instance.id)), plan.run(crate::plugin::DEFAULT_PLUGIN_TIMEOUT_SECS)).await;
-            let resp = match ran.into_iter().next() {
+            let mut resp = match ran.into_iter().next() {
                 Some((ext_id, Ok(value))) => {
                     let failed = value.get("success").and_then(Value::as_bool) == Some(false);
                     let mut body = match value {
@@ -116,73 +204,86 @@ async fn run_command(id: &str, state: &IPCServer, req: CommandRequest) -> Outcom
                 },
                 None => Failure::coded(StatusCode::INTERNAL_SERVER_ERROR, "internal_server_error", "no handler").into(),
             };
+            classify(&mut resp, None, None, sensitive);
             return command_reply(resp, &request.name, &errors);
         }
     }
 
-    let plan = match &metadata {
-        Some(meta) => crate::commands::plan(meta, &request),
-        None => Ok(Plan::Raw { line: request.line.clone() }),
+    let plan = match selected {
+        Some((field, args)) if !raw => crate::commands::plan_field(field, &args),
+        _ if form => {
+            return Err(Failure::coded(
+                StatusCode::BAD_REQUEST,
+                "unknown_command",
+                "Unknown command form",
+            ))
+        }
+        _ if raw && !stdin_route && !rcon_route => {
+            return Err(Failure::new(
+                StatusCode::CONFLICT,
+                json!({
+                    "success":false, "error_code":"no_command_path", "error":"No console is available", "sensitive":sensitive,
+                }),
+            ));
+        }
+        _ => Ok(Plan::Raw {
+            line: request.line.clone(),
+        }),
     };
     let plan = match plan {
         Ok(plan) => plan,
-        Err(e) => {
-            return command_reply(
-                InternalResponse {
-                    status: StatusCode::BAD_REQUEST,
-                    body: e.body(),
-                },
-                &name,
-                &errors,
-            )
-        }
+        Err(e) => return invalid_reply(e, &name, sensitive, &errors),
     };
 
     if !running && !stdin_route {
         return command_reply(
-            Failure::coded(StatusCode::CONFLICT, "server_not_running", format!("Server '{}' is not running", instance.name)).into(),
+            Failure::new(
+                StatusCode::CONFLICT,
+                json!({"success":false, "error_code":"server_not_running", "sensitive":sensitive,
+                "error":format!("Server '{}' is not running", instance.name)}),
+            )
+            .into(),
             &name,
             &errors,
         );
     }
 
     let resp = match plan {
-        Plan::Console { line } => {
-            rcon_for(&state.supervisor, &id, &json!({ "command": line })).await.into()
-        }
-        Plan::Rest { endpoint, http_method, body } => {
+        Plan::Console { line } => console_for(&state.supervisor, &id, &json!({ "command": line }), sensitive, field)
+            .await
+            .into(),
+        Plan::Rest {
+            endpoint,
+            http_method,
+            body,
+        } => {
             let payload = json!({ "endpoint": endpoint, "method": http_method, "body": body });
-            rest_for(&state.supervisor, &state.credentials, &id, payload, None).await.into()
+            rest_for(&state.supervisor, &state.credentials, &id, payload, None)
+                .await
+                .into()
         }
-        Plan::Module { command, args } => run_module_command(&state, &instance, &command, Value::Object(args)).await,
-        Plan::Raw { line } if stdin_route => {
-            stdin(&state, &id, &json!({ "command": line })).await.into()
+        Plan::Module { command, args } => {
+            run_module_command(&state, &instance, &command, Value::Object(args), field).await
         }
-        // RCON만 받는 서버: 정의에 없는 한 줄도 콘솔 입력처럼 RCON으로 보낸다
-        Plan::Raw { line } if rcon_route => {
-            rcon_for(&state.supervisor, &id, &json!({ "command": line })).await.into()
+        Plan::Raw { line } if stdin_route || rcon_route => {
+            console_for(&state.supervisor, &id, &json!({ "command": line }), sensitive, None)
+                .await
+                .into()
         }
         Plan::Raw { line } => match &request.args {
             Args::Named(args) if !args.is_empty() => {
-                run_module_command(&state, &instance, &request.name, Value::Object(args.clone())).await
+                run_module_command(&state, &instance, &request.name, Value::Object(args.clone()), None).await
             }
-            _ => run_module_command(&state, &instance, &line, json!({})).await,
+            _ => run_module_command(&state, &instance, &line, json!({}), None).await,
         },
     };
     let mut resp = resp;
-    // 콘솔 답이 모듈의 실패 모양이면 서버가 거절한 것이다: 앱·웹·CLI·채팅이 이 표시로 실패를 알린다.
-    // 콘솔·RCON 경로는 `data.response`, 모듈 명령(`method = "module"`)은 모듈이 돌려준 서버 답 `message`
-    let failures = metadata.as_ref().and_then(|m| m.commands.as_ref()).map(|c| c.failure_patterns.as_slice()).unwrap_or_default();
-    let console = match resp.str_field("protocol") {
-        Some("module") => resp.str_field("message"),
-        _ => resp.body.pointer("/data/response").and_then(Value::as_str),
+    if for_backup && !sensitive {
+        return command_reply(resp, &name, &errors);
     }
-    .filter(|_| resp.status.is_success());
-    if let Some(reason) = console.and_then(|reply| crate::commands::rejected(reply, failures)) {
-        resp.body["rejected"] = json!({ "reason": reason });
-    }
+    classify(&mut resp, spec, field.filter(|_| !raw), sensitive);
     let rest_answer = resp.status.is_success() && resp.str_field("protocol") == Some("rest");
-    if let Some(m) = output_module.filter(|_| rest_answer) {
+    if let Some(m) = module.filter(|_| rest_answer) {
         let settings = m.metadata.settings.as_ref().map(|s| s.fields.as_slice()).unwrap_or_default();
         let labels = crate::commands::output::labels(
             &name,
@@ -197,130 +298,123 @@ async fn run_command(id: &str, state: &IPCServer, req: CommandRequest) -> Outcom
     command_reply(resp, &name, &errors)
 }
 
-/// 인스턴스별 명령을 기억하는 시간 (`InstanceRuntime::commands`). 판정에 Python을 띄우므로 명령 실행 때는
-/// 잠깐 기억한 것을 쓰고, 목록 API는 매번 새로 읽는다 (플러그인을 넣고 빼면 바로 보이게).
-const INSTANCE_COMMANDS_TTL: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// 모듈 lifecycle `instance_commands()` (`[commands] hook = true`인 모듈만). 실패하면 빈 목록.
-async fn instance_commands(
-    state: &IPCServer,
-    instance: &crate::instance::ServerInstance,
-    fresh: bool,
-) -> crate::commands::InstanceCommands {
-    let (runtime, entry, instance_dir) = {
-        let supervisor = state.supervisor.read().await;
-        if !fresh {
-            let cached = supervisor.runtime.existing(&instance.id, |r| r.commands.clone()).flatten();
-            if let Some((_, cached)) = cached.filter(|(at, _)| at.elapsed() < INSTANCE_COMMANDS_TTL) {
-                return cached;
-            }
-        }
-        match supervisor.module_loader.get_module(&instance.module_name) {
-            Ok(m) if m.metadata.commands.as_ref().is_some_and(|c| c.hook) => (supervisor.runtime.clone(), m.entry_path(), supervisor.instance_store.instance_dir(&instance.id)),
-            _ => return Default::default(),
-        }
-    };
-    let mut config = serde_json::Map::new();
-    if let Some(dir) = &instance.working_dir {
-        config.insert("working_dir".into(), json!(dir));
+fn invalid_reply(
+    e: crate::commands::PlanError,
+    name: &str,
+    sensitive: bool,
+    errors: &std::collections::HashMap<String, String>,
+) -> Outcome {
+    let mut body = e.body();
+    if sensitive {
+        body["sensitive"] = json!(true);
+        body["params"] = json!({});
     }
-    crate::supervisor::Supervisor::insert_instance_fields(&mut config, instance, &instance_dir);
-    let loaded = match crate::plugin::PluginCall::new(entry, "instance_commands", Value::Object(config))
-        .in_instance(Some(state.host_context(&instance.id))).run().await {
-        Ok(value) if value.get("success").and_then(Value::as_bool) != Some(false) => {
-            crate::commands::InstanceCommands::parse(&value)
-        }
-        Ok(value) => {
-            tracing::warn!("instance_commands failed for '{}': {}", instance.name, value["message"]);
-            Default::default()
-        }
-        Err(e) => {
-            tracing::warn!("instance_commands failed for '{}': {}", instance.name, e);
-            Default::default()
-        }
-    };
-    runtime.with(&instance.id, |r| r.commands = Some((std::time::Instant::now(), loaded.clone())));
-    loaded
+    command_reply(
+        crate::ipc::internal::InternalResponse {
+            status: StatusCode::BAD_REQUEST,
+            body,
+        },
+        name,
+        errors,
+    )
 }
 
-/// 이 인스턴스에서 쓸 수 있는 명령 전체 (모듈 + 인스턴스별 + 활성 익스텐션). 모양은 `GET /api/instance/:id/commands` 설명을 본다
-pub(crate) async fn list(state: &IPCServer, id: &str) -> Outcome {
-    let (instance, metadata, route) = {
-        let supervisor = state.supervisor.read().await;
-        let Some(instance) = supervisor.instance_store.get(id).cloned() else {
-            return Err(Failure::instance_not_found(id));
-        };
-        let metadata = supervisor.module_loader.get_module(&instance.module_name).ok().map(|m| m.metadata);
-        let running = supervisor.is_running(&instance.id).await;
-        let stdin_route = supervisor.routes_commands_to_stdin(&instance.id).await;
-        let rcon_route = !stdin_route && supervisor.rcon_route(&instance.id).is_some();
-        (instance, metadata, (running, stdin_route, rcon_route))
-    };
-    let (running, stdin_route, rcon_route) = route;
-    let ready = |method: Option<&str>| command_ready(method, running, stdin_route, rcon_route);
-    let mut commands = Vec::new();
-    if let Some(meta) = &metadata {
-        for field in meta.commands.as_ref().map(|c| c.fields.as_slice()).unwrap_or(&[]) {
-            let aliases = meta.command_aliases.get(&field.name).map(|a| a.aliases.clone()).unwrap_or_default();
-            commands.push(json!({
-                "name": field.name,
-                "label": field.label,
-                "description": field.description,
-                "risk": crate::commands::risk_of(field.risk.as_deref()),
-                "inputs": field.inputs,
-                "source": "module",
-                "aliases": aliases,
-                "ready": ready(field.method.as_deref()),
-                // false면 디스코드·챗봇 액션으로 부를 수 없다 (`actions::command_view`)
-                "remote": field.remote,
-            }));
-        }
-    }
-    let extra = match &metadata {
-        Some(meta) if meta.commands.as_ref().is_some_and(|c| c.hook) => Some(instance_commands(state, &instance, true).await),
-        _ => None,
-    };
-    if let (Some(meta), Some(extra)) = (&metadata, &extra) {
-        for field in &extra.fields {
-            if crate::commands::find(meta, &field.name).is_some() {
-                continue; // module.toml이 먼저다
-            }
-            commands.push(json!({
-                "name": field.name,
-                "label": field.label,
-                "description": field.description,
-                "risk": crate::commands::risk_of(field.risk.as_deref()),
-                "inputs": field.inputs,
-                "source": "module",
-                "group": extra.groups.get(&field.name),
-                "ready": ready(field.method.as_deref()),
-                "remote": field.remote,
-            }));
-        }
-    }
-    let mgr = state.extension_manager.read().await;
-    for (ext_id, cmd) in mgr.commands_for(&instance.extension_data) {
-        if commands.iter().any(|c| c["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&cmd.name))) {
-            continue; // 모듈 명령이 먼저다
-        }
-        commands.push(json!({
-            "name": cmd.name,
-            "label": cmd.label.as_deref().unwrap_or(&cmd.name),
-            "description": cmd.description,
-            "risk": crate::commands::risk_of(cmd.risk.as_deref()),
-            "inputs": cmd.inputs,
-            "source": "extension",
-            "extension": ext_id,
-            // 익스텐션 명령은 서버가 꺼져 있어도 부를 수 있다 (`run_command`)
-            "ready": true,
-        }));
-    }
-    let mut body = json!({ "commands": commands });
-    if let Some(extra) = extra.filter(|e| !e.components.is_null()) {
-        body["components"] = extra.components;
-    }
-    Ok(body)
+enum ConsoleResult<'a> {
+    Rejected(Option<String>),
+    Unchanged,
+    Confirmed(&'a str),
 }
+
+/// 응답을 더 기다릴 때와 최종 결과를 정할 때 같은 규칙을 쓴다. 거절이 완료 문구보다 우선한다.
+fn console_result<'a>(
+    text: &'a str,
+    spec: Option<&ModuleCommands>,
+    field: Option<&CommandField>,
+) -> Option<ConsoleResult<'a>> {
+    if let Some(spec) = spec {
+        if let Some(reason) = crate::commands::rejected(text, &spec.failure_patterns) {
+            return Some(ConsoleResult::Rejected(reason));
+        }
+        if crate::commands::rejected(text, &spec.unchanged_patterns).is_some() {
+            return Some(ConsoleResult::Unchanged);
+        }
+    }
+    let pattern = crate::commands::compiled(field?.reply_pattern.as_deref()?)?;
+    Some(ConsoleResult::Confirmed(pattern.find(text)?.as_str()))
+}
+
+/// 전송과 적용을 분리한다. 콘솔의 주변 줄은 채팅이나 양식의 결과가 아니다.
+fn classify(
+    resp: &mut crate::ipc::internal::InternalResponse,
+    spec: Option<&ModuleCommands>,
+    field: Option<&CommandField>,
+    sensitive: bool,
+) {
+    let protocol = resp.str_field("protocol").unwrap_or_default();
+    let response = resp.body.pointer("/data/response").and_then(Value::as_str);
+    let console = response.or_else(|| (protocol == "module").then(|| resp.str_field("message")).flatten());
+    let mut rejection = None;
+    let mut matched = None;
+    let outcome = if resp.body["error_code"] == "command_failed"
+        && (!resp.status.is_success() || resp.body["success"] == false)
+    {
+        rejection = Some(None);
+        "rejected"
+    } else if !resp.status.is_success() || resp.body["success"] == false {
+        if resp.body.pointer("/data/outcome").and_then(Value::as_str) == Some("unknown") {
+            "sent"
+        } else {
+            "failed"
+        }
+    } else if let Some(result) = console.and_then(|s| console_result(s, spec, field)) {
+        match result {
+            ConsoleResult::Rejected(reason) => {
+                rejection = Some(reason);
+                "rejected"
+            }
+            ConsoleResult::Unchanged => "unchanged",
+            ConsoleResult::Confirmed(text) => {
+                matched = Some(text.to_owned());
+                "confirmed"
+            }
+        }
+    } else if matches!(protocol, "rest" | "extension")
+        || protocol == "module" && response.is_none() && field.is_some_and(|f| f.reply_pattern.is_none())
+    {
+        "confirmed"
+    } else {
+        "sent"
+    };
+    let module_console =
+        protocol == "module" && (response.is_some() || field.is_some_and(|f| f.reply_pattern.is_some()));
+    let filtered = module_console || protocol == "stdin" && response.is_some();
+    if let Some(reason) = rejection {
+        resp.body["success"] = json!(false);
+        resp.body["error_code"] = json!("command_failed");
+        resp.body["rejected"] = json!({ "reason": reason.filter(|_| !sensitive) });
+        resp.status = StatusCode::UNPROCESSABLE_ENTITY;
+    }
+    if filtered {
+        if module_console && let Some(body) = resp.body.as_object_mut() {
+            body.remove("message");
+        }
+        resp.body["data"] = matched.map(|text| json!({ "response": text })).unwrap_or(Value::Null);
+    }
+    if sensitive {
+        // 연결 오류에서 서버나 모듈이 입력을 그대로 돌려줄 수도 있다.
+        if let Some(body) = resp.body.as_object_mut() {
+            body.retain(|k, _| matches!(k.as_str(), "success" | "error_code" | "protocol" | "rejected"));
+            body.insert("sensitive".into(), json!(true));
+        }
+    }
+    resp.body["outcome"] = json!(outcome);
+}
+
+mod catalog;
+use catalog::instance_commands;
+#[cfg(test)]
+use catalog::list;
+pub(crate) use catalog::{catalog, CachedCommands};
 
 /// 지금 이 명령을 보낼 수 있는가: `run_command`의 경로 판정과 같다. 콘솔이 붙어 있으면(stdin) 무엇이든,
 /// 아니면 서버가 켜져 있어야 하고 콘솔·RCON 명령은 RCON 경로도 있어야 한다
@@ -340,14 +434,65 @@ async fn run_module_command(
     instance: &crate::instance::ServerInstance,
     command: &str,
     args: Value,
+    field: Option<&CommandField>,
 ) -> crate::ipc::internal::InternalResponse {
     use crate::ipc::internal::InternalResponse;
-    match crate::supervisor::Supervisor::execute_command(&state.supervisor, &instance.id, &instance.module_name, command, args).await {
-        Ok(message) => InternalResponse {
-            status: StatusCode::OK,
-            body: json!({ "success": true, "message": message, "protocol": "module" }),
-        },
-        Err(e) => InternalResponse { status: StatusCode::INTERNAL_SERVER_ERROR, body: crate::plugin::error_response(&e) },
+    let formatter = field.filter(|f| !f.console_heads.is_empty());
+    let result = crate::supervisor::Supervisor::execute_command(
+        &state.supervisor,
+        &instance.id,
+        &instance.module_name,
+        command,
+        args,
+        formatter.is_some(),
+    )
+    .await;
+    match (result, formatter) {
+        (Ok(result), Some(field)) => {
+            // 조립 전용 hook의 출력은 신뢰하지 않는다. 사용자가 선택한 명령의 한 줄만 데몬이 보낸다.
+            let line = result["line"].as_str().unwrap_or_default();
+            if crate::commands::has_line_break(line)
+                || !line
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|head| field.console_heads.iter().any(|h| h == head))
+            {
+                return Failure::coded(
+                    StatusCode::BAD_GATEWAY,
+                    "invalid_command_line",
+                    "The module returned an invalid command",
+                )
+                .into();
+            }
+            console_for(
+                &state.supervisor,
+                &instance.id,
+                &json!({"command":line}),
+                field.is_sensitive(),
+                Some(field),
+            )
+            .await
+            .into()
+        }
+        (Ok(result), None) => {
+            let mut body = json!({ "success": true, "message": result["message"], "protocol": "module" });
+            if let Some(reply) = result["response"].as_str() {
+                body["data"] = json!({ "response": reply });
+            }
+            InternalResponse {
+                status: StatusCode::OK,
+                body,
+            }
+        }
+        (Err(e), _) => {
+            let body = crate::plugin::error_response(&e);
+            let status = match body["error_code"].as_str() {
+                Some("invalid_argument" | "missing_argument" | "too_many_arguments") => StatusCode::BAD_REQUEST,
+                Some("command_failed") => StatusCode::UNPROCESSABLE_ENTITY,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            InternalResponse { status, body }
+        }
     }
 }
 
@@ -402,24 +547,74 @@ fn command_reply(
 }
 
 /// 인스턴스 하나에 RCON 한 줄 (HTTP 라우트와 모듈 HOST `instance.rcon`이 같이 쓴다)
-pub(crate) async fn rcon_for(supervisor: &tokio::sync::RwLock<crate::supervisor::Supervisor>, id: &str, payload: &Value) -> Outcome {
+pub(crate) async fn rcon_for(
+    supervisor: &tokio::sync::RwLock<crate::supervisor::Supervisor>,
+    id: &str,
+    payload: &Value,
+) -> Outcome {
+    console_for(supervisor, id, payload, false, None).await
+}
+
+async fn console_for(
+    supervisor: &tokio::sync::RwLock<crate::supervisor::Supervisor>,
+    id: &str,
+    payload: &Value,
+    sensitive: bool,
+    field: Option<&CommandField>,
+) -> Outcome {
     let supervisor_guard = supervisor.read().await;
 
     let Some(instance) = supervisor_guard.instance_store.get(id) else {
         return Err(Failure::instance_not_found(id));
     };
+    let Some(command) = payload["command"].as_str() else {
+        return Err(Failure::coded(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "Missing 'command' field",
+        ));
+    };
+    let module = supervisor_guard.module_loader.get_module(&instance.module_name).ok();
+    let shown = crate::audit::redacted_line(module.as_ref().map(|m| m.metadata.as_ref()), Some(instance), command);
+    let hidden = sensitive || shown.is_some();
+    let display = shown.unwrap_or_else(|| {
+        if sensitive {
+            format!("{} ***", command.split_whitespace().next().unwrap_or_default())
+        } else {
+            command.to_owned()
+        }
+    });
 
     // 선택한 프로세스에 보내고 같은 콘솔에서 답을 읽는다. 전달과 응답 대기 중에는 데몬 잠금을 놓는다.
     if let Some(proc) = supervisor_guard.stdin_process(id).await {
         drop(supervisor_guard);
-        return via_stdin_for(&proc, payload).await;
+        let spec = module.as_ref().and_then(|m| m.metadata.commands.as_ref());
+        let mut result = ConsoleTurn::begin(&proc)
+            .await
+            .send(command, &display, spec, field)
+            .await?;
+        if hidden && !sensitive {
+            result["data"] = Value::Null;
+        }
+        return Ok(result);
     }
     if let Some(access) = supervisor_guard.rcon_route(id) {
         if !supervisor_guard.is_running(id).await {
-            return Err(Failure::coded(StatusCode::CONFLICT, "server_not_running", format!("Server '{}' is not running", instance.name)));
+            return Err(Failure::coded(
+                StatusCode::CONFLICT,
+                "server_not_running",
+                format!("Server '{}' is not running", instance.name),
+            ));
         }
         drop(supervisor_guard);
-        return via_rcon(&access, payload).await;
+        let mut result = via_rcon(&access, payload).await?;
+        if hidden && !sensitive {
+            result["message"] = json!(format!("Sent over RCON: {}", display));
+            result["data"] = Value::Null;
+        } else if let Some(Value::String(response)) = result.pointer_mut("/data/response") {
+            crate::audit::redact_output(module.as_ref().map(|m| m.metadata.as_ref()), response);
+        }
+        return Ok(result);
     }
     Err(Failure::coded(
         StatusCode::CONFLICT,
@@ -454,64 +649,134 @@ async fn via_rcon(access: &crate::protocol::rcon::Access, payload: &serde_json::
 /// 콘솔 한 줄을 보내고 작업 기록에 `stdin` 한 줄로 남긴다 (`POST /api/instance/:id/stdin`과 명령 실행이 같이 쓴다)
 pub(crate) async fn stdin(state: &IPCServer, id: &str, payload: &Value) -> Outcome {
     // 콘솔 입력을 받지 않는 모듈(예: REST 전용)은 보낸 척하지 않는다: 클라이언트가 명령 API로 넘어가게
-    let result = stdin_for(&state.supervisor, id, payload).await;
-    let line = payload.get("command").or_else(|| payload.get("line")).and_then(|v| v.as_str()).map(str::to_string);
-    super::audited_result(state, "stdin", id, line.as_deref(), None, result).await
+    let line = payload
+        .get("command")
+        .or_else(|| payload.get("line"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    if !state.supervisor.read().await.module_accepts_stdin(id) {
+        let failure = Failure::coded(
+            StatusCode::CONFLICT,
+            "stdin_not_supported",
+            "This server does not take console input; use its commands instead",
+        );
+        return super::audited_result(state, "stdin", id, None, None, Err(failure)).await;
+    }
+    execute_as(
+        state,
+        id,
+        CommandRequest {
+            command: line.into(),
+            args: Value::Null,
+            mode: Some("console".into()),
+        },
+        "stdin",
+    )
+    .await
 }
 
-pub(crate) async fn stdin_for(supervisor: &tokio::sync::RwLock<crate::supervisor::Supervisor>, id: &str, payload: &Value) -> Outcome {
+pub(crate) async fn stdin_for(
+    supervisor: &tokio::sync::RwLock<crate::supervisor::Supervisor>,
+    id: &str,
+    payload: &Value,
+    field: Option<&CommandField>,
+) -> Outcome {
     if !supervisor.read().await.module_accepts_stdin(id) {
-        return Err(Failure::coded(StatusCode::CONFLICT, "stdin_not_supported", "This server does not take console input; use its commands instead"));
+        return Err(Failure::coded(
+            StatusCode::CONFLICT,
+            "stdin_not_supported",
+            "This server does not take console input; use its commands instead",
+        ));
     }
-    // 관리형 시작을 꺼 콘솔이 없으면 RCON으로 보낸다 (`rcon_for`가 stdin → RCON → `no_command_path` 순으로 고른다)
-    rcon_for(supervisor, id, payload).await
+    // 콘솔이 없으면 RCON으로 보낸다. 등록된 조회는 응답 문구까지 기다린다.
+    console_for(supervisor, id, payload, false, field).await
 }
 
-/// 관리 프로세스의 stdin으로 보낸다. 서버의 답은 콘솔로만 나오므로, 보낸 뒤 잠깐 새로 찍힌 줄을
-/// 모아 `data.response`로 돌려준다 (채팅·CLI가 결과를 보여 줄 수 있게)
-async fn via_stdin_for(proc: &ManagedProcess, payload: &Value) -> Outcome {
-    let Some(command) = payload.get("command").and_then(|v| v.as_str()) else {
-        return Err(Failure::coded(StatusCode::BAD_REQUEST, "invalid_request", "Missing 'command' field"));
-    };
-    // 보내기 직전의 커서: 그 뒤에 나온 줄만 답으로 모은다
-    let mut next = proc.console_cursor().await;
-    if !proc.is_running() {
-        return Err(Failure::coded(StatusCode::INTERNAL_SERVER_ERROR, "internal_server_error", "stdin command failed: Process is no longer running"));
-    }
-    if let Err(e) = proc.send_command(command).await {
-        if e.is::<StdinFull>() {
-            return Err(Failure::coded(StatusCode::SERVICE_UNAVAILABLE, "console_input_full", format!("stdin command failed: {}", e)));
+/// 입력부터 마지막 응답을 확인할 때까지 같은 서버의 다른 요청을 기다리게 한다.
+pub(super) struct ConsoleTurn<'a> {
+    proc: &'a ManagedProcess,
+    _turn: tokio::sync::MutexGuard<'a, ()>,
+}
+
+impl<'a> ConsoleTurn<'a> {
+    pub(super) async fn begin(proc: &'a ManagedProcess) -> Self {
+        Self {
+            proc,
+            _turn: proc.reply_gate.lock().await,
         }
-        return Err(Failure::coded(StatusCode::INTERNAL_SERVER_ERROR, "internal_server_error", format!("stdin command failed: {}", e)));
     }
-    // 최대 1.5초. 답이 오기 시작한 뒤 0.4초 동안 더 없으면 끝
-    let mut lines = Vec::new();
-    let mut quiet = 0;
-    let echo = command.trim();
-    'reply: for _ in 0..15 {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let previous = lines.len();
-        for line in proc.get_console_since(next).await {
-            next = line.id + 1;
-            if line.source.is_server_output() && line.content.trim() != echo {
-                lines.push(line.content);
-                // 콘솔 한 버퍼 분량을 다 모으면 더 읽어도 답에 붙일 수 없다.
-                if lines.len() == DEFAULT_LOG_BUFFER {
-                    break 'reply;
+
+    pub(super) async fn send(
+        &self,
+        command: &str,
+        display: &str,
+        spec: Option<&ModuleCommands>,
+        field: Option<&CommandField>,
+    ) -> Outcome {
+        let proc = self.proc;
+        // 보내기 직전의 커서: 그 뒤에 나온 줄만 답으로 모은다
+        let mut next = proc.console_cursor().await;
+        if !proc.is_running() {
+            return Err(Failure::coded(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_server_error",
+                "stdin command failed: Process is no longer running",
+            ));
+        }
+        if let Err(e) = proc.send_command_as(command, display).await {
+            if e.is::<StdinFull>() {
+                return Err(Failure::coded(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "console_input_full",
+                    format!("stdin command failed: {}", e),
+                ));
+            }
+            return Err(Failure::coded(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_server_error",
+                format!("stdin command failed: {}", e),
+            ));
+        }
+        // 완료 문구가 있는 양식은 진행 줄 뒤에 0.4초 조용해져도 최대 1.5초까지 같은 응답을 기다린다.
+        let expects_reply = field.is_some_and(|f| f.reply_pattern.is_some());
+        let mut text = String::new();
+        let mut count = 0;
+        let mut quiet = 0;
+        let echo = command.trim();
+        'reply: for _ in 0..15 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let previous = count;
+            for line in proc.get_console_since(next).await {
+                next = line.id + 1;
+                if line.source.is_server_output() && line.content.trim() != echo {
+                    if count > 0 {
+                        text.push('\n');
+                    }
+                    text.push_str(&line.content);
+                    count += 1;
+                    if count == DEFAULT_LOG_BUFFER {
+                        break 'reply;
+                    }
+                }
+            }
+            if count > previous {
+                quiet = 0;
+            } else if count > 0 {
+                quiet += 1;
+                if quiet == 4 && (!expects_reply || console_result(&text, spec, field).is_some()) {
+                    break;
                 }
             }
         }
-        if lines.len() > previous {
-            quiet = 0;
-        } else if !lines.is_empty() {
-            quiet += 1;
-            if quiet >= 4 {
-                break;
-            }
-        }
+        let data = if count == 0 {
+            Value::Null
+        } else {
+            json!({ "response": text, "executed": display })
+        };
+        Ok(
+            json!({ "success": true, "message": format!("Sent to stdin: {}", display), "data": data, "protocol": "stdin" }),
+        )
     }
-    let data = if lines.is_empty() { Value::Null } else { json!({ "response": lines.join("\n"), "executed": command }) };
-    Ok(json!({ "success": true, "message": format!("Sent to stdin: {}", command), "data": data, "protocol": "stdin" }))
 }
 
 pub(crate) async fn rest_for(
@@ -651,7 +916,15 @@ pub(crate) async fn rest_for(
             "port": rest_port,
             "protocol": "rest"
         })),
-        Err(RestFailure::Execute(e)) => Err(Failure::new(StatusCode::INTERNAL_SERVER_ERROR, rest_execute_failure(&e))),
+        Err(RestFailure::Execute(e)) => {
+            let body = rest_execute_failure(&e);
+            let status = if body["outcome"] == "rejected" {
+                StatusCode::UNPROCESSABLE_ENTITY
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            Err(Failure::new(status, body))
+        }
     }
 }
 
@@ -672,8 +945,17 @@ fn payload_rest_port(payload: &Value) -> Result<Option<u16>, String> {
 /// `/command`가 모듈의 `errors.auth_failed` 문구를 붙이게 한다 (데몬 토큰 실패와 섞이지 않게 HTTP 상태는 500 그대로)
 fn rest_execute_failure(e: &crate::protocol::ProtocolError) -> Value {
     let mut body = json!({ "success": false, "error": format!("REST execution failed: {}", e), "error_code": "internal_server_error" });
-    if matches!(e, crate::protocol::ProtocolError::HttpStatus(401 | 403, _)) {
-        body["error_code"] = json!("auth_failed");
+    if let crate::protocol::ProtocolError::HttpStatus(status, _) = e {
+        body["upstream_status"] = json!(status);
+        match status {
+            401 | 403 => body["error_code"] = json!("auth_failed"),
+            400..=499 if !matches!(status, 408 | 429) => {
+                body["error_code"] = json!("command_failed");
+                body["outcome"] = json!("rejected");
+                body["rejected"] = json!({"reason":null});
+            }
+            _ => {}
+        }
     }
     if matches!(e, crate::protocol::ProtocolError::ResponseTooLarge) {
         body["error_code"] = json!("response_too_large");
@@ -752,6 +1034,10 @@ mod tests {
         let rejected = body(reply(ProtocolError::HttpStatus(401, "HTTP GET x failed with status 401: ".into())));
         assert_eq!(rejected["error_code"], "auth_failed");
         assert_eq!(rejected["error_message"], "비밀번호를 확인하세요");
+        let refused = body(reply(ProtocolError::HttpStatus(400, "Bad Request".into())));
+        assert_eq!(refused["error_code"], "command_failed");
+        assert_eq!(refused["outcome"], "rejected");
+        assert_eq!(refused["upstream_status"], 400);
         let other = body(reply(ProtocolError::HttpStatus(500, "boom".into())));
         assert_eq!(other["error_code"], "internal_server_error");
     }
@@ -787,7 +1073,7 @@ mod tests {
 
     /// 콘솔 답이 모듈의 실패 모양이면 명령 라우트가 `rejected`로 표시한다 (앱·웹·CLI·채팅이 실패로 알린다)
     #[tokio::test]
-    async fn a_command_the_server_rejects_is_marked_rejected() {
+    async fn contract_a_command_the_server_rejects_is_marked_rejected() {
         use std::sync::Arc;
         use tokio::sync::RwLock;
         let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -811,19 +1097,281 @@ mod tests {
         sup.tracker.track(&id, std::process::id());
         sup.ensure_rcon_access(&inst).unwrap();
         let access = crate::protocol::rcon::load(&sup.instance_store.instance_dir(&id)).unwrap();
-        let state = IPCServer::new(Arc::new(RwLock::new(sup)), "127.0.0.1:0", crate::daemon_log::DaemonLogBuffer::new());
+        let state = IPCServer::new(
+            Arc::new(RwLock::new(sup)),
+            "127.0.0.1:0",
+            crate::daemon_log::DaemonLogBuffer::new(),
+        );
         let _seen = crate::protocol::rcon::fake_server_on(port, &access.password).await;
         let run = |line: &str| {
             let (state, id) = (state.clone(), id.clone());
-            let req = CommandRequest { command: line.into(), args: Value::Null };
+            let req = CommandRequest {
+                command: line.into(),
+                args: Value::Null,
+                mode: None,
+            };
             async move { crate::ipc::internal::InternalResponse::from(run_command(&id, &state, req).await).body }
         };
-        assert_eq!(run("bad").await["rejected"], json!({ "reason": "bad" }));
+        let bad = run("bad").await;
+        assert_eq!(bad["rejected"], json!({ "reason": "bad" }));
+        assert_eq!(bad["success"], false);
+        assert_eq!(bad["outcome"], "rejected");
+        assert_eq!(bad["error_code"], "command_failed");
         assert_eq!(run("worse").await["rejected"], json!({ "reason": null }));
         assert!(run("fine").await.get("rejected").is_none());
         // 예약 실행기·공지·자동 강퇴가 쓰는 길도 거절을 실패로 본다
         assert_eq!(crate::service::backup::run_command(&state, &id, "bad", Value::Null).await, Err("command_failed".to_string()));
         assert_eq!(crate::service::backup::run_command(&state, &id, "fine", Value::Null).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn contract_list_execution_and_raw_console_agree_on_scope_and_secrets() {
+        let manifest = r#"[module]
+name = "plain"
+version = "1.0.0"
+entry = "lifecycle.py"
+[protocols]
+supported = ["stdin"]
+[[settings.fields]]
+name = "flavor"
+type = "text"
+default = "basic"
+[commands]
+unchanged_patterns = ["^ran: noop$"]
+failure_patterns = ["^ran: register Denied"]
+redact_patterns = ['(?i)^hidden (?P<secret>.+)$', '^(?P<secret>ran): report$']
+[[commands.fields]]
+name = "write"
+method = "console"
+console_template = "write"
+reply_pattern = "^ran: write$"
+[[commands.fields]]
+name = "locked"
+method = "console"
+disabled_when = {field="flavor", equals="basic"}
+[[commands.fields]]
+name = "auth"
+method = "console"
+console_template = "register {user} {code}"
+inputs = [{name="user"}, {name="code",type="password",required=true}]
+"#;
+        let (state, id, tmp, access) = crate::service::backup::tests::rcon_backup_server(manifest).await;
+        let dir = tmp.path().join("modules/plain/locales");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("ko.json"),
+            r#"{"aliases":{"commands":{"write":["저장","공통"],"auth":["등록","mot de passe","공통"]}}}"#,
+        )
+        .unwrap();
+        let seen = crate::protocol::rcon::fake_server_on(access.port, &access.password).await;
+        let mut src = crate::audit::Origin::new("gui");
+        src.lang = Some("ko".into());
+        crate::audit::with_origin(src, async {
+            let list = list(&state, &id).await.unwrap();
+            let fields = list["commands"].as_array().unwrap();
+            let cmd = |name: &str| fields.iter().find(|c| c["name"] == name).unwrap().clone();
+            assert_eq!(cmd("write")["method"], "console");
+            assert_eq!(cmd("write")["transport"], "rcon");
+            assert_eq!(cmd("write")["aliases"], json!(["저장"]));
+            assert_eq!(cmd("locked")["ready"], false);
+            assert_eq!(cmd("auth")["sensitive"], true);
+            let run = async |body: Value| {
+                let req = serde_json::from_value(body).unwrap();
+                crate::ipc::internal::InternalResponse::from(execute(&state, &id, req).await)
+            };
+            let confirmed = run(json!({"command":"저장"})).await;
+            assert_eq!(confirmed.body["outcome"], "confirmed");
+            assert_eq!(confirmed.body["command"], "write");
+            assert_eq!(
+                run(json!({"command":"locked"})).await.body["error_code"],
+                "command_unavailable"
+            );
+            assert_eq!(run(json!({"command":"noop"})).await.body["outcome"], "unchanged");
+            assert!(!run(json!({"command":"write all"})).await.status.is_success());
+            let invalid = run(json!({"command":"other", "args":["a\nb"]})).await;
+            assert_eq!(invalid.body["error_code"], "invalid_request");
+            assert_eq!(
+                run(json!({"command":"write all","mode":"console"})).await.body["outcome"],
+                "sent"
+            );
+            let answer = run(json!({"command":"등록 User SYNTHETIC"})).await;
+            assert!(!answer.body.to_string().contains("SYNTHETIC"));
+            let conflict = run(json!({"command":"공통 User SYNTHETIC"})).await;
+            assert_eq!(conflict.body["error_code"], "ambiguous_command");
+            let multi = run(json!({"command":"mot de passe Denied SYNTHETIC"})).await;
+            assert_eq!(multi.body["outcome"], "rejected");
+            assert!(!multi.body.to_string().contains("SYNTHETIC"));
+            let hidden = run(json!({"command":"hidden SYNTHETIC","mode":"console"})).await;
+            assert!(!hidden.body.to_string().contains("SYNTHETIC"));
+            let hidden = run(json!({"command":"등록 User SYNTHETIC","mode":"console"})).await;
+            assert!(!hidden.body.to_string().contains("SYNTHETIC"));
+            let log = crate::audit::log().recent(30, Some(&id));
+            assert_eq!(log.len(), 11);
+            assert!(!json!(log).to_string().contains("SYNTHETIC"));
+            let report = rcon_for(&state.supervisor, &id, &json!({"command":"report"}))
+                .await
+                .unwrap();
+            assert_eq!(report["data"]["response"], "***: report");
+            for expected in ["confirmed", "sent", "rejected", "unchanged", "failed"] {
+                assert!(log.iter().any(|line| line["outcome"] == expected), "missing {expected}");
+            }
+            assert_eq!(
+                *seen.lock().unwrap(),
+                [
+                    "write",
+                    "noop",
+                    "write all",
+                    "register User SYNTHETIC",
+                    "register Denied SYNTHETIC",
+                    "hidden SYNTHETIC",
+                    "등록 User SYNTHETIC",
+                    "report"
+                ]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn contract_dynamic_commands_share_one_snapshot_and_invalidate_after_changes() {
+        let manifest = r#"[module]
+name = "plain"
+version = "1.0.0"
+entry = "lifecycle.py"
+[commands]
+hook = true
+watch_paths = ["addons"]
+[[commands.fields]]
+name = "static"
+method = "console"
+"#;
+        let hook = r#"
+import json, sys, uuid
+json.load(sys.stdin)
+print(json.dumps({"success":True, "commands":[
+ {"name":"variable","label":"Variable","method":"console","group":"Optional","sensitive":True},
+ {"name":"unsupported","label":"Unsupported","method":"other"}], "components": {"sample":uuid.uuid4().hex}}))
+"#;
+        let (state, id, tmp) = crate::service::backup::tests::server_with(manifest, Some(hook)).await;
+        let watched = tmp.path().join("server/addons");
+        std::fs::create_dir_all(&watched).unwrap();
+        let static_only = catalog(&state, &id, Some("static"), false).await.unwrap();
+        assert_eq!(static_only["commands"].as_array().unwrap().len(), 1);
+        assert!(state
+            .supervisor
+            .read()
+            .await
+            .runtime
+            .with(&id, |r| r.commands.clone())
+            .lock()
+            .await
+            .is_none());
+        let (a, b) = tokio::join!(list(&state, &id), list(&state, &id));
+        let a = a.unwrap();
+        assert!(a["components"]["sample"].is_string(), "{a}");
+        assert_eq!(a["components"], b.unwrap()["components"]);
+        assert_eq!(a["commands"][1]["group"], "Optional");
+        assert_eq!(a["commands"].as_array().unwrap().len(), 2);
+        let raw = serde_json::from_value(json!({"command":"variable PRIVATE","mode":"console"})).unwrap();
+        assert_eq!(execute(&state, &id, raw).await.unwrap_err().body["sensitive"], true);
+        std::fs::write(watched.join("new.txt"), "add").unwrap();
+        let b = list(&state, &id).await.unwrap();
+        assert_ne!(a["components"], b["components"]);
+        let c = catalog(&state, &id, None, true).await.unwrap();
+        assert_ne!(b["components"], c["components"]);
+        assert_eq!(list(&state, &id).await.unwrap()["components"], c["components"]);
+    }
+
+    #[test]
+    fn contract_module_console_reply_does_not_return_neighbouring_lines_in_message() {
+        let field = serde_json::from_value(json!({
+            "name":"check","label":"Check","method":"module","reply_pattern":"(?m)^verified$"
+        }))
+        .unwrap();
+        for (text, expected) in [("unrelated\nverified\nother", "confirmed"), ("unrelated", "sent")] {
+            for response in [json!(text), Value::Null] {
+                let mut resp = crate::ipc::internal::InternalResponse {
+                    status: StatusCode::OK,
+                    body: json!({"success":true,"protocol":"module","message":text,"data":{"response":response}}),
+                };
+                classify(&mut resp, None, Some(&field), false);
+                assert_eq!(resp.body["outcome"], expected);
+                assert!(!resp.body.to_string().contains("unrelated"));
+                if expected == "confirmed" {
+                    assert_eq!(resp.body["data"]["response"], "verified");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn contract_only_the_declared_command_can_be_formatted_and_sent_by_the_daemon() {
+        let manifest = r#"[module]
+name = "plain"
+version = "1.0.0"
+entry = "lifecycle.py"
+[protocols]
+supported = ["stdin"]
+[status]
+players = "capacity"
+players_command = "who"
+player_name_pattern = '(?P<name>[A-Za-z]+)'
+[[commands.fields]]
+name = "who"
+method = "console"
+console_template = "who"
+reply_pattern = '^ran: (?P<names>who)$'
+[[commands.fields]]
+name = "format"
+method = "module"
+console_heads = ["turn", "switch"]
+inputs = [{ name = "value", required = true }]
+reply_pattern = '^ran: turn on$'
+"#;
+        let (state, id, tmp, access) = crate::service::backup::tests::rcon_backup_server(manifest).await;
+        std::fs::write(
+            tmp.path().join("modules/plain/lifecycle.py"),
+            r#"
+def command(config):
+    if not config.get("prepare_only"):
+        return {"success":False}
+    value = config["args"]["value"]
+    return {"success":True, "line":{"good":"turn on", "wrong":"unrelated", "extra":"turn on\nnext"}.get(value)}
+def capacity(config):
+    return {"success":True, "max":7, "online":1}
+import sys, json
+cfg = json.load(sys.stdin)
+print(json.dumps((command if "command" in cfg else capacity)(cfg)))
+"#,
+        )
+        .unwrap();
+        crate::sandbox::consent_test_component(&tmp.path().join("modules/plain/lifecycle.py"));
+        let seen = crate::protocol::rcon::fake_server_on(access.port, &access.password).await;
+        for value in ["good", "wrong", "extra", "missing"] {
+            let req = serde_json::from_value(json!({"command":"format","args":{"value":value}})).unwrap();
+            let res = execute(&state, &id, req).await;
+            if value == "good" {
+                assert_eq!(res.unwrap()["outcome"], "confirmed");
+            } else {
+                assert_eq!(res.unwrap_err().body["error_code"], "invalid_command_line");
+            }
+        }
+        let result = crate::service::servers::players(&state, &id).await.unwrap();
+        assert_eq!(result["players"], json!([{"name":"who"}]));
+        let dir = tmp.path().join("modules/plain/locales");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ko.json"), r#"{"aliases":{"commands":{"players":["목록"]}}}"#).unwrap();
+        let mut origin = crate::audit::Origin::new("cli");
+        origin.lang = Some("ko".into());
+        crate::audit::with_origin(origin, async {
+            let listed = list(&state, &id).await.unwrap();
+            assert_eq!(listed["commands"][0]["aliases"], json!(["목록"]));
+            assert_eq!(listed["commands"][1]["console_heads"], json!(["turn", "switch"]));
+            let req = serde_json::from_value(json!({"command":"목록","mode":"form"})).unwrap();
+            assert_eq!(execute(&state, &id, req).await.unwrap()["command"], "who");
+        })
+        .await;
+        assert_eq!(*seen.lock().unwrap(), ["turn on", "who", "who"]);
     }
 
     /// 팔레트는 지금 보낼 수 있는 명령만 보여준다: 목록의 `ready`가 실제 실행 경로(`run_command`)와 같은 판정이어야 한다
@@ -892,6 +1440,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn commands_without_a_server_keep_only_the_command_name_in_the_audit() {
+        let (state, id, _tmp) = server_for(r#"["stdin"]"#, 0, true).await;
+        let missing = format!("removed-{id}");
+        let request = serde_json::from_value(json!({"command":"register", "args":{"code":"SYNTHETIC"}})).unwrap();
+        assert!(execute(&state, &missing, request).await.is_err());
+        let raw = serde_json::from_value(json!({"command":"register Visitor SYNTHETIC","mode":"console"})).unwrap();
+        assert!(execute(&state, &missing, raw).await.is_err());
+        let log = crate::audit::log().recent(5, Some(&missing));
+        assert_eq!(log.len(), 2);
+        assert!(log.iter().all(|entry| entry["command"] == "register"));
+        assert!(!json!(log).to_string().contains("SYNTHETIC"));
+    }
+
+    #[tokio::test]
     async fn stdin_waits_for_the_same_process_without_holding_the_supervisor() {
         use crate::supervisor::managed_process::run_dir;
         use futures_util::FutureExt;
@@ -934,7 +1496,11 @@ mod tests {
             let r = crate::ipc::internal::InternalResponse::from(r);
             (r.status, r.body)
         };
-        let request = |line: &str| CommandRequest { command: line.into(), args: Value::Null };
+        let request = |line: &str| CommandRequest {
+            command: line.into(),
+            args: Value::Null,
+            mode: None,
+        };
 
         // 포트를 먼저 정해야 module.toml에 쓸 수 있다: 비밀번호는 데몬이 만든 것을 읽어 같은 포트에 서버를 띄운다
         let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -986,7 +1552,7 @@ mod tests {
         let (status, reply) = body(run_command(&id, &state, request("list")).await).await;
         assert_eq!(status, StatusCode::OK, "{reply}");
         assert_eq!(reply["protocol"], "rcon");
-        let (status, reply) = body(stdin_for(&state.supervisor, &id, &json!({ "command": "save-all" })).await).await;
+        let (status, reply) = body(stdin_for(&state.supervisor, &id, &json!({ "command": "save-all" }), None).await).await;
         assert_eq!(status, StatusCode::OK, "{reply}");
         assert_eq!(reply["protocol"], "rcon");
         assert_eq!(seen.lock().unwrap().as_slice(), ["list", "save-all"]);

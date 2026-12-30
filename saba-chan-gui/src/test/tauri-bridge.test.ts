@@ -2,10 +2,14 @@
  * Tauri 브리지: window.__TAURI__ 위에 window.api를 만든다.
  * 데몬 요청은 daemon_request 명령으로, 네이티브 작업은 Rust 명령으로 간다.
  */
+import { act, render } from '@testing-library/react';
+import { createElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { installTauriBridge } from '../api/install';
 import { setRemotePathPicker } from '../api/remotePathPicker';
+import { DaemonEvents } from '../components/shell/DaemonEvents';
 import { required } from './assertions';
+import { setupServerStore } from './serverStore';
 
 // biome-ignore lint/suspicious/noExplicitAny: 가짜 __TAURI__ 응답·요청 인자는 명령마다 모양이 달라 느슨하게 둔다
 type Loose = any;
@@ -295,6 +299,27 @@ describe('데몬 응답 가공', () => {
         expect(seen[1].body).toEqual({ command: 'kick', args: { player: 'p' } });
     });
 
+    it('명시한 입력 방식을 보내고 422 거절의 사유와 결과를 전달한다', async () => {
+        const seen: Loose[] = [];
+        const rejection = {
+            success: false,
+            error_code: 'command_failed',
+            rejected: { reason: 'Offline' },
+            outcome: 'rejected',
+        };
+        const { api } = await install({
+            daemon_request: (args: Loose) => {
+                seen.push(args);
+                return { status: 422, data: rejection };
+            },
+        });
+        const res = await api.executeCommand('i1', { command: 'say hi', mode: 'console' });
+        await api.instanceCommands('i1', true);
+        expect(seen[0].body).toEqual({ command: 'say hi', mode: 'console', args: null });
+        expect(res).toMatchObject(rejection);
+        expect(seen[1].path).toBe('/api/instance/i1/commands?refresh=true');
+    });
+
     it('instanceDelete는 데몬이 정지 대기·훅·폴더 삭제를 마칠 때까지 기다린다 (기본 5초로 끊지 않는다)', async () => {
         const seen: Loose[] = [];
         const { api } = await install({
@@ -517,6 +542,34 @@ describe('가져오기 (dataImport)', () => {
 });
 
 describe('이벤트', () => {
+    it('셸이 번호 없는 resync를 보내면 자동 갱신을 꺼도 목록과 알림을 한 번 복구한다', async () => {
+        const { api, tauri } = await install({});
+        const previous = window.api;
+        vi.useFakeTimers();
+        try {
+            const serverList = vi.fn().mockResolvedValue({ servers: [{ id: 's1', name: 'S', status: 'running' }] });
+            const noticesList = vi.fn().mockResolvedValue({ success: true, notices: [] });
+            window.api = { ...api, serverList, noticesList };
+            const { result } = setupServerStore();
+            const { unmount } = render(createElement(DaemonEvents, { onServersChanged: result.current.fetchServers }));
+            tauri.emit('events:live', false);
+            tauri.emit('events:live', false);
+            await act(async () => vi.advanceTimersByTimeAsync(500));
+            expect(serverList).not.toHaveBeenCalled();
+            expect(noticesList).toHaveBeenCalledTimes(1);
+            tauri.emit('events:live', true);
+            tauri.emit('events:message', { type: 'resync', data: {} });
+            await act(async () => vi.advanceTimersByTimeAsync(500));
+            expect(serverList).toHaveBeenCalledTimes(1);
+            expect(noticesList).toHaveBeenCalledTimes(2);
+            expect(result.current.servers[0].name).toBe('S');
+            unmount();
+        } finally {
+            window.api = previous;
+            vi.useRealTimers();
+        }
+    });
+
     it('onDaemonEvent가 돌려준 함수로 그 구독만 해제한다', async () => {
         const { api, tauri } = await install({});
         const a = vi.fn();

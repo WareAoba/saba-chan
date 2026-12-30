@@ -417,7 +417,8 @@ fn footer(app: &mut App, area: Rect) -> Line<'static> {
         let prompt = Span::styled("saba› ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD));
         let hint = key_hint(app, width / 2);
         let room = width.saturating_sub(prompt.width() + hint.width() + 3);
-        let text = tail_fit(&app.command.text, room);
+        let preview = crate::shell::command_preview(&app.command.text);
+        let text = tail_fit(preview.as_deref().unwrap_or(&app.command.text), room);
         let pad = " ".repeat(width.saturating_sub(prompt.width() + text.width() + 1 + hint.width()));
         return Line::from(vec![prompt, Span::raw(text), Span::styled("▏", Style::default().fg(ACCENT)), Span::raw(pad), Span::styled(hint, dim())]);
     }
@@ -682,7 +683,11 @@ fn draw_servers(f: &mut Frame, app: &mut App, area: Rect) {
                 let mut sub: Vec<String> = Vec::new();
                 if matches!(crate::output::status_of(v), "running" | "starting") {
                     if let Some(p) = crate::output::players(v) {
-                        sub.push(t!("tui.list.players", count = p));
+                        sub.push(if v["idle_stop_waiting"] == true {
+                            p
+                        } else {
+                            t!("tui.list.players", count = p)
+                        });
                     }
                     let up = uptime(v);
                     if !up.is_empty() {
@@ -1084,10 +1089,26 @@ fn draw_console(f: &mut Frame, app: &mut App, body: Rect) {
     // 입력 줄
     let input_row = Rect { y: body.y + body.height - 1, height: 1, ..body };
     let typing = app.focus == Focus::Content;
-    let prompt = Span::styled(format!("{} › ", s(&v, "name")), Style::default().fg(if typing { ACCENT } else { Color::DarkGray }).add_modifier(Modifier::BOLD));
+    let mode = if app.server_input.text.starts_with(":raw ") {
+        t!("run.console_mode")
+    } else {
+        t!("run.form_mode")
+    };
+    let prompt = Span::styled(
+        format!("{} [{mode}] › ", s(&v, "name")),
+        Style::default()
+            .fg(if typing { ACCENT } else { Color::DarkGray })
+            .add_modifier(Modifier::BOLD),
+    );
     let line = if typing {
         let room = (input_row.width as usize).saturating_sub(prompt.width() + 1);
-        let mut spans = vec![prompt, Span::raw(tail_fit(&app.server_input.text, room)), Span::styled("▏", Style::default().fg(ACCENT))];
+        let masked = app.console_mask(&app.server_input.text);
+        let text = masked.as_deref().unwrap_or(&app.server_input.text);
+        let mut spans = vec![
+            prompt,
+            Span::raw(tail_fit(text.strip_prefix(":raw ").unwrap_or(text), room)),
+            Span::styled("▏", Style::default().fg(ACCENT)),
+        ];
         if !app.suggestions().is_empty() {
             spans.push(Span::styled(format!("   {}", t!("tui.suggest_keys")), dim()));
         }
@@ -1107,7 +1128,7 @@ fn draw_console(f: &mut Frame, app: &mut App, body: Rect) {
         let r = Rect { x: body.x + 1, y: input_row.y - h, width: w, height: h };
         f.render_widget(Clear, r);
         clear_wide_edge(f, r);
-        let block = panel(String::new(), false);
+        let block = panel(t!("run.search"), false);
         let inner = block.inner(r);
         f.render_widget(block, r);
         let pick = app.suggest.min(found.len() - 1);

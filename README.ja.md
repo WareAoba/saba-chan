@@ -14,6 +14,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-7c3aed?style=flat-square)](LICENSE)
 ![Windows](https://img.shields.io/badge/Windows-x64-3b82f6?style=flat-square)
 ![Linux](https://img.shields.io/badge/Linux-x64%20%7C%20ARM64-3b82f6?style=flat-square)
+![macOS](https://img.shields.io/badge/macOS-Apple%20silicon-3b82f6?style=flat-square)
 
 </div>
 
@@ -28,7 +29,7 @@
 **サーバー管理**
 
 - 複数のゲームサーバーをひとつの画面で作成・起動・停止し、コンソールを見られます。同じゲームのサーバーを何台でも置けて、新しいサーバーには重ならないポートと専用フォルダが割り当てられます。
-- 新しいサーバーは順番に選ぶだけで作れます。ゲーム、サーバーの種類とバージョン、インストール先、起動方法、名前とポート。名前やポートがほかのサーバーと重なっていれば、作る前に教えてくれます。
+- ゲームを選ぶと、サーバーの種類とバージョン、インストール先、起動方法、名前とポートが推奨値で入った 1 画面が開きます。確認してそのまま作れます。名前やポートがほかのサーバーと重なっていれば、作る前に教えてくれます。
 - ゲームの設定はファイルを開かずに、アプリで項目ごとに変えられます。
 - エラーで落ちたサーバーだけを選んで再起動します。自分で止めたサーバーには手を出さず、なぜ止まったかを記録に残します。
 - サーバーごとに小さな見張りプロセス(`saba-runner`)が付くので、サバちゃんを再起動してもサーバーは動き続け、コンソールもそのまま続きます。
@@ -72,10 +73,8 @@ ARM で × のゲームは、サーバーの実行ファイルや SteamCMD が x
 |---|:-:|:-:|:-:|
 | Windows 10/11 x64 | ○ | ○ | ○ |
 | Linux x64 | ○ | ○ | ○ |
-| Linux ARM64 | - | ○ | ○ |
-| macOS | 準備中 | 準備中 | - |
-
-Linux のデスクトップアプリと ARM64 は 0.1.12 からです。macOS は、別の PC のサバちゃんを操作するアプリから準備しています。
+| Linux ARM64 | ○ | ○ | ○ |
+| macOS (Apple シリコン) | ○ | ○ | ○ |
 
 **Windows**
 
@@ -87,12 +86,16 @@ Linux のデスクトップアプリと ARM64 は 0.1.12 からです。macOS �
 curl -fsSL https://raw.githubusercontent.com/WareAoba/saba-chan/main/install.sh | sh
 ```
 
-`curl`、`unzip`、`sha256sum`、`python3` があれば大丈夫です。画面のあるデスクトップならアプリまで入れてアプリメニューに追加し、画面のないサーバーならデーモンと CLI だけを入れてデーモンを systemd のユーザーサービスとして起動します。アプリには WebKitGTK が、SteamCMD で入れるゲーム(パルワールド、Zomboid)には `lib32gcc-s1` などの 32 ビットライブラリが必要で、入っていなければインストールコマンドを教えてくれます。画面のないサーバーは、別の PC のアプリから[リモートデーモン](https://saba-chan.online/ja/guide/remote-daemon)として操作するのが楽です。
+`curl`、`sha256sum`、`python3` があれば大丈夫です。画面のあるデスクトップならアプリまで入れてアプリメニューに追加し、画面のないサーバーならデーモンと CLI だけを入れてデーモンを systemd のユーザーサービスとして起動します。アプリには WebKitGTK が、SteamCMD で入れるゲーム(パルワールド、Zomboid)には `lib32gcc-s1` などの 32 ビットライブラリが必要で、入っていなければインストールコマンドを教えてくれます。画面のないサーバーは、別の PC のアプリから[リモートデーモン](https://saba-chan.online/ja/guide/remote-daemon)として操作するのが楽です。
+
+**macOS**
+
+[ウェブサイト](https://saba-chan.online/ja)か[リリース](https://github.com/WareAoba/saba-chan/releases)から `.dmg` を落とし、`Saba-chan.app` をアプリケーションに移して開きます。上のインストールコマンドでも入れられ、その場合は `~/Applications` に入ります。対応は Apple シリコンの Mac だけです。
 
 **インストールしたあと**
 
-- 設定と、場所を別に選ばなかったサーバーファイル、ワールド、バックアップは `%APPDATA%\saba-chan`(Linux は `~/.config/saba-chan`)にあります。プログラムのフォルダを消してもサーバーは残ります。
-- 新しいバージョンが出るとアプリが知らせてくれて、設定画面からそのまま更新できます。公式の署名が確認できたファイルだけを受け取ります。
+- 設定と、場所を別に選ばなかったサーバーファイル、ワールド、バックアップは `%APPDATA%\saba-chan`(Linux と macOS は `~/.config/saba-chan`)にあります。プログラムのフォルダを消してもサーバーは残ります。
+- 新しいバージョンが出ると、アプリ本体は確認なしで受け取って適用されます。公式の署名が確認できたファイルだけを受け取ります。
 - アンインストールのときに「ゲームサーバーを残す」と「設定を残す」を選べば、入れ直したときにそのまま続きから使えます。どちらか片方だけも選べます。
 
 ## しくみ
@@ -133,7 +136,7 @@ sequenceDiagram
 |---|---|---|
 | デーモン `saba-core` | `src/` (Rust) | サーバーの実行、設定、Discord との接続まで、すべての機能 |
 | アプリ | `saba-chan-gui/` (Tauri + React) | デーモンを操作するデスクトップアプリ |
-| CLI | `saba-chan-cli/` (Rust) | コマンドラインツールと対話シェル |
+| CLI | `saba-chan-cli/` (Rust) | コマンドラインツールとフルスクリーンメニュー |
 | ウェブリモート | `saba-chan-web/` | スマホのブラウザ向け画面 |
 | ランナー `saba-runner` | `runner/` (Rust) | サーバーごとに付く見張りプロセス |
 | インストーラー | `installer/`, `updater/`(共用ライブラリ) | インストール、更新の適用、アンインストールをひとつのプログラム(`saba-chan-installer`)で |
@@ -165,7 +168,7 @@ cargo build --release -p saba-chan-cli
 cd saba-chan-gui; npm install; npm start
 ```
 
-配布ファイルは GitHub Actions がこのリポジトリのソースからビルドします。Windows・Linux x64・ARM64 はすべて [publish.yml](.github/workflows/publish.yml) ひとつでビルドして発行します。テストは `cargo test --workspace` と `cd saba-chan-gui && npx vitest run` で回します。
+配布ファイルは GitHub Actions がこのリポジトリのソースからビルドします。Windows・Linux x64・ARM64・macOS はすべて [publish.yml](.github/workflows/publish.yml) ひとつでビルドして発行します。テストは `cargo test --workspace` と `cd saba-chan-gui && npx vitest run` で回します。
 
 ## コード署名ポリシー (Code signing policy)
 

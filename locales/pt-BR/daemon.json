@@ -33,6 +33,8 @@
     "agreement_required": "Aceite {{names}} para iniciar o servidor. Aceite no Saba-chan do PC.",
     "memory_limit_at_start": "O servidor foi encerrado ao atingir o limite de memória ({{limit}} MiB) durante a inicialização. Defina o limite acima da configuração de RAM ou deixe-o vazio.",
     "runner_missing": "saba-runner ausente; início gerenciado impossível. Desative o início gerenciado deste servidor ou reinstale o Saba-chan.",
+    "backup_offline_required": "Não foi possível confirmar o salvamento. Pare o servidor antes de fazer o backup.",
+    "command_unavailable": "Este comando não está disponível neste servidor.",
     "backup_save_rejected": "O servidor recusou o comando de salvar",
     "backup_save_unconfirmed": "O servidor não confirmou o salvamento",
     "backup_server_stopped": "O servidor parou durante o backup",

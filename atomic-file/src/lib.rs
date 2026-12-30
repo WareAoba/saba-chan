@@ -29,8 +29,8 @@ pub fn write(path: &Path, contents: &[u8], mode: Mode) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 다시 해 보기 전에 기다리는 시간들 (모두 0.3초쯤)
-const RETRY_WAITS_MS: [u64; 5] = [10, 20, 40, 80, 160];
+/// Windows에서 읽는 쪽이 400ms 넘게 교체를 막기도 한다. 한 번에 최대 160ms, 합계 630ms만 쉰다.
+const RETRY_WAITS_MS: [u64; 7] = [10, 20, 40, 80, 160, 160, 160];
 
 /// `op`가 `held`인 오류로 실패하면 잠깐씩 기다렸다 다시 한다. 끝까지 실패하면 마지막 오류를 돌려준다
 fn retry_while_held(mut op: impl FnMut() -> std::io::Result<()>, held: impl Fn(&std::io::Error) -> bool) -> std::io::Result<()> {
@@ -274,6 +274,31 @@ mod tests {
 
         let last = std::fs::read(&path).unwrap();
         assert!(bodies.contains(&last), "file is one writer's whole content");
+        assert!(leftovers(dir.path()).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_reader_blocking_replacement_for_400ms_does_not_lose_a_save() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, b"old").unwrap();
+        let reader = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&path)
+            .unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                drop(reader);
+            });
+            write(&path, b"new", Mode::Plain).unwrap();
+        });
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
         assert!(leftovers(dir.path()).is_empty());
     }
 

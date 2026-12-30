@@ -33,6 +33,8 @@
     "agreement_required": "Zustimmung zu {{names}} nötig, um den Server zu starten. In Saba-chan auf dem PC zustimmen.",
     "memory_limit_at_start": "Server beim Start am Speicherlimit ({{limit}} MiB) beendet. Limit über die RAM-Einstellung erhöhen oder leeren.",
     "runner_missing": "saba-runner fehlt, verwalteter Start nicht möglich. Verwalteten Start für diesen Server ausschalten oder Saba-chan neu installieren.",
+    "backup_offline_required": "Der Speichervorgang konnte nicht bestätigt werden. Stoppe den Server vor der Sicherung.",
+    "command_unavailable": "Dieser Befehl ist auf diesem Server nicht verfügbar.",
     "backup_save_rejected": "Der Server hat den Speicherbefehl abgelehnt",
     "backup_save_unconfirmed": "Der Server hat das Speichern nicht bestätigt",
     "backup_server_stopped": "Der Server wurde während des Backups beendet",

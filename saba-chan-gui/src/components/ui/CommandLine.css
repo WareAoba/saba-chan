@@ -46,6 +46,38 @@
     color: transparent;
     background: var(--accent-soft);
 }
+.cmdline-field .cmdline-input[type="password"] {
+    color: var(--text-1);
+}
+.cmdline-tools {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    justify-content: space-between;
+    min-width: 0;
+}
+.cmdline-components {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    max-height: 6rem;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+    color: var(--text-2);
+    font-size: var(--fs-xs);
+}
+.cmdline-mode.custom-dropdown {
+    min-width: 0;
+    max-width: 40%;
+}
+.cmdline-mode .custom-dropdown-trigger {
+    font-size: var(--fs-sm);
+}
+.cmdline-format {
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+    font-size: var(--fs-xs);
+}
 .tok-name {
     /* 굵게 하지 않는다: 글자 폭이 달라지면 위의 입력 칸 글자·커서와 어긋난다 */
     color: var(--accent);

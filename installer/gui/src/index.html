@@ -33,7 +33,7 @@
     <!-- ─── 본문: 시작 → 설정 시트 → 그림 펼침 → 매트릭스(설치 중) → 완료 ─── -->
     <main class="body flow" id="flow" data-step="start">
         <!-- 설치 중·완료: 전체 화면 매트릭스 위의 링 (두 화면이 같은 링·자리·로고) -->
-        <div class="f-mat">
+        <div class="f-mat" inert>
             <div class="matrix" id="matrix" aria-hidden="true"><canvas></canvas></div>
             <div class="vign"></div>
             <div class="center f-run">
@@ -60,7 +60,7 @@
         <i class="f-edge" aria-hidden="true"></i>
 
         <!-- 설치 중: 진행 줄 ([설치]를 누른 때부터) -->
-        <div class="strip f-strip" id="progress-bar">
+        <div class="strip f-strip" id="progress-bar" inert>
             <div class="l">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
                 <span class="msg" id="progress-message">Preparing...</span>
@@ -70,7 +70,7 @@
         </div>
 
         <!-- 완료·실패: 진행 줄 자리에 버튼 -->
-        <div class="footer f-foot" id="complete-actions">
+        <div class="footer f-foot" id="complete-actions" inert>
             <span class="meta" id="complete-log"></span>
             <span class="sp"></span>
             <button class="btn ghost" id="btn-close-installer" type="button"><span id="btn-close-text">Close</span></button>
@@ -83,8 +83,7 @@
 
         <!-- ─── 설정 시트 ─── -->
         <div class="scrim" id="sheet-overlay"></div>
-        <section class="sheet" id="bottom-sheet" aria-labelledby="label-path">
-            <div class="handle"></div>
+        <section class="sheet" id="bottom-sheet" role="dialog" aria-labelledby="mode-chip step-settings" inert>
             <div class="sbody">
                 <div class="two">
                     <div class="stack">
@@ -107,19 +106,19 @@
                         </div>
                         <div class="card install-only">
                             <label class="label" id="label-components" for="components-path">Modules and Extensions Location</label>
-                            <p class="hint" id="hint-components">Modules and extensions go in the modules and extensions folders here. Files already installed are moved.</p>
                             <div class="row">
-                                <input type="text" id="components-path" class="input" spellcheck="false" />
+                                <input type="text" id="components-path" class="input" spellcheck="false" aria-describedby="hint-components" aria-errormessage="components-error" />
                                 <button class="sqbtn" id="btn-browse-components" type="button" title="Browse">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
                                 </button>
                             </div>
-                            <p class="hint error" id="components-error" hidden></p>
+                            <p class="hint" id="hint-components">Modules and extensions go in the modules and extensions folders here. Files already installed are moved.</p>
+                            <p class="hint error" id="components-error" role="alert" hidden></p>
                         </div>
                         <div class="card install-only">
                             <label class="label" id="label-channel" for="update-channel">Update Channel</label>
                             <div class="row">
-                                <select id="update-channel" class="input">
+                                <select id="update-channel" class="input" aria-describedby="hint-channel">
                                     <option value="stable">Stable</option>
                                     <option value="rc">Preview (release candidate)</option>
                                     <option value="beta">Beta (early, may be unstable)</option>
@@ -127,7 +126,7 @@
                             </div>
                             <p class="hint" id="hint-channel">Installs the latest release of this channel, and later updates come from it too. You can change it in the app settings after installing.</p>
                         </div>
-                        <div class="card install-only">
+                        <div class="card install-only shortcuts">
                             <span class="label" id="label-options">Options</span>
                             <label class="cb">
                                 <input type="checkbox" id="chk-desktop" checked />
@@ -144,15 +143,20 @@
                     <div class="card modules">
                         <span class="label" id="label-modules">Game Modules</span>
                         <p class="hint" id="hint-modules">You can add more later.</p>
-                        <div class="list" id="module-list"></div>
+                        <div class="list" id="module-list" role="group" tabindex="-1" aria-labelledby="label-modules" aria-describedby="hint-modules"></div>
                     </div>
                 </div>
                 <!-- 보내는 정보 안내 (개인정보처리방침) -->
-                <p class="hint privacy" id="privacy-notice">Saba-chan sends an anonymous ID and version numbers to the Saba-chan server to check for updates and to show the module and extension lists. You can turn off automatic update checks in the app settings. Discord features send data only after you connect them. Privacy policy: saba-chan.online/legal/privacy</p>
+                <p class="hint privacy" id="privacy-notice" tabindex="0">Saba-chan sends an anonymous ID and version numbers to the Saba-chan server to check for updates and to show the module and extension lists. You can turn off automatic update checks in the app settings. Discord features send data only after you connect them. Privacy policy: saba-chan.online/legal/privacy</p>
             </div>
             <div class="sfoot">
+                <button class="btn ghost" id="btn-back" type="button" aria-keyshortcuts="Escape">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+                    <span id="btn-back-text">Back</span><kbd aria-hidden="true">Esc</kbd>
+                </button>
                 <!-- 설치 폴더 준비(권한 확인) 실패: 시트에 남아 이유를 보인다 -->
                 <span class="sp"><span class="hint error" id="install-error" role="alert" hidden></span></span>
+                <span id="module-summary" role="status"></span>
                 <button class="btn primary" id="btn-install" type="button">
                     <svg class="uac-shield" viewBox="0 0 24 24" hidden aria-hidden="true"><path d="M12 1.5 21 4.8v6.6c0 5.4-3.8 9.3-9 11.1-5.2-1.8-9-5.7-9-11.1V4.8z" fill="#f4c21b"/><path d="M12 1.5 3 4.8V12h9z" fill="#2a6fdb"/><path d="M12 12h8.9c-.6 4.9-4 8.6-8.9 10.5z" fill="#2a6fdb"/><path d="M12 1.5 21 4.8v6.6c0 5.4-3.8 9.3-9 11.1-5.2-1.8-9-5.7-9-11.1V4.8z" fill="none" stroke="rgba(0,0,0,.35)" stroke-width="1"/></svg>
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -162,7 +166,7 @@
         </section>
 
         <!-- ─── 제거 시트 ─── -->
-        <section class="sheet small" id="uninstall-sheet" aria-labelledby="uninstall-title">
+        <section class="sheet small" id="uninstall-sheet" aria-labelledby="uninstall-title" inert>
             <div class="handle"></div>
             <div class="sbody">
                 <div class="dangerhead">

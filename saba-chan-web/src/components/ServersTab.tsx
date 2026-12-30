@@ -9,7 +9,7 @@ import {
     versionSettings,
 } from '@gui/utils/installFields';
 import { gameNameOf, playersText, primaryAction, viewStatus } from '@gui/utils/serverView';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { art } from '../art';
 import { useApp, useData } from '../store';
@@ -427,37 +427,80 @@ function ServerRow({ api, server, moduleData, modulesLoaded, selected }: ServerR
 
 export function ServersTab({ api }: { api: WebApi }) {
     const { t } = useTranslation();
-    const { servers, serversLoaded, serversError, modules, modulesLoaded } = useData();
+    const { servers, serversLoaded, serversError, retryServers, retryingServers, modules, modulesLoaded } = useData();
     const serverId = useApp((s) => s.serverId);
     const [adding, setAdding] = useState(false);
     const [ordering, setOrdering] = useState(false);
+    const list = useRef<HTMLDivElement>(null);
+    const restoreFocus = useRef(false);
+    const empty = serversLoaded && !serversError && !servers.length;
+    const addId = useId();
+    const addButton = (
+        <Button key="add" id={addId} tone="accent" onClick={() => setAdding(true)}>
+            <Icon name="plus" size={empty ? 18 : 16} /> {t('servers.add')}
+        </Button>
+    );
+    const retry = () => {
+        restoreFocus.current = true;
+        retryServers?.();
+    };
+    useEffect(() => {
+        if (!restoreFocus.current || retryingServers) return;
+        restoreFocus.current = false;
+        // 다시 시도한 뒤 사용자가 다른 곳으로 이동하지 않았을 때만 다음 동작에 초점을 준다.
+        if (document.activeElement === document.body) {
+            list.current
+                ?.querySelector<HTMLButtonElement>('.server-refresh button, .server-list-state button, .server-row-main')
+                ?.focus();
+        }
+    }, [retryingServers]);
 
     const selected = servers.find((s) => s.id === serverId);
     const moduleOf = (name: string) => modules.find((m) => m.name === name);
     return (
         // 휴대폰은 목록 또는 상세 하나, 넓은 화면은 목록과 상세를 나란히 (styles.css .servers)
         <div className={selected ? 'servers has-detail' : 'servers'}>
-            <div className="servers-list">
+            <div className="servers-list" ref={list}>
                 <Section
                     title={t('tabs.servers')}
                     action={
-                        !ordering && (
+                        !ordering && !empty && (
                             <div className="row-actions">
                                 {servers.length > 1 && (
                                     <Button onClick={() => setOrdering(true)}>{t('servers.order')}</Button>
                                 )}
-                                <Button tone="accent" onClick={() => setAdding(true)}>
-                                    <Icon name="plus" size={16} /> {t('servers.add')}
-                                </Button>
+                                {addButton}
                             </div>
                         )
                     }
                 >
-                    {serversError && <p className="banner banner-error">{serversError}</p>}
-                    {!serversLoaded ? (
-                        <Loading />
-                    ) : servers.length === 0 ? (
-                        <Empty art={art.sleep}>{t('servers.empty')}</Empty>
+                    {serversError && servers.length > 0 && (
+                        <div className="banner banner-error server-refresh" aria-live="polite">
+                            <span>{t('servers.refresh_failed')}</span>
+                            <Button busy={retryingServers} onClick={retry}>
+                                {t('relay.retry')}
+                            </Button>
+                        </div>
+                    )}
+                    {!servers.length ? (
+                        <div className="server-list-feedback" aria-live="polite">
+                            {retryingServers || (!serversLoaded && !serversError) ? (
+                                <Loading />
+                            ) : (
+                                <div className="server-list-state" data-empty={empty}>
+                                    <img src={empty ? art.sleep : art.unsure} alt="" />
+                                    <h3>{empty ? t('servers.empty') : t('servers.load_failed')}</h3>
+                                    <p>{empty ? t('servers.empty_hint') : t('servers.load_failed_hint')}</p>
+                                    {empty ? (
+                                        addButton
+                                    ) : (
+                                        <Button tone="accent" onClick={retry}>
+                                            <Icon name="refresh" size={18} /> {t('relay.retry')}
+                                        </Button>
+                                    )}
+                                </div>
+                            )}
+                        </div>
                     ) : ordering ? (
                         <ServerOrder api={api} servers={servers} onDone={() => setOrdering(false)} />
                     ) : (

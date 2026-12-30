@@ -129,20 +129,21 @@ async fn test_refresh_modules() {
 #[tokio::test]
 async fn test_execute_command_error_handling() {
     let supervisor = tokio::sync::RwLock::new(Supervisor::new("./modules"));
-    
+
     // 존재하지 않는 인스턴스에 명령어 실행 시도
     let result = Supervisor::execute_command(
-            &supervisor,
-            "nonexistent-instance",
-            "test-module",
-            "test-command",
-            json!({})
-        )
-        .await;
-    
+        &supervisor,
+        "nonexistent-instance",
+        "test-module",
+        "test-command",
+        json!({}),
+        false,
+    )
+    .await;
+
     // 에러가 발생해야 함
     assert!(result.is_err());
-    
+
     let error_msg = result.unwrap_err().to_string();
     assert!(error_msg.contains("Instance not found"));
 }

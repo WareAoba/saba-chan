@@ -1,12 +1,38 @@
 import { describe, expect, it } from 'vitest';
 import i18n from '../i18n';
-import { auditReason, auditResult, auditWhat, isInstanceEntry, statusText } from '../utils/audit';
+import { errorText } from '../components/servers/maintenanceText';
+import { auditDetails, auditReason, auditResult, auditWhat, isInstanceEntry, statusText } from '../utils/audit';
 
 const t = i18n.getFixedT('en', 'gui');
 const base = { source: 'discord', action: 'command', ok: true, status: 200 };
 
 // #14: 작업 기록에 "save-on {}", "실패 (400)" 같은 날것이 보였다
 describe('작업 기록 한 줄', () => {
+    it('콘솔과 명령 기록은 실행 결과를 구분하고 민감한 원문은 상세에도 보이지 않는다', () => {
+        const hidden = {
+            ...base,
+            action: 'stdin',
+            command: 'account private-value',
+            args: '["private-value"]',
+            sensitive: true,
+        };
+        expect(auditWhat(hidden, t)).not.toContain('private-value');
+        expect(JSON.stringify(auditDetails(hidden, t))).not.toContain('private-value');
+        expect(auditResult(hidden, t)).toMatchObject({ label: 'Sent · unconfirmed' });
+        expect(auditResult({ ...base, outcome: 'confirmed' }, t)).toMatchObject({ label: 'Confirmed' });
+        expect(auditResult({ ...base, outcome: 'unchanged' }, t)).toMatchObject({ label: 'No change' });
+        expect(auditResult({ ...base, code: 'command_failed', ok: false }, t).label).toBe(
+            'Server rejected the command',
+        );
+    });
+    it('정지해야 하는 백업과 저장 완료가 확인되지 않은 백업을 구별한다', () => {
+        expect(errorText({ error_code: 'backup_offline_required' }, '-', t)).toBe(
+            t('maintenance.err_backup_offline_required'),
+        );
+        expect(errorText({ error_code: 'backup_save_unconfirmed' }, '-', t)).toBe(
+            t('maintenance.err_backup_save_unconfirmed'),
+        );
+    });
     it('빈 인자는 숨기고, 값 하나는 따옴표로 묶는다', () => {
         expect(auditWhat({ ...base, command: 'save-on', args: '{}' }, t)).toBe('Command · save-on');
         expect(auditWhat({ ...base, command: 'save-on', args: '[]' }, t)).toBe('Command · save-on');

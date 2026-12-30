@@ -14,6 +14,7 @@ const CODE_TEXT: Record<string, string> = {
     // 백업도 못 했고 자동 저장도 되돌리지 못했다 (`cause`: 백업 실패 코드)
     backup_failed_autosave_off: 'maintenance.err_backup_failed_autosave_off',
     // 켜진 서버가 저장 명령을 거절했거나 저장 완료 줄이 나오지 않아 백업하지 않았다 ([backup] save_done_pattern)
+    backup_offline_required: 'maintenance.err_backup_offline_required',
     backup_save_rejected: 'maintenance.err_backup_save_rejected',
     backup_save_unconfirmed: 'maintenance.err_backup_save_unconfirmed',
     // 켜진 서버를 묶는 사이 서버가 꺼져 그 백업을 지웠다

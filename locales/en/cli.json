@@ -364,7 +364,7 @@
     "attach_help": "Attached to the {{name}} console. Enter a command. Help: :help, leave: :q (the server keeps running).",
     "empty": "(no console output)",
     "following": "Following {{name}}. Ctrl+C to stop.",
-    "meta_help": ":q leave · :commands game command list · :start / :stop server start/stop · other lines are sent as game commands",
+    "meta_help": ":q leave · :commands game command list · :start / :stop server start/stop · other lines are sent as game commands · :raw Send raw line",
     "not_running": "{{name}} is stopped. Showing the last log; new lines appear once it starts.",
     "started": "── server started ──",
     "reattached": "── Daemon reconnected (from recent lines) ──",
@@ -482,7 +482,8 @@
       "autosave_not_resumed": "Backup complete, but server autosave could not be turned back on. Restart the server: saba-chan-cli restart <name>",
       "backup_failed_autosave_off": "Backup failed, and server autosave could not be turned back on. Restart the server: saba-chan-cli restart <name>",
       "backup_save_rejected": "The server refused the save command; no backup made. Stop the server and back up again: saba-chan-cli stop <name>",
-      "backup_save_unconfirmed": "The server did not confirm the save; no backup made. Try again shortly, or stop the server and back up: saba-chan-cli stop <name>",
+      "backup_save_unconfirmed": "Save completion unconfirmed · stop the server before backing up",
+      "backup_offline_required": "Stop the server before backing up.",
       "backup_server_stopped": "The server stopped during backup, so that backup was deleted. Check the server status and back up again: saba-chan-cli backup <name>",
       "snapshot_not_found": "No automatic backup made by the game",
       "invalid_relay_url": "Server-chan addresses must use https:// (http is allowed only for localhost, 127.0.0.1, or [::1] when testing on this PC)",
@@ -698,9 +699,33 @@
     "out_of_range": "{{label}} must be between {{min}} and {{max}}.",
     "pick": "Command for {{name}}",
     "raw_ok": "Lines not in this list are sent to the console as is.",
-    "rejected": "Server rejected the command",
-    "sent": "Done.",
-    "too_many_args": "Too many arguments. Usage: {{usage}}"
+    "rejected": "Rejected by server",
+    "sent": "Sent · application unconfirmed",
+    "too_many_args": "Too many arguments. Usage: {{usage}}",
+    "confirmed": "Applied",
+    "unchanged": "No change",
+    "failed": "Command failed",
+    "must_be_integer": "Enter an integer for {{label}}.",
+    "invalid_format": "Check the format of {{label}}.",
+    "server_commands": "Server commands",
+    "plugins": "Plugins",
+    "risk_label": "Risk",
+    "risk": {
+      "safe": "Safe",
+      "caution": "Caution",
+      "danger": "Danger"
+    },
+    "unavailable": "Unavailable",
+    "reason": {
+      "in_game_only": "In-game only",
+      "unsupported_version": "Unavailable on this version",
+      "unsupported_settings": "Unavailable with these settings",
+      "server_not_running": "Server stopped",
+      "no_command_path": "No connection for server commands."
+    },
+    "console_mode": "Raw console",
+    "form_mode": "Command form ▾",
+    "search": "Search commands or aliases"
   },
   "server": {
     "checking_update": "Checking {{name}} for updates...",
@@ -951,6 +976,7 @@
       "config.public-address": "This PC's public address (used by game server addresses and remote daemon connections): no value shows it, a domain or IP saves it, auto uses the public IP Server-chan sees"
     },
     "arg": {
+      "server.commands.search": "Search commands or aliases",
       "module.maker.game": "Game to put in the first prompt",
       "perm.level.add.above": "Put it right above this level (default: right below the owner)",
       "perm.level.move.above": "Move it right above this level",
@@ -1454,7 +1480,7 @@
       "port": "Daemon port",
       "language": "Language"
     },
-    "keys_console": "Enter send to the server · ↑↓ history · Tab fill command · PgUp/PgDn scroll · Esc back",
+    "keys_console": "Enter send to the server · ↑↓ history · Tab fill command · PgUp/PgDn scroll · Esc back · Ctrl+R Switch form and raw input",
     "keys_running": "Command running · Ctrl+C stop · F2 output · other pages remain viewable",
     "choose": "Choose",
     "enter_text": "Enter",
@@ -1659,7 +1685,9 @@
   },
   "players": {
     "title": "{{server}}: {{count}} online",
-    "none": "Nobody online"
+    "none": "Nobody online",
+    "missing": "{{count}} online · incomplete player list",
+    "waiting": "Waiting for player count"
   },
   "lists": {
     "title": "{{list}}: {{count}}",

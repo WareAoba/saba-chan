@@ -1,6 +1,6 @@
 [package]
 name = "saba-chan-installer-core"
-version = "0.1.14-rc.2"
+version = "0.1.14-rc.3"
 edition = "2024"
 authors = ["WareAoba"]
 description = "Saba-chan install/uninstall engine shared by the installer GUI and saba-chan-cli install"
@@ -25,7 +25,7 @@ zip = { version = "9", default-features = false, features = ["deflate", "time"] 
 tempfile = "3.8"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_UI_Shell",
     "Win32_System_Com",
     "Win32_UI_WindowsAndMessaging",

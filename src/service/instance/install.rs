@@ -139,7 +139,8 @@ fn module_not_found(module_name: &str, e: impl std::fmt::Display) -> Failure {
 
 /// 모듈이 있고, 받은 약관이 그 모듈의 것이고, 필수 익스텐션이 켜져 있는가
 async fn check_module(state: &IPCServer, module_name: &str, accepted_agreements: &[String]) -> Result<(), Failure> {
-    let found = state.supervisor.read().await.module_loader.get_module(module_name);
+    let supervisor = state.supervisor.read().await;
+    let found = supervisor.module_loader.get_module(module_name);
     let module = found.map_err(|e| module_not_found(module_name, e))?;
     if let Some(unknown) = accepted_agreements.iter().find(|id| !module.metadata.agreements.iter().any(|a| &a.id == *id)) {
         return Err(super::invalid_field("accept_agreements", format!("Module '{}' has no agreement '{}'", module_name, unknown)));
@@ -152,7 +153,7 @@ async fn check_module(state: &IPCServer, module_name: &str, accepted_agreements:
             }
         }
     }
-    Ok(())
+    super::check_dependencies(&supervisor, module_name).await
 }
 
 /// 버전을 비운 요청: 그 인스턴스 설정으로 모듈에 최신을 묻는다 (모르면 422)

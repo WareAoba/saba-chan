@@ -364,7 +364,7 @@
     "attach_help": "已连接到 {{name}} 控制台。输入命令；:help 帮助，:q 退出（服务器继续运行）。",
     "empty": "（无控制台输出）",
     "following": "正在跟踪 {{name}}。按 Ctrl+C 停止。",
-    "meta_help": ":q 退出 · :commands 游戏命令列表 · :start / :stop 启动·停止服务器 · 其他内容作为游戏命令发送",
+    "meta_help": ":q 退出 · :commands 游戏命令列表 · :start / :stop 启动·停止服务器 · 其他内容作为游戏命令发送 · :raw 原样发送",
     "not_running": "{{name}} 已停止。显示最近的日志，启动后显示新行。",
     "started": "── 服务器已启动 ──",
     "reattached": "── 守护进程已重新连接（从最近的行开始） ──",
@@ -482,7 +482,8 @@
       "autosave_not_resumed": "备份已完成，但服务器自动保存未能重新开启。请重启服务器：saba-chan-cli restart <name>",
       "backup_failed_autosave_off": "备份失败，服务器自动保存也未能重新开启。请重启服务器：saba-chan-cli restart <name>",
       "backup_save_rejected": "服务器拒绝了保存命令，未备份。请停止服务器后重新备份：saba-chan-cli stop 名称",
-      "backup_save_unconfirmed": "服务器未返回保存完成的响应，未备份。请稍后重试，或停止服务器后备份：saba-chan-cli stop 名称",
+      "backup_save_unconfirmed": "无法确认保存完成 · 请停服后备份",
+      "backup_offline_required": "请先停止服务器再备份。",
       "backup_server_stopped": "备份期间服务器已退出，该备份已删除。请确认服务器状态后重新备份：saba-chan-cli backup 名称",
       "snapshot_not_found": "游戏没有自动备份",
       "invalid_relay_url": "Server-chan地址只能使用 https://（仅在本机测试时允许 localhost、127.0.0.1、[::1] 使用 http）",
@@ -698,9 +699,33 @@
     "out_of_range": "{{label}} 必须在 {{min}} 到 {{max}} 之间。",
     "pick": "{{name}} 的命令",
     "raw_ok": "不在列表中的行将原样发送到控制台。",
-    "rejected": "服务器拒绝了该命令",
-    "sent": "完成。",
-    "too_many_args": "参数过多。用法：{{usage}}"
+    "rejected": "服务器已拒绝",
+    "sent": "已发送 · 尚未确认应用",
+    "too_many_args": "参数过多。用法：{{usage}}",
+    "confirmed": "已确认应用",
+    "unchanged": "无变化",
+    "failed": "命令执行失败",
+    "must_be_integer": "请为 {{label}} 输入整数。",
+    "invalid_format": "请检查 {{label}} 的格式。",
+    "server_commands": "服务器命令",
+    "plugins": "插件",
+    "risk_label": "风险",
+    "risk": {
+      "safe": "安全",
+      "caution": "谨慎",
+      "danger": "危险"
+    },
+    "unavailable": "不可用",
+    "reason": {
+      "in_game_only": "仅限游戏内使用",
+      "unsupported_version": "当前版本不支持",
+      "unsupported_settings": "当前设置不支持",
+      "server_not_running": "服务器已停止",
+      "no_command_path": "没有可发送服务器命令的连接。"
+    },
+    "console_mode": "原始控制台",
+    "form_mode": "命令表单 ▾",
+    "search": "搜索命令或别名"
   },
   "server": {
     "checking_update": "正在检查 {{name}} 的更新...",
@@ -1128,6 +1153,7 @@
       "notice.clear": "删除所有通知"
     },
     "arg": {
+      "server.commands.search": "搜索命令或别名",
       "module.maker.game": "第一个请求中的游戏名",
       "perm.level.add.above": "放在此等级正上方（默认：所有者正下方）",
       "perm.level.move.above": "移到此等级正上方",
@@ -1779,7 +1805,7 @@
       "port": "守护进程端口",
       "language": "语言"
     },
-    "keys_console": "Enter 发送到服务器 · ↑↓ 历史 · Tab 补全命令 · PgUp/PgDn 滚动 · Esc 返回",
+    "keys_console": "Enter 发送到服务器 · ↑↓ 历史 · Tab 补全命令 · PgUp/PgDn 滚动 · Esc 返回 · Ctrl+R 切换表单和原始输入",
     "keys_running": "命令运行中 · Ctrl+C 停止 · F2 输出 · 其他页面仍可查看",
     "choose": "选择",
     "enter_text": "输入",
@@ -1984,7 +2010,9 @@
   },
   "players": {
     "title": "{{server}}：{{count}} 人在线",
-    "none": "无人在线"
+    "none": "无人在线",
+    "missing": "{{count}} 人在线 · 无法确认全部玩家名",
+    "waiting": "正在确认在线人数"
   },
   "lists": {
     "title": "{{list}}：{{count}} 人",

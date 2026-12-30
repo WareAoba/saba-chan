@@ -33,6 +33,8 @@
     "agreement_required": "Accept {{names}} before the server can start. Accept in Saba-chan on the PC.",
     "memory_limit_at_start": "The server hit the memory limit ({{limit}} MiB) while starting and was stopped. Set the limit above the RAM setting or clear it.",
     "runner_missing": "saba-runner missing, so managed start is unavailable. Turn off managed start for this server or reinstall Saba-chan.",
+    "backup_offline_required": "Save completion could not be verified. Stop the server before backing up.",
+    "command_unavailable": "This command is unavailable on this server.",
     "backup_save_rejected": "The server rejected the save command",
     "backup_save_unconfirmed": "The server did not confirm the save",
     "backup_server_stopped": "The server stopped during the backup",

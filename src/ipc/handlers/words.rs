@@ -203,7 +203,7 @@ mod tests {
             risk: Some("danger".into()),
             inputs: vec![],
             remote: true,
-            reply_pattern: None,
+            ..Default::default()
         };
         let module = ModuleView { name: "minecraft".into(), commands: vec![stop], ..Default::default() };
         let rows = command_rows(Some(&module), &InstanceWords::default());

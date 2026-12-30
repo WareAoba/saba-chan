@@ -1,4 +1,5 @@
 {
+  "startup_failed": "无法加载页面。",
   "app_name": "Saba-chan 网页版",
   "common_loading": "加载中…",
   "confirm": "确定",
@@ -81,6 +82,10 @@
     "agree": "同意{{name}}",
     "read_agreement": "查看原文",
     "empty": "尚无服务器",
+    "empty_hint": "在这台电脑上创建你的第一个游戏服务器。",
+    "load_failed": "无法加载服务器列表",
+    "load_failed_hint": "请稍后重试。\n如果问题仍然存在，请检查电脑上的 Saba-chan 是否正在运行。",
+    "refresh_failed": "无法刷新服务器列表。正在显示上次获取的列表。",
     "back": "服务器",
     "start": "启动",
     "stop": "停止",

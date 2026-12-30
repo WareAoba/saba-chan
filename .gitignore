@@ -30,6 +30,8 @@ saba-chan-cli/.rustc_info.json
 .env
 .env.local
 .env.*.local
+/.release.env
+/.wrangler/
 
 # Relay-Server
 server-chan/
@@ -71,6 +73,8 @@ __pycache__/
 !run-daemon.bat
 !start-all.bat
 /release-build/
+/.tmp/
+/saba-chan-mcp/dist/
 
 # Test coverage
 coverage/

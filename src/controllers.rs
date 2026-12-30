@@ -219,19 +219,43 @@ pub fn sweep_needed(was: &crate::instance::ServerInstance, now: &crate::instance
 }
 
 /// 내보낼 사람이면 모듈의 내보내기 명령 이름과 그 입력 이름들
-async fn kick_plan(state: &IPCServer, id: &str, player: &str) -> Option<(String, Vec<String>)> {
+async fn kick_plan(state: &IPCServer, id: &str, player: &str) -> Option<(String, Vec<String>, Vec<String>)> {
     let supervisor = state.supervisor.read().await;
     let instance = supervisor.instance_store.get(id)?;
-    if !should_kick(instance.access, &instance.controllers, instance.controllers_only, &instance.kick_players, player) {
+    if !should_kick(
+        instance.access,
+        &instance.controllers,
+        instance.controllers_only,
+        &instance.kick_players,
+        player,
+    ) {
         return None;
     }
     let module = supervisor.module_loader.get_module(&instance.module_name).ok()?;
     let Some(name) = module.metadata.kick_command.clone() else {
-        tracing::warn!("[Controllers] Module {} has no kick_command; could not kick '{}'", instance.module_name, player);
+        tracing::warn!(
+            "[Controllers] Module {} has no kick_command; could not kick '{}'",
+            instance.module_name,
+            player
+        );
         return None;
     };
-    let inputs = module.metadata.commands.iter().flat_map(|c| &c.fields).find(|f| f.name == name).map(|c| c.inputs.iter().map(|i| i.name.clone()).collect())?;
-    Some((name, inputs))
+    let inputs = module
+        .metadata
+        .commands
+        .iter()
+        .flat_map(|c| &c.fields)
+        .find(|f| f.name == name)
+        .map(|c| c.inputs.iter().map(|i| i.name.clone()).collect())?;
+    let targets = if let Some(prefix) = &module.metadata.kick_id_prefix {
+        crate::supervisor::players::targets(&supervisor.runtime, id, player)
+            .into_iter()
+            .map(|identity| format!("{}{}", prefix, identity))
+            .collect()
+    } else {
+        vec![player.to_string()]
+    };
+    Some((name, inputs, targets))
 }
 
 /// 내보내기 명령의 인자: 첫 입력은 닉네임, 둘째 입력이 있으면 이유
@@ -247,11 +271,20 @@ pub fn kick_args(inputs: &[String], player: &str, reason: &str) -> Value {
 }
 
 async fn gate(state: &IPCServer, id: &str, player: &str) {
-    let Some((command, inputs)) = kick_plan(state, id, player).await else { return };
+    let Some((command, inputs, targets)) = kick_plan(state, id, player).await else {
+        return;
+    };
     let language = state.config_store.ui_language().await;
     let reason = crate::chat::i18n::Catalog::for_language(&language).t("controllers.kick_reason", &[]);
-    let ok = crate::service::backup::run_command(state, id, &command, kick_args(&inputs, player, &reason)).await.is_ok();
-    tracing::info!("[Controllers] Auto kick '{}': instance={} ok={}", player, id, ok);
+    if targets.is_empty() {
+        tracing::warn!("[Controllers] Could not identify player for auto kick on '{}'", id);
+    }
+    for target in targets {
+        let ok = crate::service::backup::run_command(state, id, &command, kick_args(&inputs, &target, &reason))
+            .await
+            .is_ok();
+        tracing::info!("[Controllers] Auto kick '{}': instance={} ok={}", player, id, ok);
+    }
 }
 
 #[cfg(test)]

@@ -39,7 +39,7 @@ on:
   workflow_dispatch:
     inputs:
       real_games:
-        description: '임시 러너에서 Minecraft·Palworld·Project Zomboid와 공식 카탈로그를 시험합니다. SteamCMD는 수 GB를 받습니다.'
+        description: '임시 러너에서 Minecraft·Palworld·Terraria·Project Zomboid와 공식 카탈로그를 시험합니다. SteamCMD는 수 GB를 받습니다.'
         type: boolean
         default: false
 
@@ -412,13 +412,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - suite: Minecraft and Palworld
+          - suite: Minecraft, Palworld and Terraria
             os: ubuntu-latest
             file: test_real_games.py
           - suite: Official catalog
             os: ubuntu-latest
             file: test_official_catalog.py
-          - suite: Project Zomboid
+          - suite: Project Zomboid and Terraria
             os: windows-latest
             file: test_real_games.py
     steps:
@@ -445,7 +445,7 @@ jobs:
         if: matrix.file == 'test_official_catalog.py'
         env:
           CARGO_PROFILE_DEV_DEBUG: '0'
-          PREVIOUS: 0.1.14-rc.1
+          PREVIOUS: 0.1.14-rc.2
         run: |
           prior="$RUNNER_TEMP/previous"
           mkdir -p "$prior"
@@ -461,6 +461,11 @@ jobs:
         env: *e2e-env
         working-directory: tests/e2e
         run: python -m pytest -q -p no:cacheprovider -m 'network and ${{ runner.os == 'Windows' && 'windows' || 'not windows' }}' ${{ matrix.file }}
+      - name: Check Terraria save and restart on Windows
+        if: runner.os == 'Windows'
+        env: *e2e-env
+        working-directory: tests/e2e
+        run: python -m pytest -q -p no:cacheprovider test_real_games.py::test_terraria_real_install_command_save_and_restart
 
   # 전체 검사에서만 발행과 같은 실행 파일을 만든다. 서명과 업로드는 하지 않는다.
   windows-package:

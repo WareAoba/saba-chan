@@ -19,6 +19,11 @@ pub(crate) fn text(id: &str, result: &Value, cat: &Catalog) -> Option<Text> {
         "instance.list" => Some(servers(result)),
         "backup.list" => Some(backups(result, cat)),
         "server.players" => Some(players(result)),
+        _ if id.starts_with(super::COMMAND_PREFIX) => match result["outcome"].as_str() {
+            Some("sent") => Some(t("command_sent", &[])),
+            Some("unchanged") => Some(t("command_unchanged", &[])),
+            _ => None,
+        },
         "instance.events" => Some(events(result)),
         "update.check" => updates(result),
         "monitor.summary" => monitor(result),
@@ -106,11 +111,26 @@ fn players(result: &Value) -> Text {
         Some(max) => t("players_max", &[("online", &online), ("max", &max.to_string())]),
         None => t("players", &[("online", &online)]),
     };
-    let lines: Vec<Text> = items(result, "players").iter().map(|p| t("player_item", &[("name", str_of(p, "name"))])).collect();
-    if lines.is_empty() {
-        return head;
+    let lines: Vec<Text> = items(result, "players")
+        .iter()
+        .map(|p| str_of(p, "name"))
+        .filter(|n| !n.trim().is_empty())
+        .map(|name| t("player_item", &[("name", name)]))
+        .collect();
+    let missing = result
+        .get("online")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .saturating_sub(lines.len() as u64);
+    let summary = if lines.is_empty() {
+        head
+    } else {
+        head_and_items(head, lines, "players_more")
+    };
+    if missing > 0 {
+        return Text::lines([summary, t("players_unnamed", &[("count", &missing.to_string())])]);
     }
-    head_and_items(head, lines, "players_more")
+    summary
 }
 
 /// 판정 한 줄 + 포트마다 상태 + 닫혔으면 무엇을 볼지. 공인 주소는 싣지 않는다 (채널의 다른 사람도 본다)

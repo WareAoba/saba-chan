@@ -387,7 +387,7 @@ impl Supervisor {
 
     /// 모듈 `[module.dependencies]` 중 못 맞춘 것 (`"ext-steamcmd >=1.0.0 (installed 0.9.0)"` 꼴). 다 맞으면 None.
     /// 데몬(`saba-core`)과 설치·활성화된 익스텐션(`ext-<id>`)만 본다. 다른 키(gui, cli 등)는 데몬이 알 수 없어 넘긴다
-    async fn unmet_module_dependencies(&self, module_name: &str) -> Option<Vec<String>> {
+    pub(crate) async fn unmet_module_dependencies(&self, module_name: &str) -> Option<Vec<String>> {
         let module = self.module_loader.get_module(module_name).ok()?;
         if module.metadata.dependencies.is_empty() {
             return None;
@@ -504,15 +504,71 @@ impl Supervisor {
     async fn announce_ready(sup: &tokio::sync::RwLock<Self>, instance_id: &str, result: &Result<Value>) {
         let (rt, id, name, console, patterns, timeout, join, leave, chat) = {
             let s = sup.read().await;
-            let Some(instance) = s.instance_store.get(instance_id) else { return };
+            let Some(instance) = s.instance_store.get(instance_id) else {
+                return;
+            };
             let module = s.module_loader.get_module(&instance.module_name).ok();
             let meta = module.as_ref().map(|m| &*m.metadata);
             let patterns = meta.map(|m| m.ready_patterns.clone()).unwrap_or_default();
-            let timeout = meta.and_then(|m| m.ready_timeout).unwrap_or(ready::DEFAULT_READY_TIMEOUT_SECS);
-            let (join, leave) = meta.map(|m| (m.player_join_patterns.clone(), m.player_leave_patterns.clone())).unwrap_or_default();
+            let timeout = meta
+                .and_then(|m| m.ready_timeout)
+                .unwrap_or(ready::DEFAULT_READY_TIMEOUT_SECS);
+            let (join, leave) = meta
+                .map(|m| (m.player_join_patterns.clone(), m.player_leave_patterns.clone()))
+                .unwrap_or_default();
             let chat = meta.map(|m| m.chat_patterns.clone()).unwrap_or_default();
             game_chat::remember(&instance.id, &instance.game_chat());
             let console = s.managed_store.get(&instance.id).await.filter(|p| !p.log_follower);
+            if result.as_ref().is_ok_and(|r| r["success"] == true)
+                && let (Some(proc), Some(pattern), Some(host)) = (
+                    &console,
+                    meta.and_then(|m| m.version_pattern.as_deref()),
+                    s.host_runtime.get(),
+                )
+                && let Some(re) = crate::commands::compiled(pattern)
+            {
+                let sup = host.supervisor();
+                let (id, seen, proc) = (instance.id.clone(), instance.server_version.clone(), proc.clone());
+                tokio::spawn(async move {
+                    // 새 프로세스의 시작 출력에서 한 번만 읽는다. 콘솔에 버전 명령을 보내지 않는다.
+                    let mut next = 0;
+                    let start = std::time::Instant::now();
+                    while proc.is_running() && start.elapsed().as_secs() < timeout {
+                        for line in proc.get_console_since(next).await {
+                            next = line.id + 1;
+                            if !line.source.is_server_output() {
+                                continue;
+                            }
+                            let Some(version) = re
+                                .captures(&line.content)
+                                .and_then(|c| c.name("version"))
+                                .map(|v| v.as_str().trim())
+                            else {
+                                continue;
+                            };
+                            if version.is_empty() || version.len() > 128 || version.contains(char::is_control) {
+                                continue;
+                            }
+                            let Some(sup) = sup.upgrade() else { return };
+                            let mut s = sup.write().await;
+                            if s.tracker.get_pid(&id) == Some(proc.pid)
+                                && s.managed_store
+                                    .get(&id)
+                                    .await
+                                    .is_some_and(|p| std::sync::Arc::ptr_eq(&p, &proc))
+                            {
+                                match s.save_detected_version(&id, seen.as_deref(), version) {
+                                    Ok(true) => crate::events::emit("servers.changed", json!({ "instanceId": id })),
+                                    Ok(false) => {}
+                                    Err(e) => tracing::warn!("Could not record server version for '{}': {}", id, e),
+                                }
+                            }
+                            return;
+                        }
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                });
+            }
             (s.runtime.clone(), instance.id.clone(), instance.name.clone(), console, patterns, Duration::from_secs(timeout), join, leave, chat)
         };
         // 접속·퇴장 알림과 게임 채팅도 같은 콘솔을 본다
@@ -958,6 +1014,7 @@ impl Supervisor {
                         memory_limit_mb: instance.memory_limit_mb,
                         line_start: module.metadata.line_start.as_deref(),
                         progress_patterns: &module.metadata.progress_patterns,
+                        redact_patterns: &module.metadata.log_redactions(),
                     },
                 ).await;
                 // 시작 중 상한에 걸린 것도 종료 이력에 시작 실패로 남긴다
@@ -1035,6 +1092,86 @@ pub(super) fn announce_started(runtime: &runtime::Runtimes, instance_id: &str, n
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn contract_boot_log_gives_one_build_and_counts_equal_names_by_id() {
+        let spec = r#"[module]
+name="plain"
+version="1.0"
+entry="lifecycle.py"
+[extensions.saba-core]
+version_pattern = '^running (?P<version>\d+\.\d+)$'
+player_join_patterns = ['^join (?P<name>.+) (?P<id>\d+)$']
+player_leave_patterns = ['^leave (?P<name>.+) (?P<id>\d+)$']
+"#;
+        let (state, id, tmp) = crate::service::backup::tests::server_with(spec, None).await;
+        let run = managed_process::run_dir(tmp.path());
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("token"), "test").unwrap();
+        let log = tmp.path().join("session.log");
+        std::fs::write(&log, "running 4.5\njoin Alex 100\njoin Alex 200\nrunning 9.9\n").unwrap();
+        let pid = std::process::id();
+        let info = saba_runner::RunnerInfo {
+            runner_pid: pid,
+            pid,
+            port: 0,
+            log: log.clone(),
+            started_at: saba_runner::now(),
+            cwd: None,
+            format: saba_runner::RUNNER_FORMAT,
+        };
+        saba_runner::write_json(&saba_runner::runner_file(&run), &info).unwrap();
+        let proc = ManagedProcess::attach_runner(tmp.path(), None).await.unwrap();
+        let rt = {
+            let sup = state.supervisor.read().await;
+            sup.tracker.track(&id, pid);
+            sup.managed_store.insert(&id, proc).await;
+            sup.runtime.clone()
+        };
+        Supervisor::announce_ready(&state.supervisor, &id, &Ok(json!({"success":true,"pid":pid}))).await;
+        for _ in 0..40 {
+            if crate::supervisor::players::counted(&rt, &id) == Some(2)
+                && state
+                    .supervisor
+                    .read()
+                    .await
+                    .instance_store
+                    .get(&id)
+                    .unwrap()
+                    .server_version
+                    .is_some()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            state
+                .supervisor
+                .read()
+                .await
+                .instance_store
+                .get(&id)
+                .unwrap()
+                .server_version
+                .as_deref(),
+            Some("4.5")
+        );
+        assert_eq!(crate::supervisor::players::counted(&rt, &id), Some(2));
+        use std::io::Write;
+        writeln!(
+            std::fs::OpenOptions::new().append(true).open(log).unwrap(),
+            "leave Alex 100"
+        )
+        .unwrap();
+        for _ in 0..40 {
+            if crate::supervisor::players::counted(&rt, &id) == Some(1) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(crate::supervisor::players::counted(&rt, &id), Some(1));
+    }
 
     #[cfg(windows)]
     #[tokio::test]

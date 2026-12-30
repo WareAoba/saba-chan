@@ -364,7 +364,7 @@
     "attach_help": "{{name}} 콘솔에 연결됨. 명령을 입력해 주세요. 도움말 :help, 나가기 :q (서버는 계속 실행됩니다).",
     "empty": "(콘솔 출력 없음)",
     "following": "{{name}} 출력을 따라가는 중. 멈추려면 Ctrl+C.",
-    "meta_help": ":q 나가기 · :commands 게임 명령 목록 · :start / :stop 서버 시작·정지 · 그 밖의 줄은 게임 명령으로 보냅니다",
+    "meta_help": ":q 나가기 · :commands 게임 명령 목록 · :start / :stop 서버 시작·정지 · 그 밖의 줄은 게임 명령으로 보냅니다 · :raw 원문 전송",
     "not_running": "{{name}}은(는) 정지됨. 마지막 로그를 표시하고, 시작되면 새 줄을 표시합니다.",
     "started": "── 서버 시작 ──",
     "reattached": "── 데몬 다시 연결됨 (최근 줄부터) ──",
@@ -482,7 +482,8 @@
       "autosave_not_resumed": "백업은 완료했지만 서버 자동 저장을 다시 켜지 못함. 서버를 재시작해 주세요: saba-chan-cli restart <name>",
       "backup_failed_autosave_off": "백업 실패, 서버 자동 저장도 다시 켜지 못함. 서버를 재시작해 주세요: saba-chan-cli restart <name>",
       "backup_save_rejected": "서버가 저장 명령을 거부해 백업하지 않음. 서버를 정지한 뒤 다시 백업해 주세요: saba-chan-cli stop 이름",
-      "backup_save_unconfirmed": "서버의 저장 완료 응답이 없어 백업하지 않음. 잠시 뒤 다시 시도하거나 서버를 정지한 뒤 백업해 주세요: saba-chan-cli stop 이름",
+      "backup_save_unconfirmed": "저장 완료 확인 불가 · 서버 정지 후 백업 필요",
+      "backup_offline_required": "서버를 정지한 뒤 백업하세요.",
       "backup_server_stopped": "백업 중 서버가 종료되어 그 백업은 삭제함. 서버 상태를 확인한 뒤 다시 백업해 주세요: saba-chan-cli backup 이름",
       "snapshot_not_found": "게임이 만든 자동 백업 없음",
       "invalid_relay_url": "서버쨩 주소는 https:// 주소만 사용 가능 (이 PC에서 시험할 때만 localhost·127.0.0.1·[::1]의 http 허용)",
@@ -698,9 +699,33 @@
     "out_of_range": "{{label}}은(는) {{min}}에서 {{max}} 사이여야 합니다.",
     "pick": "{{name}}에 보낼 명령",
     "raw_ok": "목록에 없는 줄은 콘솔에 그대로 보냅니다.",
-    "rejected": "서버가 명령을 거절함",
-    "sent": "완료.",
-    "too_many_args": "인자가 너무 많음. 사용법: {{usage}}"
+    "rejected": "서버 거절",
+    "sent": "전송됨 · 적용 미확인",
+    "too_many_args": "인자가 너무 많음. 사용법: {{usage}}",
+    "confirmed": "적용 확인",
+    "unchanged": "변경 없음",
+    "failed": "명령 실행 실패",
+    "must_be_integer": "{{label}}에 정수를 입력하세요.",
+    "invalid_format": "{{label}} 형식을 확인하세요.",
+    "server_commands": "서버 명령",
+    "plugins": "플러그인",
+    "risk_label": "위험도",
+    "risk": {
+      "safe": "안전",
+      "caution": "주의",
+      "danger": "위험"
+    },
+    "unavailable": "사용할 수 없음",
+    "reason": {
+      "in_game_only": "게임 내에서만 사용",
+      "unsupported_version": "현재 버전에서 사용 불가",
+      "unsupported_settings": "현재 설정에서 사용 불가",
+      "server_not_running": "서버 정지 중",
+      "no_command_path": "서버에 명령을 보낼 연결이 없습니다."
+    },
+    "console_mode": "원문 콘솔",
+    "form_mode": "명령 양식 ▾",
+    "search": "명령 또는 별명 검색"
   },
   "server": {
     "checking_update": "{{name}} 업데이트 확인 중...",
@@ -894,6 +919,43 @@
     "invalid_format": "형식 오류: {{arg}} ({{field}})"
   },
   "help": {
+    "usage": "사용법   {{binary}} [옵션] [명령]",
+    "lookup": "도움말   {{binary}} help <명령>",
+    "alias": "별칭",
+    "options": "옵션",
+    "print_help": "도움말 표시",
+    "print_version": "버전 표시",
+    "group_server": "서버 관리",
+    "group_setup": "설치와 연결",
+    "group_schedule": "백업과 예약",
+    "group_activity": "상태와 기록",
+    "group_settings": "설정과 권한",
+    "group_tools": "화면과 도구",
+    "brief": {
+      "status": "데몬과 서버, 디스코드, 업데이트 상태 확인",
+      "console": "서버 콘솔 열기",
+      "run": "게임 명령 실행",
+      "daemon": "데몬 시작, 정지, 상태 확인",
+      "module": "게임 모듈 관리",
+      "extension": "익스텐션 관리",
+      "bot": "디스코드 봇 연결",
+      "schedule": "서버 작업 예약",
+      "notice": "시작 실패, 종료, 업데이트 알림 확인",
+      "monitor": "PC와 서버별 자원 사용량 확인",
+      "audit": "서버 조작 기록 조회",
+      "events": "실시간 데몬 이벤트 보기",
+      "perm": "디스코드 명령 권한 관리",
+      "remote": "다른 PC에서 연결할 데몬 포트 설정",
+      "do": "데몬 작업을 ID로 실행",
+      "gui": "데스크톱 앱으로 전환",
+      "help": "명령 도움말 또는 JSON 명령 목록 출력",
+      "completions": "셸 자동 완성 스크립트 출력 또는 설치",
+      "mcp": "AI 에이전트용 로컬 MCP 서버 실행",
+      "agent": "AI 에이전트에 로컬 MCP 등록",
+      "uninstall": "사바쨩 제거 (기본값은 설정과 서버 유지)"
+    },
+    "run_example": "예  run survival list",
+    "daemon_option": "저장한 원격 데몬 지정 (환경 변수 SABA_DAEMON)",
     "cmd": {
       "module.maker": "내 AI 에이전트로 새 게임 모듈 만들기: 설치 명령, 첫 부탁, 이 PC의 경로",
       "_root": "사바쨩 데몬을 다루는 명령줄 도구",
@@ -1128,6 +1190,7 @@
       "notice.clear": "알림 모두 삭제"
     },
     "arg": {
+      "server.commands.search": "명령 또는 별명 검색",
       "module.maker.game": "첫 부탁에 넣을 게임 이름",
       "perm.level.add.above": "이 단계 바로 위에 넣기 (없으면 소유자 바로 아래)",
       "perm.level.move.above": "이 단계 바로 위로 옮기기",
@@ -1779,7 +1842,7 @@
       "port": "데몬 포트",
       "language": "언어"
     },
-    "keys_console": "Enter 서버로 보내기 · ↑↓ 지난 입력 · Tab 명령 채우기 · PgUp/PgDn 넘기기 · Esc 뒤로",
+    "keys_console": "Enter 서버로 보내기 · ↑↓ 지난 입력 · Tab 명령 채우기 · PgUp/PgDn 넘기기 · Esc 뒤로 · Ctrl+R 양식·원문 전환",
     "keys_running": "명령 실행 중 · Ctrl+C 멈추기 · F2 출력 · 다른 쪽은 계속 보기 가능",
     "choose": "고르기",
     "enter_text": "입력",
@@ -1984,7 +2047,9 @@
   },
   "players": {
     "title": "{{server}} 접속자 {{count}}명",
-    "none": "접속자 없음"
+    "none": "접속자 없음",
+    "missing": "{{count}}명 접속 · 이름 확인 불가",
+    "waiting": "접속자 수 확인 중"
   },
   "lists": {
     "title": "{{list}} {{count}}명",

@@ -3,6 +3,41 @@ use crate::chat::permissions::Requester;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+#[test]
+fn contract_command_schema_keeps_constraints_and_omittable_defaults() {
+    let view = command_view(
+        &json!({"name":"apply","method":"console","inputs":[
+            {"name":"n","type":"integer","default":2,"required":true,"min":1,"max":4},
+            {"name":"mode","type":"select","options":["a","b"]},
+            {"name":"tag","type":"text","pattern":"[A-Z]+"}
+        ]}),
+        &Value::Null,
+    )
+    .unwrap();
+    let schema = &view["input"];
+    assert_eq!(
+        schema["properties"]["n"],
+        json!({"type":"integer","minimum":1,"maximum":4,"default":2})
+    );
+    assert_eq!(schema["properties"]["mode"]["enum"], json!(["a", "b"]));
+    assert!(schema["properties"]["tag"]["pattern"].is_string());
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(schema["required"], json!([]));
+    let private = command_view(&json!({"name":"login","sensitive":true,"remote":true}), &Value::Null).unwrap();
+    assert_eq!(private["surfaces"], json!(["gui", "cli"]));
+}
+
+#[test]
+fn contract_remote_commands_distinguish_delivery_from_changes() {
+    for outcome in ["sent", "unchanged"] {
+        let summary = summary::text("server.command:say", &json!({"outcome": outcome}), &catalog("ko")).unwrap();
+        assert_eq!(
+            summary.key_name(),
+            Some(format!("actions.summary.command_{outcome}").as_str())
+        );
+    }
+}
+
 const MODULE: &str = "[module]\nschema_version = 1\nname = \"plain\"\nversion = \"1.0.0\"\nentry = \"lifecycle.py\"\n\n[[settings.fields]]\nname = \"admin_pass\"\ntype = \"password\"\nlabel = \"pw\"\n\n[[settings.fields]]\nname = \"java_path\"\ntype = \"file\"\nlabel = \"java\"\n\n[[settings.fields]]\nname = \"motd\"\ntype = \"text\"\nlabel = \"motd\"\narg = \"-motd={value}\"\n\n[[settings.fields]]\nname = \"players\"\ntype = \"number\"\nlabel = \"players\"\narg = \"-players={value}\"\n\n[[queries]]\nname = \"players\"\nlabel = \"Players\"\nfunction = \"list_players\"\ninputs = [{ name = \"limit\", type = \"number\", min = 1, max = 10 }]\n";
 const MODULE_KO: &str = r#"{ "queries": { "players": { "label": "접속자 목록", "description": "지금 접속한 사람", "inputs": { "limit": { "label": "최대 인원" } } } } }"#;
 

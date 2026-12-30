@@ -39,6 +39,7 @@ describe('익스텐션 GUI 번들 실행이 실패했을 때', () => {
         window.api.extensionGuiStyles = vi.fn().mockResolvedValue(null);
         window.api.extensionI18n = vi.fn().mockResolvedValue(null);
         runs = [];
+        vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:${crypto.randomUUID()}`);
         const realAppend = document.head.appendChild.bind(document.head);
         vi.spyOn(document.head, 'appendChild').mockImplementation((el) => {
             realAppend(el);

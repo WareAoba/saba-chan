@@ -268,6 +268,11 @@ export function ServerDetail({ server, moduleData, modules, servers, onBack, con
                                     {t('shell.info_port')} {server.port}
                                 </span>
                             )}
+                            {server.idle_stop_waiting && (
+                                <span className="muted" role="status">
+                                    {t('server_settings.idle_stop_waiting')}
+                                </span>
+                            )}
                             {players && (
                                 <span className="muted">
                                     {t('shell.players')} {players}
@@ -455,15 +460,7 @@ export function ServerDetail({ server, moduleData, modules, servers, onBack, con
                                 onPopin={() => consoleProps.popinConsole(server.id)}
                             />
                         )}
-                        {activeTab === 'commands' &&
-                            (server.status === 'running' ? (
-                                <CommandModal server={server} modules={modules} />
-                            ) : (
-                                <div className="empty-inline">
-                                    <Icon name="command" size="lg" />
-                                    <p>{t('shell.commands_offline')}</p>
-                                </div>
-                            ))}
+                        {activeTab === 'commands' && <CommandModal server={server} modules={modules} />}
                         {activeTab === 'players' && <PlayersTab server={server} moduleData={moduleData} />}
                         {(activeTab === 'settings' || activeTab === 'saba') && (
                             <SettingsTab

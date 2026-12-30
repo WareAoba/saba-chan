@@ -408,10 +408,10 @@ impl Api {
     // ── 명령 ──
 
     /// POST /api/instance/:id/command — 모듈 명령 카탈로그로 해석된다 (이름·인자 또는 한 줄)
-    pub async fn command(&self, id: &str, command: &str, args: Value) -> Result<Value> {
+    pub async fn command(&self, id: &str, mode: &str, command: &str, args: Value) -> Result<Value> {
         self.post(
             &format!("/api/instance/{}/command", seg(id)),
-            json!({ "command": command, "args": args }),
+            json!({ "command": command, "args": args, "mode": mode }),
         )
         .await
     }

@@ -1,6 +1,6 @@
 {
   "productName": "Saba-chan",
-  "version": "0.1.14-rc.2",
+  "version": "0.1.14-rc.3",
   "identifier": "com.saba-chan.installer",
   "build": {
     "frontendDist": "../src"

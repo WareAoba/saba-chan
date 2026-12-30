@@ -36,8 +36,8 @@ impl DaemonApi for FakeDaemon {
     async fn stop(&self, server: &ServerView) -> InternalResponse {
         self.respond(format!("stop {}", server.name))
     }
-    async fn command(&self, id: &str, command: &str, args: Vec<String>) -> InternalResponse {
-        self.respond(format!("command {} {} {:?}", id, command, args))
+    async fn command(&self, id: &str, field: &CommandField, extra: &str) -> InternalResponse {
+        self.respond(format!("command {} {} {:?}", id, field.name, split_quoted(extra)))
     }
     async fn players(&self, server: &ServerView) -> InternalResponse {
         self.respond(format!("players {}", server.id))
@@ -46,12 +46,32 @@ impl DaemonApi for FakeDaemon {
 
 /// 시험 요청자 u1은 모든 서버의 전용 멤버 명단에 있다 (서버 공용이라 쓰이지 않는다. 전용 멤버 시험은 `members_servers_listen_only_to_their_members_and_shared_servers_follow_levels`)
 fn server(id: &str, name: &str, module: &str, status: &str) -> ServerView {
-    let controllers = vec![crate::controllers::Controller { name: "Tester".into(), discord_id: Some("u1".into()) }];
-    ServerView { id: id.into(), name: name.into(), module: module.into(), status: status.into(), controllers, ..Default::default() }
+    let controllers = vec![crate::controllers::Controller {
+        name: "Tester".into(),
+        discord_id: Some("u1".into()),
+    }];
+    ServerView {
+        id: id.into(),
+        name: name.into(),
+        module: module.into(),
+        status: status.into(),
+        controllers,
+        ..Default::default()
+    }
 }
 
 fn input(name: &str, required: bool) -> CommandInput {
-    CommandInput { name: name.into(), label: None, input_type: None, required: Some(required), placeholder: None, default: None, min: None, max: None, options: None }
+    CommandInput {
+        name: name.into(),
+        label: None,
+        input_type: None,
+        required: Some(required),
+        placeholder: None,
+        default: None,
+        min: None,
+        max: None,
+        ..Default::default()
+    }
 }
 
 fn field(name: &str, method: &str) -> CommandField {
@@ -66,7 +86,7 @@ fn field(name: &str, method: &str) -> CommandField {
         risk: None,
         inputs: vec![],
         remote: true,
-        reply_pattern: None,
+        ..Default::default()
     }
 }
 
@@ -560,6 +580,68 @@ fn console_reply(response: &str) -> InternalResponse {
     InternalResponse { status: StatusCode::OK, body: json!({ "success": true, "protocol": "stdin", "data": { "response": response, "executed": "x" } }) }
 }
 
+#[tokio::test]
+async fn contract_the_chat_path_preserves_rest_input_and_denies_private_fields() {
+    let manifest = r#"[module]
+name = "plain"
+version = "1.0.0"
+entry = "lifecycle.py"
+[protocols]
+supported = ["stdin"]
+[[commands.fields]]
+name = "say"
+method = "console"
+console_template = "say {message}"
+inputs = [{name = "message", required = true, syntax = "rest"}]
+"#;
+    let (state, _, _tmp, access) = crate::service::backup::tests::rcon_backup_server(manifest).await;
+    let seen = crate::protocol::rcon::fake_server_on(access.port, &access.password).await;
+    let req = ChatRequest {
+        text: r#"srv say {"text":"one  two"}  end"#.into(),
+        ..Default::default()
+    };
+    let result = process(&state, &settings(), &Catalog::for_language("en"), &req).await;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [r#"say {"text":"one  two"}  end"#],
+        "{}",
+        result.text.plain()
+    );
+
+    let mut api = fixture();
+    api.modules[0].commands[1].sensitive = true;
+    let req = ChatRequest {
+        text: "mc say TEST_ONLY".into(),
+        remote: discord("u1"),
+        ..Default::default()
+    };
+    let reply = process(&api, &settings(), &Catalog::for_language("en"), &req).await;
+    assert!(api.calls().is_empty());
+    assert!(!format!("{:?}", reply.args).contains("TEST_ONLY"));
+}
+
+#[tokio::test]
+async fn contract_command_delivery_and_rejection_are_distinct_in_chat() {
+    let mut api = fixture();
+    for (outcome, key) in [
+        ("sent", "command.sent"),
+        ("unchanged", "command.unchanged"),
+        ("rejected", "command.failed"),
+    ] {
+        let mut response = console_reply("UNRELATED OUTPUT");
+        response.body["outcome"] = json!(outcome);
+        if outcome == "rejected" {
+            response.status = StatusCode::UNPROCESSABLE_ENTITY;
+            response.body["success"] = json!(false);
+            response.body["error_code"] = json!("command_failed");
+            response.body["rejected"] = json!({"reason":null});
+        }
+        api.reply = Some(response);
+        let reply = run(&api, &settings(), "mc say hi").await;
+        assert!(reply.contains(key) && !reply.contains("UNRELATED OUTPUT"), "{reply}");
+    }
+}
+
 /// 서버 명령은 성공·실패와 명령 이름만 보인다. 콘솔 원문·명령 문법(백틱)은 싣지 않는다
 #[tokio::test]
 async fn a_console_command_reply_is_just_success_and_its_label() {
@@ -619,15 +701,34 @@ async fn an_invalid_argument_is_explained_in_the_reply_language() {
 async fn players_is_a_built_in_query_for_modules_that_count_players() {
     let mut api = fixture();
     api.modules[0].players = true;
-    api.modules[0].command_aliases.push(("players".into(), vec!["플레이어".into()]));
-    api.reply = Some(InternalResponse { status: StatusCode::OK, body: json!({ "success": true, "online": 1, "max": 20, "players": [{ "name": "Steve" }] }) });
+    api.modules[0]
+        .command_aliases
+        .push(("players".into(), vec!["플레이어".into()]));
+    api.reply = Some(InternalResponse {
+        status: StatusCode::OK,
+        body: json!({ "success": true, "online": 1, "max": 20, "players": [{ "name": "Steve" }] }),
+    });
     let out = run(&api, &settings(), "mc 플레이어").await;
     assert_eq!(api.calls(), vec!["players i-mc"]);
     assert!(out.contains("online=1 max=20") && out.contains("name=Steve"), "{out}");
-    // 꺼진 서버는 짧은 이유로
-    api.reply = Some(InternalResponse { status: StatusCode::CONFLICT, body: json!({ "success": false, "error_code": "server_not_running", "error": "The server is not running" }) });
+    api.reply = Some(InternalResponse {
+        status: StatusCode::OK,
+        body: json!({"success":true,"online":2,"players":[]}),
+    });
     let out = run(&api, &settings(), "mc players").await;
-    assert!(out.starts_with("[command.failed") && out.contains("reasons.server_not_running") && !out.contains("The server is not running"), "{out}");
+    assert!(out.contains("online=2") && out.contains("players_unnamed"), "{out}");
+    // 꺼진 서버는 짧은 이유로
+    api.reply = Some(InternalResponse {
+        status: StatusCode::CONFLICT,
+        body: json!({ "success": false, "error_code": "server_not_running", "error": "The server is not running" }),
+    });
+    let out = run(&api, &settings(), "mc players").await;
+    assert!(
+        out.starts_with("[command.failed")
+            && out.contains("reasons.server_not_running")
+            && !out.contains("The server is not running"),
+        "{out}"
+    );
 }
 
 /// `remote = false` 명령은 디스코드·챗봇에서 부를 수 없다 (같은 일을 하는 데몬 기능이 있는 명령). PC에서는 그대로

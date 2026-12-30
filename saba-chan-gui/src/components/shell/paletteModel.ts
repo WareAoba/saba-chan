@@ -29,6 +29,9 @@ export interface PaletteCommand {
     description?: string | null;
     risk?: string;
     inputs: CommandInput[];
+    aliases?: string[];
+    sensitive?: boolean;
+    group?: string;
     /** 데몬 판정: 지금 보내면 받는가 */
     ready: boolean;
 }
@@ -157,7 +160,7 @@ function commandItem(group: 'cmd' | 'xcmd', s: PaletteServer, c: PaletteCommand)
         group,
         key: `${group}:${s.id}:${c.name}`,
         title: c.label || c.name,
-        hay: `${c.label} ${c.name}`,
+        hay: [c.label, c.name, c.group, ...(c.aliases || [])].filter(Boolean).join(' '),
         serverId: s.id,
         command: c,
         path: [s.name],

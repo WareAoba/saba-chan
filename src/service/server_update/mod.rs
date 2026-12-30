@@ -191,9 +191,11 @@ pub fn auto_step(running: bool, players: Option<u32>) -> AutoStep {
     }
 }
 
-/// 켜진 서버의 업데이트를 뒤에서 시작한다: `warn_minutes`분 전부터 게임 안에 예고(5분·1분 전 중 그 안의 것) →
-/// 저장하고 정지 → 업데이트 → 다시 켜기. 업데이트가 실패해도 예전 버전으로 다시 켠다.
-/// 이미 진행 중이면 409 `update_pending`
+/// 켜진 서버를 업데이트한다. 이미 진행 중이면 409 `update_pending`을 반환한다.
+/// `warn_minutes` 범위에서 5분 전과 1분 전에 게임 안에 예고한다.
+/// 업데이트를 위해 서버를 저장하고 정지한 경우에만 다시 켠다.
+/// 설치에 성공하면 새 버전으로, 설치를 시작하지 못하면 이전 버전으로 다시 켠다.
+/// 설치를 시작한 뒤 실패하면 정지 상태를 유지한다.
 pub(crate) async fn begin_restart_update(state: &IPCServer, id: &str, warn_minutes: u32) -> Result<(), Failure> {
     let Some(mark) = Pending::take(id) else {
         return Err(Failure::coded(StatusCode::CONFLICT, "update_pending", "An update of this server is already under way"));
@@ -268,7 +270,7 @@ async fn warn(state: &IPCServer, id: &str, minutes: u32) -> bool {
     state.supervisor.read().await.instance_store.get(id).is_some()
 }
 
-/// 켜져 있으면 저장하고 정지 → 업데이트 → 켜져 있었으면 다시 켠다. 정지하지 못하면 업데이트하지 않는다.
+/// 켜져 있으면 저장하고 정지한 뒤 업데이트한다. 설치가 시작된 뒤 실패하면 다시 켜지 않는다.
 /// 예약 업데이트(`scheduler::runner::run_update`)와 켜진 서버의 업데이트가 함께 쓴다. 업데이트가 됐으면 true
 pub(crate) async fn stop_update_start(state: &IPCServer, id: &str) -> bool {
     stop_update_start_when(state, id, false).await.unwrap_or(false)
@@ -305,6 +307,14 @@ async fn stop_update_start_when(state: &IPCServer, id: &str, only_if_empty: bool
         return None;
     }
     let was_running = crate::service::backup::is_running(state, id).await;
+    if was_running {
+        // 예고 중에 설치 방식이나 익스텐션이 바뀌었으면 끄지 않는다.
+        let checked = apply::updatable(&*state.supervisor.read().await, id).await;
+        if let Err(failure) = checked {
+            apply::emit_update_failed(state, id, failure.reason().unwrap_or("update failed")).await;
+            return Some(false);
+        }
+    }
     if was_running && only_if_empty {
         let players = crate::supervisor::players::fresh(&state.supervisor, id).await;
         if players != Some(0) {
@@ -332,7 +342,19 @@ async fn stop_update_start_when(state: &IPCServer, id: &str, only_if_empty: bool
     let generation = state.supervisor.read().await.run_generation_of(id);
     // 잡은 잠금은 업데이트에 넘긴다: 놓았다 다시 잡는 틈에 다른 작업이 끼어 업데이트를 못 하는 일이 없게
     let updated = match apply::begin_server_update_holding(state, id, start_lock).await {
-        Ok(job) => Some(job.await.unwrap_or(false)),
+        Ok(job) => match job.await {
+            Ok(apply::InstallResult::Installed) => Some(true),
+            Ok(apply::InstallResult::NotStarted) => Some(false),
+            Ok(apply::InstallResult::Unverified) => {
+                tracing::warn!("Leaving '{}' stopped after an unverified installation", id);
+                return Some(false);
+            }
+            Err(error) => {
+                tracing::error!("Update task for '{}' failed: {}", id, error);
+                apply::emit_update_failed(state, id, "update task failed").await;
+                return Some(false);
+            }
+        },
         Err(failure) => {
             tracing::warn!("Update of '{}' could not start: {}", id, failure.body);
             // 위에서 본 뒤 끄는 사이에 같은 폴더의 다른 인스턴스가 켜졌거나 작업을 시작했다: 자동 업데이트는 실패로 남기지 않고 미룬다
@@ -347,7 +369,7 @@ async fn stop_update_start_when(state: &IPCServer, id: &str, only_if_empty: bool
     };
     if was_running {
         if updated != Some(true) {
-            tracing::warn!("Update of '{}' did not finish; starting the old version again", id);
+            tracing::warn!("Installation for '{}' did not start; starting the old version again", id);
         }
         RESTART_UPDATED
             .scope(updated == Some(true), start_after_update(state, id, generation))
@@ -499,11 +521,9 @@ async fn auto_tick(state: &IPCServer, id: &str, watch: &mut Watch) {
                 Checked::Unknown => return,
             }
         }
-        // 기억한 접속자 수는 최대 1분 전이고 확인하는 동안 들어왔을 수 있다: 끄기 바로 전에 지금 수를 묻는다 (모르면 기다린다)
+        // 정지 직전의 모듈 조회는 쓰기 잠금을 잡은 stop_update_start_when에서 한 번만 한다.
         let running = crate::service::backup::is_running(state, id).await;
-        if running {
-            players = crate::supervisor::players::fresh(&state.supervisor, id).await;
-        }
+        players = crate::supervisor::players::for_stop(&runtime, id);
         step = auto_step(running, players);
     }
     if step != AutoStep::Wait {
@@ -599,7 +619,7 @@ fn warn_minutes_for(requested: Option<u32>, players: Option<u32>) -> u32 {
 /// 켜진 서버의 `apply-update`: 예고 뒤 업데이트를 걸고 바로 답한다
 pub(crate) async fn apply_to_running(state: &IPCServer, id: &str, warn_minutes: Option<u32>) -> Outcome {
     // 업데이트할 수 없는 서버(직접 설치 등)는 예고하거나 끄기 전에 거절한다 (꺼진 서버와 같은 400)
-    apply::updatable(&*state.supervisor.read().await, id)?;
+    apply::updatable(&*state.supervisor.read().await, id).await?;
     // 예고 없이 끌지(0명)는 기억한 수(최대 1분 전)가 아니라 지금 수로 정한다 (모르면 예고한다)
     let players = crate::supervisor::players::fresh(&state.supervisor, id).await;
     let minutes = warn_minutes_for(warn_minutes, players);
@@ -714,6 +734,39 @@ mod tests {
         let mut again = Watch::default();
         resume_postponed(id, &mut again);
         assert!(!again.waiting, "resumed once");
+    }
+
+    #[tokio::test]
+    async fn an_outdated_install_extension_blocks_setup_and_update_before_warning_or_stop() {
+        use crate::service::instance::{create, install};
+        let toml = format!("{NO_BACKUP}\n[module.dependencies]\next-foo = '>=0.2.0'\n[install]\nmethod = 'foo'\nrequires_extensions = ['foo']\n");
+        let (state, id, tmp) = server_with(&toml, None).await;
+        let root = tmp.path().join("extensions");
+        std::fs::create_dir_all(root.join("foo")).unwrap();
+        std::fs::write(root.join("foo/manifest.json"), r#"{"id":"foo","name":"Foo","version":"0.1.0"}"#).unwrap();
+        let mut manager = crate::extension::ExtensionManager::new_isolated(root.to_str().unwrap());
+        manager.discover().unwrap();
+        manager.enable("foo").unwrap();
+        *state.extension_manager.write().await = manager;
+        {
+            let mut sup = state.supervisor.write().await;
+            let mut instance = sup.instance_store.get(&id).unwrap().clone();
+            instance.apply_install_extension_data("foo", &[]);
+            sup.instance_store.update(&id, instance).unwrap();
+        }
+        let check = |result: Outcome| {
+            let failure = result.expect_err("the installation method is too old");
+            assert_eq!(failure.status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(failure.body["error_code"], "module_dependency_unsatisfied", "{}", failure.body);
+            assert_eq!(failure.body["missing_dependencies"], json!(["ext-foo >=0.2.0 (installed 0.1.0)"]));
+        };
+        check(create::check(&state, json!({"name":"another","module_name":"plain"})).await);
+        let dir = tmp.path().join("install-here");
+        check(install::install(&state, "plain", &json!({"version":"1","install_dir":dir})).await);
+        assert!(!dir.exists());
+        check(apply_to_running(&state, &id, Some(5)).await);
+        assert!(!is_pending(&id));
+        check(apply(&state, &id, None).await);
     }
 
     #[tokio::test]
@@ -910,6 +963,42 @@ mod tests {
         assert!(is_pending("srv-pending-test"));
         drop(first);
         assert!(Pending::take("srv-pending-test").is_some());
+    }
+
+    #[tokio::test]
+    async fn failed_install_does_not_restart_an_unverified_binary_with_the_restored_world() {
+        use crate::supervisor::managed_process::ManagedProcess;
+
+        let manifest = format!("{}\n[install]\nmethod = \"steamcmd\"\n", crate::service::backup::tests::live_module(None));
+        let hook = r#"import json, sys
+json.load(sys.stdin)
+print(json.dumps({'success':False, 'error':'build mismatch'}))"#;
+        let (state, id, tmp) = server_with(&manifest, Some(hook)).await;
+        let root = tmp.path().join("server");
+        std::fs::create_dir_all(root.join("world")).unwrap();
+        std::fs::write(root.join("world/level.dat"), b"original").unwrap();
+        let python = crate::python_env::detect_system_python().await.unwrap();
+        let child = ManagedProcess::spawn(
+            &python,
+            &["-u".into(), "-c".into(), "import sys\nfor s in sys.stdin:\n if s.strip()=='stop': break\n print('ok '+s.strip(),flush=True)".into()],
+            root.to_str().unwrap(), vec![], None, None,
+        ).await.unwrap();
+        {
+            let mut sup = state.supervisor.write().await;
+            let mut instance = sup.instance_store.get(&id).cloned().unwrap();
+            instance.extension_data.insert(crate::instance::install_method_key("steamcmd"), json!(true));
+            sup.instance_store.update(&id, instance).unwrap();
+            sup.managed_store.insert(&id, child).await;
+        }
+        assert!(crate::service::backup::is_running(&state, &id).await);
+        assert!(!stop_update_start(&state, &id).await);
+        let progress = serde_json::to_value(state.provision_tracker.get(&id).unwrap()).unwrap();
+        assert_eq!(progress["error"], "build mismatch");
+        assert!(progress["restored_backup"].is_string(), "{progress}");
+        assert_eq!(std::fs::read(root.join("world/level.dat")).unwrap(), b"original");
+        let actions = crate::audit::log().recent(20, Some(&id));
+        assert!(actions.iter().any(|e| e["action"] == "stop"), "{actions:?}");
+        assert!(!actions.iter().any(|e| e["action"] == "start"), "{actions:?}");
     }
 
     /// 예약 업데이트가 끝난 뒤 다시 켤 때도, 그 순간 다른 작업(백업)이 잠금을 쥐면 끝나기를 기다린다 (꺼진 채 남지 않게)

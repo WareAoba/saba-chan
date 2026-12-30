@@ -1,26 +1,30 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useServerStore } from '../../stores/useServerStore';
+import { useUIStore } from '../../stores/useUIStore';
 import { localizedDescription, localizedName } from '../../utils/localizedText';
 import type { CatalogModule } from '../../utils/moduleSupport';
 import { claimOpeningSound } from '../../utils/opening';
 import { openScreen } from '../../utils/openScreen';
 import { cachedModuleCatalog, loadModuleCatalog } from '../../utils/storeCache';
 import { Icon } from '../Icon';
+import { OpeningLogo } from '../OpeningLogo';
 import { AddonIcon } from '../ui/AddonIcon';
 import { SabaSpinner } from '../ui/SabaUI';
-import { closeGuide, type GuideStep, openAddServer, startAddServer, useGuideStore } from './guides';
+import { type AddServerMode, closeGuide, type GuideStep, openAddServer, startAddServer, useGuideStore } from './guides';
 
-/**
- * 처음 시작하기: 서버가 없을 때 서버 화면.
- * welcome 디스코드 연결부터 → fork 쓰던 서버 불러오기 / 새로 만들기 → (모듈이 없으면) modules 게임 모듈 받기.
- */
+const choices = [
+    { mode: 'new', icon: 'plus', title: 'guides.new_title', description: 'guides.new_desc', action: 'guides.new_go' },
+    { mode: 'migrate', icon: 'folder', title: 'guides.import_title', description: 'guides.import_desc', action: 'guides.import_go' },
+] as const;
+
 export function FirstRunGuide({ step }: { step: GuideStep }) {
     const { t } = useTranslation('gui');
-    const modules = useServerStore((s) => s.modules);
+    const hasModules = useServerStore((s) => s.modules.length > 0);
     const discordDone = useGuideStore((s) => s.onboarding?.steps.find((x) => x.id === 'discord')?.done);
-    const setStep = useGuideStore((s) => s.setStep);
-    const hasModules = modules.length > 0;
+    const adding = useUIStore((s) => s.showModuleManager);
+    const restoreChoice = useRef<AddServerMode | null>(null);
+    const buttons = useRef<Partial<Record<AddServerMode, HTMLButtonElement | null>>>({});
     // 가이드가 열릴 때 한 번 가이드 열림음 (셸 `sound_play`, 설정 sounds를 따른다). 단계를 넘길 때는 내지 않는다
     useEffect(() => {
         // 앱을 막 연 참이면 오프닝이 이 소리를 맡아 기동음 대신 화음에 맞춰 낸다 (utils/opening.ts)
@@ -28,8 +32,15 @@ export function FirstRunGuide({ step }: { step: GuideStep }) {
             window.api.playSound('guideOpen');
         }
     }, []);
-    // 모듈 받기 화면의 ✕는 그 화면만 닫는다 (처음 시작하기 전체는 welcome·fork의 ✕)
-    const close = () => (step === 'modules' ? setStep(null) : closeGuide('firstRun'));
+
+    // 모듈 받기에서 돌아오거나 서버 추가 창을 닫으면 처음 고른 버튼으로 돌아간다.
+    useEffect(() => {
+        if (step !== 'welcome' || adding || !restoreChoice.current) return;
+        buttons.current[restoreChoice.current]?.focus();
+        restoreChoice.current = null;
+    }, [step, adding]);
+
+    const close = () => (step === 'modules' ? useGuideStore.getState().setStep(null) : closeGuide('firstRun'));
 
     return (
         <div className="page page-empty guide-page">
@@ -37,66 +48,54 @@ export function FirstRunGuide({ step }: { step: GuideStep }) {
                 <button type="button" className="icon-btn guide-close" onClick={close} aria-label={t('guides.close')}>
                     <Icon name="close" size="sm" />
                 </button>
-                {step === 'welcome' && (
+                {step === 'welcome' ? (
                     <div className="guide-welcome">
-                        {/* 로딩 화면과 같은 빛 번지는 그라데이션 링 안의 사바쨩 프로필 */}
-                        <div className="guide-hero" aria-hidden="true">
-                            <span className="guide-hero-glow" />
-                            <span className="guide-hero-ring" />
-                            <span className="guide-hero-mask" />
-                            <img src="./icon.png" alt="" className="guide-avatar" />
-                        </div>
+                        <OpeningLogo />
                         <h2>{t('guides.welcome_title')}</h2>
                         <p>{t('guides.welcome_body')}</p>
-                        <div className="guide-actions">
-                            <button type="button" className="btn btn-ghost" onClick={() => setStep('fork')}>
-                                {t('guides.later')}
-                            </button>
-                            <button
-                                type="button"
-                                className="btn btn-primary"
-                                onClick={() => {
-                                    // 돌아오면 다음 단계(갈림길)부터
-                                    setStep('fork');
-                                    openScreen('discord/connection');
-                                }}
-                            >
-                                <Icon name="discord" size="sm" /> {t('guides.connect_discord')}
-                            </button>
-                        </div>
-                    </div>
-                )}
-                {step === 'fork' && (
-                    <div className="guide-fork">
-                        {discordDone && (
-                            <span className="guide-pill">
-                                <Icon name="check" size="xs" /> {t('guides.discord_linked')}
-                            </span>
-                        )}
-                        <h2>{t('guides.fork_title')}</h2>
-                        <p>{t('guides.fork_body')}</p>
                         <div className="guide-choices">
-                            <button type="button" className="guide-choice" onClick={() => startAddServer('migrate', hasModules)}>
-                                <Icon name="folder" size="md" />
-                                <strong>{t('guides.import_title')}</strong>
-                                <span>{t('guides.import_desc')}</span>
-                                <span className="guide-choice-go">
-                                    {t('guides.import_go')} <Icon name="chevronRight" size="xs" />
-                                </span>
-                            </button>
-                            <button type="button" className="guide-choice" onClick={() => startAddServer('new', hasModules)}>
-                                <Icon name="plus" size="md" />
-                                <strong>{t('guides.new_title')}</strong>
-                                <span>{t('guides.new_desc')}</span>
-                                <span className="guide-choice-go">
-                                    {t('guides.new_go')} <Icon name="chevronRight" size="xs" />
-                                </span>
-                            </button>
+                            {choices.map(({ mode, icon, title, description, action }) => (
+                                <button
+                                    key={mode}
+                                    ref={(button) => {
+                                        buttons.current[mode] = button;
+                                    }}
+                                    type="button"
+                                    className="guide-choice"
+                                    onClick={() => {
+                                        restoreChoice.current = mode;
+                                        startAddServer(mode, hasModules);
+                                    }}
+                                >
+                                    <span className="guide-choice-title">
+                                        <Icon name={icon} size="md" />
+                                        <strong>{t(title)}</strong>
+                                    </span>
+                                    <span>{t(description)}</span>
+                                    <span className="guide-choice-go">
+                                        {t(action)} <Icon name="chevronRight" size="xs" />
+                                    </span>
+                                </button>
+                            ))}
                         </div>
-                        <p className="guide-note">{t('guides.fork_note')}</p>
+                        <div className="guide-extra">
+                            {discordDone ? (
+                                <span className="guide-pill">
+                                    <Icon name="check" size="xs" /> {t('guides.discord_linked')}
+                                </span>
+                            ) : (
+                                <>
+                                    <p>{t('guides.discord_optional')}</p>
+                                    <button type="button" className="btn btn-ghost" onClick={() => openScreen('discord/connection')}>
+                                        <Icon name="discord" size="sm" /> {t('guides.connect_discord')}
+                                    </button>
+                                </>
+                            )}
+                        </div>
                     </div>
+                ) : (
+                    <ModuleGuide />
                 )}
-                {step === 'modules' && <ModuleGuide />}
             </section>
         </div>
     );
@@ -105,6 +104,7 @@ export function FirstRunGuide({ step }: { step: GuideStep }) {
 /** 게임 모듈 받기: 사바 스토리지가 받는 목록 그대로, 받으면 원래 하던 곳으로 이어 간다 */
 function ModuleGuide() {
     const { t, i18n } = useTranslation('gui');
+    const heading = useRef<HTMLHeadingElement>(null);
     const installed = useServerStore((s) => s.modules);
     const after = useGuideStore((s) => s.after);
     const [catalog, setCatalog] = useState<CatalogModule[] | null>(cachedModuleCatalog);
@@ -113,6 +113,7 @@ function ModuleGuide() {
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
+        heading.current?.focus();
         let alive = true;
         (async () => {
             try {
@@ -152,7 +153,9 @@ function ModuleGuide() {
     const shown = (catalog || []).filter((m) => m.platform_supported !== false);
     return (
         <div className="guide-modules">
-            <h2>{t('guides.modules_title')}</h2>
+            <h2 ref={heading} tabIndex={-1}>
+                {t('guides.modules_title')}
+            </h2>
             <p>{t('guides.modules_body')}</p>
             {!catalog && !failed && (
                 <div className="guide-loading">

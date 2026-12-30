@@ -566,7 +566,7 @@ impl<'a, D: DaemonApi> Ctx<'a, D> {
             let shown = module
                 .commands
                 .iter()
-                .filter(|c| c.remote || self.req.remote.is_none())
+                .filter(|c| (c.remote && !c.is_sensitive()) || self.req.remote.is_none())
                 .filter(|c| !aliases::BUILTIN_COMMANDS.iter().any(|b| b.eq_ignore_ascii_case(&c.name)));
             for c in shown {
                 let lang = self.cat.language();
@@ -674,12 +674,20 @@ impl<'a, D: DaemonApi> Ctx<'a, D> {
             "status" => Exec::Status,
             "players" if module.players => Exec::Players,
             // 디스코드·챗봇에 내보내지 않는 명령은 거기서 없는 명령이다
-            _ => match module.command(&command).filter(|f| f.remote || self.req.remote.is_none()) {
+            _ => match module
+                .command(&command)
+                .filter(|f| (f.remote && !f.is_sensitive()) || self.req.remote.is_none())
+            {
                 Some(field) => Exec::Defined(Box::new(field.clone())),
                 // 없는 명령이면 이 모듈에서 쓸 수 있는 명령을 같이 보여준다
                 // 릴레이는 해석에 실패하면 자기 문구 뒤에 `args.help`를 붙인다
                 None => {
                     let help = self.module_help(alias, servers);
+                    let extra = if module.command(&command).is_some_and(CommandField::is_sensitive) {
+                        ""
+                    } else {
+                        extra
+                    };
                     return Err(Reply::unrecognized(
                         "UNKNOWN_COMMAND",
                         Text::seq([self.t("errors.command_not_found", &[]), "\n\n".into(), help.clone()]),
@@ -813,8 +821,7 @@ impl<'a, D: DaemonApi> Ctx<'a, D> {
 
     /// 정의된 명령 실행 — 해석·검증·라우팅은 데몬 명령 경로(`crate::commands`)가 한다
     async fn run_defined(&self, server: &ServerView, module: &ModuleView, field: &CommandField, alias: &str, cmd_alias: &str, extra: &str) -> Done {
-        let args = split_quoted(extra);
-        let resp = self.remote_response(self.api.command(&server.id, &field.name, args).await);
+        let resp = self.remote_response(self.api.command(&server.id, field, extra).await);
         let (text, ok) = self.render_result(server, module, field, alias, cmd_alias, resp);
         Done::new(text, ok)
     }
@@ -876,31 +883,69 @@ impl<'a, D: DaemonApi> Ctx<'a, D> {
     /// 성공한 명령의 답: 성공과 명령 이름만. 콘솔 원문은 싣지 않고, 모듈이 실패 모양·답 모양을 정했으면 그것을 따른다.
     /// 모듈·익스텐션이 사람에게 쓴 `message`와 REST 조회 결과(값 줄)는 아래에 붙인다
     /// bool은 성공인지 (모듈의 실패 모양에 맞으면 false)
-    fn success_text(&self, server: &ServerView, module: &ModuleView, field: &CommandField, resp: &InternalResponse) -> (Text, bool) {
+    fn success_text(
+        &self,
+        server: &ServerView,
+        module: &ModuleView,
+        field: &CommandField,
+        resp: &InternalResponse,
+    ) -> (Text, bool) {
         let label = self.command_label(module, field);
         let data = resp.body.get("data").filter(|d| !d.is_null());
-        let console = data.and_then(|d| d.get("response")).and_then(Value::as_str).unwrap_or("");
+        let console = data
+            .and_then(|d| d.get("response"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
         // 서버가 거절한 명령은 데몬 명령 라우트가 `rejected`로 표시한다 (모듈의 실패 모양)
         if let Some(rejected) = resp.body.get("rejected") {
-            let reason = rejected.get("reason").and_then(Value::as_str).map(Text::from).unwrap_or_else(|| self.t("reasons.rejected", &[]));
+            let reason = rejected
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(Text::from)
+                .unwrap_or_else(|| self.t("reasons.rejected", &[]));
             return (self.failed_line(server, label, reason), false);
         }
-        if let Some(caps) = field.reply_pattern.as_deref().and_then(|p| regex::Regex::new(p).ok()).and_then(|re| re.captures(console)) {
-            if let Some(template) = module.text(self.cat.language(), &format!("/commands/{}/done", field.name)) {
-                let re = regex::Regex::new(field.reply_pattern.as_deref().unwrap_or_default()).expect("compiled above");
-                let vars: Vec<(&str, &str)> = re.capture_names().flatten().filter_map(|n| Some((n, caps.name(n)?.as_str()))).collect();
+        if let Some(outcome @ ("sent" | "unchanged")) = resp.str_field("outcome") {
+            return (
+                self.t(&format!("command.{outcome}"), &[("name", &server.name)])
+                    .var("label", label),
+                true,
+            );
+        }
+        if let Some(re) = field.reply_pattern.as_deref().and_then(crate::commands::compiled) {
+            if let Some(caps) = re.captures(console)
+                && let Some(template) = module.text(self.cat.language(), &format!("/commands/{}/done", field.name))
+            {
+                let vars: Vec<(&str, &str)> = re
+                    .capture_names()
+                    .flatten()
+                    .filter_map(|n| Some((n, caps.name(n)?.as_str())))
+                    .collect();
                 return (self.done_line(server, i18n::interpolate(&template, &vars)), true);
             }
         }
         // 값으로 답한 REST 조회는 데몬이 정리한 결과(`commands::output`)를 보인다
-        let lang = self.cat.language();
-        let labels = crate::commands::output::labels(&field.name, &module.settings, &module.locale(lang), &module.locale("en"));
-        if let Some(output) = crate::commands::output::build(&resp.body, &labels) {
-            return (Text::lines([self.done_line(server, label), format::format_output(&output).into()]), true);
+        if resp.str_field("protocol") == Some("rest") {
+            let lang = self.cat.language();
+            let labels = crate::commands::output::labels(
+                &field.name,
+                &module.settings,
+                &module.locale(lang),
+                &module.locale("en"),
+            );
+            if let Some(output) = crate::commands::output::build(&resp.body, &labels) {
+                return (
+                    Text::lines([self.done_line(server, label), format::format_output(&output).into()]),
+                    true,
+                );
+            }
         }
         // 모듈·익스텐션 명령은 답을 `message`로 준다 (stdin의 message는 내부 문구)
         let message = match resp.str_field("protocol") {
-            Some("module" | "extension") => resp.body.get("message").filter(|m| m.as_str().is_some_and(|t| !t.trim().is_empty())),
+            Some("module" | "extension") => resp
+                .body
+                .get("message")
+                .filter(|m| m.as_str().is_some_and(|t| !t.trim().is_empty())),
             _ => None,
         };
         let detail = match data.or(message) {
@@ -938,7 +983,7 @@ impl<'a, D: DaemonApi> Ctx<'a, D> {
     /// 답과 성공 여부
     fn render_result(&self, server: &ServerView, module: &ModuleView, field: &CommandField, alias: &str, cmd_alias: &str, resp: InternalResponse) -> (Text, bool) {
         let failed = !resp.is_success() || resp.body.get("success").and_then(|v| v.as_bool()) == Some(false);
-        if !failed {
+        if !failed || resp.body.get("rejected").is_some() {
             return self.success_text(server, module, field, &resp);
         }
         (self.failure_text(server, module, field, alias, cmd_alias, resp), false)
@@ -973,6 +1018,7 @@ impl<'a, D: DaemonApi> Ctx<'a, D> {
                 self.t("server.not_running", &[("name", &server.name)]).var("error", error)
             }
             "no_command_path" => Text::seq(["❌ ".into(), self.t("errors.no_command_path", &[("name", &server.name)])]),
+            "command_unavailable" => self.error_line(reason("command_unavailable", &resp.body)),
             "invalid_argument" => self.invalid_text(module, field, &resp),
             "auth_failed" => self.error_line(module_text.map(Text::from).unwrap_or_else(|| self.t("errors.auth_failed", &[]))),
             "not_found" | "instance_not_found" => self.error_line(resp.str_field("error").map(Text::from).unwrap_or_else(|| self.t("errors.not_found", &[]))),

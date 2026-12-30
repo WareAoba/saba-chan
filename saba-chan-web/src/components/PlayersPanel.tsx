@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { playerRoster } from '@gui/utils/serverView';
 import { Icon } from './icons';
 import { Button, Empty, errorText, failed, Loading, Section } from './ui';
 import type { Server, WebApi } from '../types';
@@ -15,6 +16,7 @@ interface PlayersState {
     unsupported?: boolean;
     error?: string;
     online?: number;
+    incomplete?: boolean;
     max?: number;
     players?: Player[];
 }
@@ -25,6 +27,7 @@ interface PlayersState {
  */
 export function PlayersPanel({ api, server, running }: { api: WebApi; server: Pick<Server, 'id'>; running: boolean }) {
     const { t } = useTranslation();
+    const { t: tg } = useTranslation('gui');
     const [state, setState] = useState<PlayersState | null>(null);
     const [busy, setBusy] = useState(false);
     const seq = useRef(0);
@@ -41,8 +44,10 @@ export function PlayersPanel({ api, server, running }: { api: WebApi; server: Pi
         setBusy(false);
         if (res?.error_code === 'not_supported') return setState({ unsupported: true });
         if (res?.error_code === 'server_not_running') return setState({ stopped: true });
-        if (failed(res) || !Array.isArray(res?.players)) return setState({ error: errorText(t, res) });
-        setState({ online: res.online ?? res.players.length, max: res.max, players: res.players });
+        if (failed(res) || (!Array.isArray(res?.players) && !Number.isInteger(res?.online))) {
+            return setState({ error: errorText(t, res) });
+        }
+        setState(playerRoster(res));
     }, [api, server.id, running, t]);
 
     useEffect(() => {
@@ -67,6 +72,11 @@ export function PlayersPanel({ api, server, running }: { api: WebApi; server: Pi
                 )
             }
         >
+            {state?.incomplete && (
+                <p className="banner banner-info" role="status">
+                    {tg('players.names_unavailable', { count: state.online })}
+                </p>
+            )}
             {state === null ? (
                 <Loading />
             ) : state.stopped ? (

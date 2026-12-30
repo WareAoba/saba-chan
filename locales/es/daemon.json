@@ -33,6 +33,8 @@
     "agreement_required": "Para iniciar el servidor hay que aceptar {{names}}. Acéptalo en Saba-chan del PC.",
     "memory_limit_at_start": "El servidor se detuvo al alcanzar el límite de memoria ({{limit}} MiB) durante el inicio. Sube el límite por encima del ajuste de RAM o déjalo vacío.",
     "runner_missing": "Falta saba-runner; inicio gestionado no disponible. Desactiva el inicio gestionado de este servidor o reinstala Saba-chan.",
+    "backup_offline_required": "No se pudo confirmar el guardado. Detén el servidor antes de hacer la copia de seguridad.",
+    "command_unavailable": "Este comando no está disponible en este servidor.",
     "backup_save_rejected": "El servidor rechazó el comando de guardado",
     "backup_save_unconfirmed": "El servidor no confirmó el guardado",
     "backup_server_stopped": "El servidor se detuvo durante la copia",

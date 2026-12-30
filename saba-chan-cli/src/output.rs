@@ -375,8 +375,28 @@ pub fn duration(secs: u64) -> String {
     }
 }
 
+/// 접속자 수와 이름을 따로 확인한다. 불완전한 명단은 조작 가능한 표로 쓰지 않는다.
+pub fn player_names(reply: &Value) -> (Vec<&str>, Option<String>) {
+    let rows = reply["players"].as_array();
+    let names: Vec<_> = rows
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v["name"].as_str().or_else(|| v.as_str()))
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+    let note = match reply["online"].as_u64() {
+        Some(n) if n > names.len() as u64 => Some(t!("players.missing", count = n)),
+        Some(n) if n == names.len() as u64 && rows.is_none_or(|a| a.len() == names.len()) => None,
+        _ => Some(t!("players.waiting")),
+    };
+    (names, note)
+}
+
 /// 데몬이 알려 준 접속자 수 → "3/20" (최대를 모르면 "3")
 pub fn players(server: &Value) -> Option<String> {
+    if server["idle_stop_waiting"] == true {
+        return Some(t!("players.waiting"));
+    }
     let p = server.get("players")?;
     let online = p.get("online")?.as_u64()?;
     Some(match p.get("max").and_then(Value::as_u64) {
@@ -540,5 +560,11 @@ mod tests {
         );
         assert_eq!(players(&json!({ "players": { "online": 0 } })).as_deref(), Some("0"));
         assert_eq!(players(&json!({ "status": "running" })), None);
+    }
+    #[test]
+    fn instance_contract_reports_pending_player_counts() {
+        crate::i18n::init("ko");
+        let waiting = players(&json!({"idle_stop_waiting":true,"players":{"online":0}})).unwrap();
+        assert!(!waiting.is_empty() && waiting != "0");
     }
 }
