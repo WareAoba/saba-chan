@@ -4,7 +4,7 @@ import { create } from 'zustand';
 import type { Server } from '../stores/useServerStore';
 import type { ApiBody } from '../types/daemon';
 import { eventsLive, subscribeDaemonEvents } from '../utils/daemonEvents';
-import { safeShowToast } from '../utils/helpers';
+import { codedErrorText, safeShowToast } from '../utils/helpers';
 import { startPoll } from '../utils/poll';
 
 const PROVISION_POLL_MS = 1200;
@@ -133,7 +133,7 @@ export async function applyInstanceUpdate(
         const result = await window.api.instanceApplyUpdate(id);
         if (!result?.success) {
             safeShowToast(
-                t('events.server_update_apply_failed', { name, error: result?.error || '' }).trim(),
+                t('events.server_update_apply_failed', { name, error: codedErrorText(t, result) }).trim(),
                 'error',
                 5000,
             );

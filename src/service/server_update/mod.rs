@@ -513,11 +513,9 @@ async fn auto_tick(state: &IPCServer, id: &str, watch: &mut Watch) {
                 Checked::Unknown => return,
             }
         }
-        // 기억한 접속자 수는 최대 1분 전이고 확인하는 동안 들어왔을 수 있다: 끄기 바로 전에 지금 수를 묻는다 (모르면 기다린다)
+        // 정지 직전의 모듈 조회는 쓰기 잠금을 잡은 stop_update_start_when에서 한 번만 한다.
         let running = crate::service::backup::is_running(state, id).await;
-        if running {
-            players = crate::supervisor::players::fresh(&state.supervisor, id).await;
-        }
+        players = crate::supervisor::players::for_stop(&runtime, id);
         step = auto_step(running, players);
     }
     if step != AutoStep::Wait {

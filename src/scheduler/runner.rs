@@ -360,7 +360,7 @@ async fn still_scheduled(state: &IPCServer, id: &str, key: &str) -> bool {
 }
 
 /// 실행 시각까지 `warn_minutes`마다 게임 안에 예고한다 (`announce`가 false면 기다리기만).
-/// 그 사이 예약이 지워지거나 꺼지면 false
+/// 지워진 예약은 기록하지 않는다. 절전 등으로 실행 시각이 너무 지나면 건너뛴 이유를 기록한다.
 async fn count_down(
     state: &IPCServer,
     id: &str,
@@ -369,7 +369,7 @@ async fn count_down(
     task_key: &str,
     message_key: &str,
     announce_on: bool,
-) -> bool {
+) -> Result<(), Option<TaskOutcome>> {
     let language = state.config_store.ui_language().await;
     let catalog = crate::chat::i18n::Catalog::for_language(&language);
     let mut marks = if announce_on { task.warn_minutes.clone() } else { Vec::new() };
@@ -384,7 +384,7 @@ async fn count_down(
             continue;
         }
         if !still_scheduled(state, id, task_key).await {
-            return false;
+            return Err(None);
         }
         let name = state.supervisor.read().await.instance_store.get(id).map(|i| i.name.clone()).unwrap_or_default();
         crate::events::emit(
@@ -401,8 +401,12 @@ async fn count_down(
     let alive = still_scheduled(state, id, task_key).await;
     if !alive {
         tracing::info!("Scheduled task for '{}' was removed or disabled during its countdown; skipping", id);
+        return Err(None);
     }
-    alive
+    if task.too_late(fire, local_now().datetime()) {
+        return Err(skipped("daemon_off"));
+    }
+    Ok(())
 }
 
 /// 꺼진 서버가 가장 새 백업 뒤에 돈 적이 있는가: 가장 최근 세션 로그가 그 백업보다 뒤에 쓰였으면.
@@ -465,6 +469,9 @@ async fn run_task_now(
     fire: DateTime,
     key: &str,
 ) -> Option<TaskOutcome> {
+    if task.too_late(fire, local_now().datetime()) {
+        return skipped("daemon_off");
+    }
     let running = is_running(state, id).await;
     match task.action {
         TaskAction::Backup => {
@@ -506,8 +513,8 @@ async fn run_task_now(
         }
         // 예고 시작 때 꺼져 있었어도 재시작 시각에 켜져 있으면 다시 시작한다 (정지와 같다)
         TaskAction::Restart => {
-            if !count_down(state, id, task, fire, key, "schedule.restart_warning", running).await {
-                return None;
+            if let Err(outcome) = count_down(state, id, task, fire, key, "schedule.restart_warning", running).await {
+                return outcome;
             }
             if !is_running(state, id).await {
                 return failed(Some("not_running".into()));
@@ -536,8 +543,8 @@ async fn run_task_now(
         }
         // 예고 시작 때 꺼져 있었어도 정지 시각에 켜져 있으면 끈다 (같은 시각 앞의 예약 시작 등)
         TaskAction::Stop => {
-            if !count_down(state, id, task, fire, key, "schedule.stop_warning", running).await {
-                return None;
+            if let Err(outcome) = count_down(state, id, task, fire, key, "schedule.stop_warning", running).await {
+                return outcome;
             }
             if !is_running(state, id).await {
                 return skipped("not_running");
@@ -606,8 +613,8 @@ async fn run_update(
         return skipped("no_update");
     }
     let running_now = is_running(state, id).await;
-    if !count_down(state, id, task, fire, key, "schedule.update_warning", running_now).await {
-        return None;
+    if let Err(outcome) = count_down(state, id, task, fire, key, "schedule.update_warning", running_now).await {
+        return outcome;
     }
     tracing::info!("Scheduled update of '{}'", id);
     // 디스코드·자동 업데이트가 같은 서버에 걸어 둔 업데이트와 겹치지 않게 한다
@@ -631,6 +638,21 @@ mod tests {
     #[cfg(unix)]
     use crate::service::backup::tests::run_fake_server;
     use axum::extract::{Path, State};
+
+    #[tokio::test]
+    async fn an_overdue_stop_is_skipped_before_the_countdown_and_after_sleep() {
+        let (state, id, _tmp) = server_with(NO_BACKUP, None).await;
+        let task: ScheduledTask = serde_json::from_value(json!({"action": "stop", "at": "04:00"})).unwrap();
+        let mut sup = state.supervisor.write().await;
+        let mut instance = sup.instance_store.get(&id).unwrap().clone();
+        instance.schedule = vec![task.clone()];
+        sup.instance_store.update(&id, instance).unwrap();
+        drop(sup);
+        let key = crate::scheduler::task_key(&id, &task);
+        let fire = local_now().datetime() - SignedDuration::from_mins(11);
+        assert_eq!(run_task_now(&state, &id, &task, fire, &key).await, skipped("daemon_off"));
+        assert_eq!(count_down(&state, &id, &task, fire, &key, "schedule.stop_warning", false).await, Err(skipped("daemon_off")));
+    }
 
     #[tokio::test]
     async fn a_scheduled_backup_of_a_stopped_server_is_logged_as_skipped() {

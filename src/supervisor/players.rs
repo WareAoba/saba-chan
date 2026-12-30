@@ -106,6 +106,7 @@ struct Roster {
     members: std::collections::HashMap<Identity, String>,
     revision: u64,
     complete: bool,
+    restored: bool,
     pending: bool,
 }
 
@@ -133,6 +134,7 @@ fn start_roster(rt: &Runtimes, instance_id: &str, complete: bool) -> u64 {
             members: Default::default(),
             revision: 0,
             complete,
+            restored: false,
             pending: !complete,
         });
     });
@@ -164,7 +166,14 @@ pub(super) fn member_change(
             super::idle::reset_wait(instance_id);
             roster.members.insert(key, name.to_owned());
         } else {
-            roster.members.remove(&key);
+            let removed = roster.members.remove(&key);
+            if roster.restored && removed.is_none() {
+                // 복구한 명단과 콘솔의 식별자가 다르면 누가 나갔는지 단정하지 않는다.
+                roster.complete = false;
+            }
+            if roster.members.is_empty() {
+                roster.restored = false;
+            }
         }
     });
 }
@@ -239,6 +248,7 @@ fn restore_baseline(rt: &Runtimes, id: &str, instance: &str, ticket: (u64, u64),
             }
             roster.members = members;
             roster.complete = true;
+            roster.restored = !roster.members.is_empty();
             r.players.fallback = Some(count.max);
         }
         added
@@ -359,23 +369,49 @@ pub fn parse(result: &Value) -> Option<PlayerCount> {
     Some(PlayerCount { online, max: max_of(result) })
 }
 
-/// 자동 업데이트로 끄기 직전에는 콘솔 집계를 모듈 응답과 대조한다(`for_stop`).
-/// 콘솔 집계가 없을 때만 모듈에 한 번 묻는다. 준비 중이거나 수를 확인하지 못하면 None.
+/// 끄기 직전에만 빈 명단을 모듈과 한 번 대조한다. 평소 인원수 갱신은 콘솔에 묻지 않는다.
 pub async fn fresh(sup: &tokio::sync::RwLock<Supervisor>, instance_id: &str) -> Option<u32> {
-    let call = {
+    let (rt, ticket, call) = {
         let s = sup.read().await;
-        if s.runtime.existing(instance_id, |r| r.players.roster.is_some()) == Some(true) {
-            return for_stop(&s.runtime, instance_id);
-        }
-        if super::ready::is_waiting(&s.runtime, instance_id) {
+        let rt = &s.runtime;
+        if super::ready::is_waiting(rt, instance_id) {
             return None;
         }
-        let module_name = s.instance_store.get(instance_id)?.module_name.clone();
-        let function = s.module_loader.get_module(&module_name).ok()?.metadata.players_function.clone()?;
-        s.instance_call(instance_id, &function).ok()?
+        let ticket = rt.existing(instance_id, |r| r.players.roster.as_ref().map(|p| (p.generation, p.revision))).flatten();
+        if ticket.is_some() {
+            let known = for_stop(rt, instance_id);
+            if known != Some(0) {
+                return known;
+            }
+        }
+        let function = s.instance_store.get(instance_id)
+            .and_then(|i| s.module_loader.get_module(&i.module_name).ok())
+            .and_then(|m| m.metadata.players_function.clone());
+        let Some(function) = function else {
+            return ticket.and_then(|_| for_stop(rt, instance_id));
+        };
+        (rt.clone(), ticket, s.instance_call(instance_id, &function).ok()?)
     };
-    let value = call.timeout(CALL_TIMEOUT_SECS).try_run().await.ok()??;
-    parse(&value).map(|c| c.online)
+    let value = query(sup, instance_id, call, ticket.is_some(), true).await.ok()??;
+    let asked = parse(&value).map(|c| c.online);
+    let Some(ticket) = ticket else { return asked };
+    rt.existing(instance_id, |r| {
+        let roster = r.players.roster.as_mut()?;
+        if r.ready.is_waiting() || !roster.complete || (roster.generation, roster.revision) != ticket {
+            return None;
+        }
+        if asked.is_some_and(|n| n > 0) {
+            // 접속 줄을 놓쳤다. 명단을 복구하기 전까지는 다시 자동으로 끄지 않는다.
+            roster.complete = false;
+            super::idle::reset_wait(instance_id);
+            return asked;
+        }
+        // 최대 인원만 알려 주는 모듈은 콘솔 집계를 쓴다.
+        if value.get("success").and_then(Value::as_bool) == Some(false) {
+            return None;
+        }
+        Some(r.players.count.map_or(0, |c| c.online).max(roster.online()))
+    }).flatten()
 }
 
 /// 답의 `max`. 0이거나 정수가 아니면 모른다
@@ -686,6 +722,43 @@ print(json.dumps({"success":True,"online":1,"players":[{"name":"Visitor","id":"9
         assert_eq!(for_stop(&rt, &id), Some(1));
         assert_eq!(targets(&rt, &id, "Visitor"), ["9"]);
         assert!(begin_baseline(&rt, &id, false).is_none());
+    }
+
+    #[test]
+    fn a_departure_with_an_unknown_key_invalidates_a_restored_list_until_confirmed() {
+        let rt = Runtimes::default();
+        let id = "different-keys";
+        let generation = reattached_roster(&rt, id);
+        let ticket = begin_baseline(&rt, id, false).unwrap();
+        restore_baseline(&rt, id, "srv", ticket, &json!({"success":true,"online":1,"players":[{"name":"Alex"}]}));
+        assert_eq!(for_stop(&rt, id), Some(1));
+        roster_change(&rt, id, generation, "9876", false);
+        assert_eq!(for_stop(&rt, id), None);
+        assert!(begin_baseline(&rt, id, false).is_none());
+        let ticket = begin_baseline(&rt, id, true).unwrap();
+        restore_baseline(&rt, id, "srv", ticket, &json!({"success":true,"online":0,"players":[]}));
+        assert_eq!(for_stop(&rt, id), Some(0));
+    }
+
+    #[tokio::test]
+    async fn a_final_check_blocks_shutdown_if_a_join_was_missed() {
+        let manifest = r#"[module]
+name = "plain"
+version = "1.0.0"
+entry = "lifecycle.py"
+[status]
+players = "users"
+"#;
+        let hook = r#"import json,sys
+cfg = json.load(sys.stdin)
+print(json.dumps({"success": True, "online": 2} if cfg.get("players_detail") else {"success": True, "max": 8}))"#;
+        let (state, id, _tmp) = crate::service::backup::tests::server_with(manifest, Some(hook)).await;
+        let rt = state.supervisor.read().await.runtime.clone();
+        roster_start(&rt, &id);
+        assert_eq!(for_stop(&rt, &id), Some(0));
+        assert_eq!(fresh(&state.supervisor, &id).await, Some(2));
+        assert_eq!(for_stop(&rt, &id), None);
+        assert_eq!(fresh(&state.supervisor, &id).await, None);
     }
 
     #[test]
