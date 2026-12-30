@@ -13,13 +13,13 @@
 | | `... -Network -Steam` | + Palworld·Zomboid (SteamCMD, 수 GB) |
 | | `... -InstalledLayout` | 같은 시험을 설치본과 같은 폴더 구성으로 (아래 "설치본 구성") |
 
-수동 실행에서 `real_games`를 선택하면 Ubuntu에서 Minecraft와 Palworld를, Windows에서 Project Zomboid와 격리한 Minecraft를 검사한다. SteamCMD는 수 GB를 받는다. 서버와 저장 데이터는 작업이 끝나면 폐기한다. `SABA_E2E_REQUIRE_ALL=1`이면 선택한 시험을 하나라도 건너뛸 때 실패한다.
+수동 실행에서 `real_games`를 선택하면 Ubuntu에서 Minecraft·Palworld·Terraria를, Windows에서 Project Zomboid·Terraria와 격리한 Minecraft를 검사한다. SteamCMD는 수 GB를 받는다. 서버와 저장 데이터는 작업이 끝나면 폐기한다. `SABA_E2E_REQUIRE_ALL=1`이면 선택한 시험을 하나라도 건너뛸 때 실패한다.
 
 공식 카탈로그 시험은 Ubuntu에서 공개된 모듈과 익스텐션을 설치한다. 현재 데몬이 공개판의 버전이 낮아 설치를 거부하면 `SABA_E2E_PREVIOUS_CORE`에 지정한 이전 공개판으로 설치한다. 같은 시험 폴더에서 현재 데몬을 다시 시작하고 신뢰 표시와 게임 실행을 확인한다. 통신 오류와 서명 오류가 발생하면 시험은 실패한다.
 
 결과는 `<루트>/report-<시각>.md`, 시험마다 데몬 로그·콘솔·CLI 출력·GUI 스크린샷은 `<루트>/run-<시각>/<시험>/artifacts/`에 남는다. 루트는 `SABA_E2E_ROOT`(PC 기본 `C:\SabaE2E`, 리눅스 기본 `/tmp/saba-e2e`).
 
-형제 저장소 위치는 `SABA_E2E_MODULES_REPO`, `SABA_E2E_EXTENSIONS_REPO`, `SABA_E2E_SERVER_CHAN_REPO`(기본: 이 저장소 옆 폴더), 바이너리 위치는 `SABA_E2E_BIN_DIR`(기본 `target/debug`)로 바꾼다.
+형제 저장소 위치는 `SABA_E2E_MODULES_REPO`, `SABA_E2E_EXTENSIONS_REPO`, `SABA_E2E_SERVER_CHAN_REPO`(기본: 이 저장소 옆 폴더), 바이너리 위치는 `SABA_E2E_BIN_DIR`(기본 `target/debug`), 업데이트 시험용 mock 빌드는 `SABA_E2E_MOCK_CORE`·`SABA_E2E_MOCK_UPDATER`, 배포 빌드 GUI는 `SABA_E2E_GUI_RELEASE_EXE`로 바꾼다.
 
 ## 격리
 
@@ -39,6 +39,8 @@ Linux/macOS의 저장소 복사본 시험은 복사 후 각 구성요소의 현�
 | `test_daemon_boot.py` | L1 | 인자·인증·Host 검사·단일 인스턴스·종료·재기동 |
 | `test_server_run.py` | L1 | 가져오기, 첫 시작의 eula.txt 설정, 시작·명령·정지, 크래시·자동 재시작·포기, 멈춤·강제 정지, 동시 실행·포트 충돌, 데몬 재시작 뒤 재연결, 콘솔 폭주 |
 | `test_backup_schedule.py` | L1 | 백업·복원·보관, 예약(공지·백업·재시작 예고) |
+| `test_events.py` | L1 | 이벤트 SSE(`/api/events`): 끊긴 뒤 이어 받기, 데몬 종료 때 스트림 끝남 |
+| `test_agreements.py` | L1·L2 | 모듈 약관 동의: 데몬이 대신 동의하지 않고, 디스코드·챗봇에서는 안내만 |
 | `test_cli.py` | L1c | 같은 흐름을 CLI로, 종료 코드 계약 |
 | `test_relay_agent.py` | L2a | 가짜 relay: 서명·heartbeat·명령 왕복·알림 이벤트·버전 하한·페어링·비밀값/경로 미노출 |
 | `test_relay_real.py` | L2b | 실제 relay-server(임시 PostgreSQL): 페어링·heartbeat·명령 왕복·/events·토큰 교체 |
