@@ -110,15 +110,22 @@
     );
 }
 
-/* 카드 밖 바탕에 바로 놓인 옅은 글씨(설명·빈 목록 안내)는 뒤가 비쳐도 읽히게 한 단계 진하게 */
+/* 카드 밖 글씨의 대비를 지킨다. 다크를 밝히거나 라이트를 어둡게 할 때만 밝기 폭을 줄인다. */
 :root[data-backdrop="on"] {
-    --text-3: #8b8e99;
+    --backdrop-light-dim: color-mix(in oklab, var(--bg-0), black 14%);
+    --backdrop-bright: color-mix(in oklab, var(--bg-0), white 30%);
+    --backdrop-dim: black;
+    --text-3: #999ca7;
 }
 :root[data-backdrop="on"][data-theme="light"] {
+    --backdrop-bright: white;
+    --backdrop-dim: var(--backdrop-light-dim);
     --text-3: #565a68;
 }
 @media (prefers-color-scheme: light) {
     :root[data-backdrop="on"][data-theme="auto"] {
+        --backdrop-bright: white;
+        --backdrop-dim: var(--backdrop-light-dim);
         --text-3: #565a68;
     }
 }

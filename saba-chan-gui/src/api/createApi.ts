@@ -241,7 +241,8 @@ export function createApi({
     // 이 창이 최대화되어 있는지 (창 버튼이 최대화·복원 아이콘을 고른다)
     const windowIsMaximized = () => Promise.resolve(invoke('window_is_maximized')).then((v) => v === true);
     // 테마 바탕색(#rrggbb)을 창 바탕에 칠한다 (크기를 바꾸는 중 흰 바탕이 비치지 않게)
-    const windowSetBackground = (color: string) => send('window_set_background', { color });
+    const windowSetBackground = (color: string, theme: 'light' | 'dark' | null) =>
+        send('window_set_background', { color, theme });
     // 창 바탕 반투명을 이 창에 적용하고, 이 컴퓨터에서 쓸 수 있는 것과 켜졌는지를 받는다
     const windowSetBackdrop = (config: WindowBackdropConfig) =>
         Promise.resolve(invoke('window_set_backdrop', { config })) as Promise<BackdropSupport>;
