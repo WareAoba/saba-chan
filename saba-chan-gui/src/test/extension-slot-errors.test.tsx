@@ -87,6 +87,7 @@ describe('확장 슬롯 오류 격리', () => {
         let giveBundle!: (v: unknown) => void;
         window.api.extensionGuiBundle = vi.fn(() => new Promise((r) => (giveBundle = r))) as never;
         window.api.extensionGuiStyles = vi.fn().mockResolvedValue('.slow{}');
+        vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:${crypto.randomUUID()}`);
         const realAppend = document.head.appendChild.bind(document.head);
         vi.spyOn(document.head, 'appendChild').mockImplementation((el) => {
             realAppend(el);

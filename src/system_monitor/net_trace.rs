@@ -997,7 +997,7 @@ mod platform {
                 return 0;
             }
             let code = unsafe {
-                EventAccessControl(&KERNEL_NETWORK_GUID, EventSecurityAddDACL as u32, user.0, TRACELOG_GUID_ENABLE, true)
+                EventAccessControl(&KERNEL_NETWORK_GUID, EventSecurityAddDACL as u32, user.0, TRACELOG_GUID_ENABLE, true.into())
             };
             if code != ERROR_SUCCESS {
                 eprintln!("net-trace: provider permission failed ({})", code);

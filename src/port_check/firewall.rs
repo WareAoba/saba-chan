@@ -308,8 +308,8 @@ mod win {
                 return None;
             }
             let protocol = rule.Protocol().ok()?;
-            let ports = if protocol == 6 || protocol == 17 { parse_ports(&rule.LocalPorts().map(|b| b.to_string()).unwrap_or_default()) } else { Vec::new() };
-            let text = |b: windows::core::Result<windows::core::BSTR>| b.map(|b| b.to_string()).unwrap_or_default();
+            let text = |b: windows::core::Result<windows::core::BSTR>| b.map(|b| String::from_utf16_lossy(&b)).unwrap_or_default();
+            let ports = if protocol == 6 || protocol == 17 { parse_ports(&text(rule.LocalPorts())) } else { Vec::new() };
             let package = rule.cast::<INetFwRule3>().ok().map(|r| text(r.LocalAppPackageId())).unwrap_or_default();
             // 개별 어댑터 목록이 있으면 그 어댑터로 오는 연결에만 맞는다
             let adapters = match rule.Interfaces() {

@@ -137,14 +137,14 @@ describe('오버레이 스크롤바', () => {
         try {
             wheel();
             expect(horizontal).toHaveClass('show');
-            horizontal.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 2, bubbles: true }));
+            horizontal.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, pointerType: 'mouse', bubbles: true }));
             const move = (pointerId: number) => horizontal.dispatchEvent(new PointerEvent('pointermove', { pointerId, clientX: 100 }));
-            move(1);
-            expect(box.scrollLeft).toBe(0);
             move(2);
+            expect(box.scrollLeft).toBe(0);
+            move(1);
             expect(box.scrollLeft).toBe(300);
             window.dispatchEvent(new Event('blur'));
-            move(2);
+            move(1);
             expect(horizontal).not.toHaveClass('drag');
             expect(horizontal).not.toHaveClass('show');
             expect(thumb()).not.toHaveClass('show');
